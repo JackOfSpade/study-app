@@ -977,7 +977,7 @@ async function main(argv) {
   const args = parseArgs(rest);
   if (!["run", "report"].includes(command))
     throw Error(
-      "Usage: ai-judge.mjs run --name <ladder name> | --out <dir> --cases <file|dir> [--judge offload|claude] [--judge-setting opus:high] [--parallel N] | report --name <name> | --out <dir> [--json]",
+      "Usage: ai-judge.mjs run --name <ladder name> | --out <dir> --cases <file|dir> [--judge claude|offload] [--judge-setting opus:high] [--parallel N] | report --name <name> | --out <dir> [--json]",
     );
   if (!args.name && !args.out) throw Error("Pass --name <name> or --out <dir>");
   const out = args.out ?? defaultOut(args.name);
@@ -989,7 +989,9 @@ async function main(argv) {
     ? { setting: args.reference, rep: referenceRep }
     : undefined;
   if (command === "run") {
-    const backend = args.judge ?? "offload";
+    // Claude by default (the user's decision, 2026-11-20): the Offload judge
+    // may run only from an /offload_* command, so it must be asked for.
+    const backend = args.judge ?? "claude";
     if (!["offload", "claude"].includes(backend))
       throw Error(`--judge must be offload or claude (got "${backend}")`);
     if (backend !== "claude" && args["judge-setting"] !== undefined)
