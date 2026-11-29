@@ -1,5 +1,6 @@
 /* Lesson view: everything is scoped under .lesson. Sizes are in rem and em so
    the display scale setting reaches them. The page imports this file. */
+@import "./board.css";
 .lesson {
   /* Contains the absolutely positioned .lesson-sr text, so it scrolls with
      and is clipped by whatever pane the lesson is in. */
@@ -277,6 +278,18 @@
 }
 .lesson-table th {
   background: var(--study-inset, #141b25);
+}
+
+/* Board figures (and old diagram figures, drawn as boards): the svg scales to
+   the figure but never gets too small to read, so a wide one scrolls. */
+.lesson-board .board-svg,
+.lesson-diagram .board-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0 auto;
+  min-width: 28rem;
+  max-width: 56rem;
 }
 
 /* Diagrams */

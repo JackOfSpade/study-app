@@ -1,0 +1,227 @@
+/* The drawing board (src/board-figure.ts). Not imported anywhere yet: a later
+   package imports it from main.ts. Palette colours follow the app's dark theme
+   through the variables declared in style.css. */
+/* The colour behind every board drawing (the figure and the editor canvas),
+   also used as the halo around text so lines never strike through it. */
+:root {
+  --board-bg: var(--panel);
+}
+.board-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: var(--board-bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font-family: inherit;
+}
+.board-el {
+  --board-tint: rgba(160, 173, 191, 0.16);
+  --board-tone: #a0adbf;
+}
+.board-c-gray {
+  --board-tint: rgba(160, 173, 191, 0.16);
+  --board-tone: #a0adbf;
+}
+.board-c-purple {
+  --board-tint: rgba(167, 139, 250, 0.2);
+  --board-tone: #a78bfa;
+}
+.board-c-teal {
+  --board-tint: rgba(45, 212, 191, 0.18);
+  --board-tone: #2dd4bf;
+}
+.board-c-coral {
+  --board-tint: rgba(251, 146, 112, 0.2);
+  --board-tone: #fb9270;
+}
+.board-c-pink {
+  --board-tint: rgba(244, 114, 182, 0.2);
+  --board-tone: #f472b6;
+}
+.board-c-blue {
+  --board-tint: rgba(96, 165, 250, 0.2);
+  --board-tone: #60a5fa;
+}
+.board-c-green {
+  --board-tint: rgba(74, 222, 128, 0.18);
+  --board-tone: #4ade80;
+}
+.board-c-amber {
+  --board-tint: rgba(251, 191, 36, 0.2);
+  --board-tone: #fbbf24;
+}
+.board-c-red {
+  --board-tint: rgba(248, 113, 113, 0.2);
+  --board-tone: #f87171;
+}
+.board-c-ink {
+  --board-tint: rgba(225, 231, 240, 0.12);
+  --board-tone: var(--ink);
+}
+.board-shape {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.board-fill-default {
+  fill: rgba(160, 173, 191, 0.12);
+}
+.board-stroke-default {
+  stroke: var(--ink);
+}
+.board-fill-gray {
+  fill: rgba(160, 173, 191, 0.16);
+}
+.board-fill-purple {
+  fill: rgba(167, 139, 250, 0.2);
+}
+.board-fill-teal {
+  fill: rgba(45, 212, 191, 0.18);
+}
+.board-fill-coral {
+  fill: rgba(251, 146, 112, 0.2);
+}
+.board-fill-pink {
+  fill: rgba(244, 114, 182, 0.2);
+}
+.board-fill-blue {
+  fill: rgba(96, 165, 250, 0.2);
+}
+.board-fill-green {
+  fill: rgba(74, 222, 128, 0.18);
+}
+.board-fill-amber {
+  fill: rgba(251, 191, 36, 0.2);
+}
+.board-fill-red {
+  fill: rgba(248, 113, 113, 0.2);
+}
+.board-fill-ink {
+  fill: rgba(225, 231, 240, 0.12);
+}
+.board-stroke-gray {
+  stroke: #a0adbf;
+}
+.board-stroke-purple {
+  stroke: #a78bfa;
+}
+.board-stroke-teal {
+  stroke: #2dd4bf;
+}
+.board-stroke-coral {
+  stroke: #fb9270;
+}
+.board-stroke-pink {
+  stroke: #f472b6;
+}
+.board-stroke-blue {
+  stroke: #60a5fa;
+}
+.board-stroke-green {
+  stroke: #4ade80;
+}
+.board-stroke-amber {
+  stroke: #fbbf24;
+}
+.board-stroke-red {
+  stroke: #f87171;
+}
+.board-stroke-ink {
+  stroke: var(--ink);
+}
+.board-text,
+.board-label,
+.board-callout-text {
+  fill: var(--ink);
+  font-family: inherit;
+  font-size: 14px;
+  paint-order: stroke;
+  stroke: var(--board-bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.board-text-gray {
+  fill: #a0adbf;
+}
+.board-text-purple {
+  fill: #a78bfa;
+}
+.board-text-teal {
+  fill: #2dd4bf;
+}
+.board-text-coral {
+  fill: #fb9270;
+}
+.board-text-pink {
+  fill: #f472b6;
+}
+.board-text-blue {
+  fill: #60a5fa;
+}
+.board-text-green {
+  fill: #4ade80;
+}
+.board-text-amber {
+  fill: #fbbf24;
+}
+.board-text-red {
+  fill: #f87171;
+}
+.board-text-ink {
+  fill: var(--ink);
+}
+.board-callout-text {
+  fill: var(--muted);
+}
+/* The knock-out behind a label on a line, arrow, connector or path and behind
+   callout text, so nothing shows between the glyphs. */
+.board-label-bg {
+  fill: var(--board-bg);
+  stroke: none;
+}
+/* A label drawn on a light literal fill: near-black ink, no dark halo. */
+.board-label.board-text-on-light {
+  fill: #0b0f17;
+  stroke: none;
+}
+.board-leader {
+  stroke: var(--muted);
+  stroke-width: 1;
+  fill: none;
+}
+.board-arrow-head {
+  fill: var(--ink);
+}
+.board-cross {
+  stroke: var(--danger);
+  stroke-width: 3;
+  stroke-linecap: round;
+  fill: none;
+}
+.board-el.is-highlight .board-shape {
+  stroke: var(--accent);
+  stroke-width: 3;
+}
+.board-el.is-highlight .board-text {
+  fill: var(--accent);
+}
+.board-el.is-dim {
+  opacity: 0.3;
+}
+.board-el.is-interactive {
+  cursor: pointer;
+}
+.board-el.is-interactive:hover .board-shape,
+.board-el.is-interactive:focus-visible .board-shape {
+  stroke: var(--accent);
+}
+.board-el.is-interactive:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.board-text-version {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  font-size: 12px;
+  color: var(--muted);
+}

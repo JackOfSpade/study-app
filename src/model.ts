@@ -1,4 +1,10 @@
 import type { BrowserStep } from "../scripts/browser-runner/spec.mjs";
+import type {
+  BoardChange,
+  BoardChangeRecord,
+  BoardDrawing,
+  BoardElement,
+} from "../scripts/lib/board-schema.mjs";
 import type { DeclaredHelp } from "../scripts/lib/help-gate.mjs";
 import type { EnvironmentObservation } from "./environment-observations";
 import type { EnvironmentReviewJob } from "./environment-review";
@@ -234,6 +240,21 @@ export interface Message {
   worldTime: number;
   presented?: number;
   provenance: string;
+  /** A learner drawing sent with the message, and the board version it was
+   * drawn over (-1 for a blank canvas). See docs/BOARD.md. */
+  drawing?: BoardDrawing;
+  /** The app's text description of `drawing`, as the tutor and the
+   * assessment read it. */
+  drawingText?: string;
+  /** Reference to the rendered picture of `drawing`. The PNG itself lives in
+   * the browser's `study-drawings` database, never in the save or in a saved
+   * request. See docs/BOARD.md. */
+  drawingImage?: {
+    sha256: string;
+    mediaType: "image/png";
+    width: number;
+    height: number;
+  };
 }
 export interface Submission {
   dialogueRequestId?: string;
@@ -269,6 +290,12 @@ export interface Problem {
   /** A question worked one part at a time: the material every part shares
    * and each ask in order. `prompt` still holds the whole question. */
   staged?: { shared: string; parts: string[] };
+  /** The question's starting figure: one change drawn beside it as given
+   * material (docs/BOARD.md). */
+  board?: BoardChange;
+  /** 1-based numbers of the parts whose answer must be a drawing (a question
+   * shown whole is part 1). */
+  drawingParts?: number[];
 }
 export interface TutorRequest extends SavedRequest {
   id: string;
@@ -304,6 +331,15 @@ export interface Encounter {
   studyTurnRecorded?: boolean;
   directStudy?: DirectStudySession;
   chatDraft?: string;
+  /** The learner's unsent drawing: their marks (author "learner") over the
+   * whiteboard, kept so a reload does not lose it. Absent when none. */
+  drawingDraft?: BoardElement[];
+  /** The board version the draft was drawn over (-1 for a blank canvas). A
+   * draft over an older version is still restored, over the latest board. */
+  drawingDraftBase?: number;
+  /** The tutor's changes to the whiteboard, versions from 1; the question's
+   * own figure is `problem.board` (version 0). Absent in older saves. */
+  board?: { changes: BoardChangeRecord[] };
   tutorRequests?: TutorRequest[];
   /** For a question worked part by part: the last message of each part the
    * learner has left, in order. Its length is the index of the open part. */

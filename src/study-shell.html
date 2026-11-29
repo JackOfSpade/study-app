@@ -80,6 +80,18 @@
           <div class="terminal-layout">
             <section class="answer-panel" aria-label="Question">
               <article id="problem"></article>
+              <section
+                id="board-draw"
+                class="board-draw"
+                aria-label="Your drawing"
+                hidden
+              ></section>
+              <section
+                id="board-panel"
+                class="board-panel"
+                aria-labelledby="board-title"
+                hidden
+              ></section>
               <details id="execution-results" hidden>
                 <summary>Saved code runs</summary>
                 <figure id="execution-preview" hidden></figure>
@@ -118,6 +130,30 @@
                   autocomplete="off"
                   aria-label="Message your tutor"
                 ></textarea>
+                <p id="drawing-cue" class="drawing-cue" hidden>
+                  This part asks for a drawing. Use Draw to answer.
+                </p>
+                <div id="drawing-chip" class="drawing-chip" hidden>
+                  <span>Drawing attached</span>
+                  <span aria-hidden="true">·</span>
+                  <button id="drawing-edit" type="button" class="quiet">
+                    Edit</button
+                  ><span aria-hidden="true">·</span
+                  ><button id="drawing-remove" type="button" class="quiet">
+                    Remove
+                  </button>
+                </div>
+                <div class="composer-row">
+                  <button
+                    id="draw-toggle"
+                    type="button"
+                    class="quiet"
+                    aria-pressed="false"
+                  >
+                    Draw
+                  </button>
+                  <button id="chat-send" type="submit">Send</button>
+                </div>
               </form>
             </aside>
           </div>

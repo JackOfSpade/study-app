@@ -1,0 +1,374 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import {
+  boardReplyProblem,
+  drawingAnswerProblem,
+} from "../scripts/lib/board-answer.mjs";
+// @ts-expect-error Direct .mjs contract test.
+import { taskInstructions, validateAnswer } from "../scripts/lib/ai-contracts.mjs"; // prettier-ignore
+// @ts-expect-error Direct .mjs contract test.
+import { applyReview, reviewPrompt } from "../scripts/lib/question-review.mjs";
+import * as policy from "../scripts/lib/study-question-policy.mjs";
+import { BOARD_FORMAT } from "../scripts/lib/board-schema.mjs";
+import { checkBridge, retryTutorRequest, send } from "../src/ai";
+import {
+  TERMINAL_DIALOGUE_FORMAT,
+  TERMINAL_REVIEW_FORMAT,
+} from "../src/knowledge-probe";
+import type { Roadmap } from "../src/model";
+import { createRecord } from "./helpers/record";
+import { preparePracticeRooms } from "./helpers/practice-questions";
+
+// The policy module's typings predate the board constants.
+const { BOARD_QUESTION_GUIDANCE, BOARD_TUTOR_GUIDANCE } =
+  policy as any as Record<
+    "BOARD_QUESTION_GUIDANCE" | "BOARD_TUTOR_GUIDANCE",
+    string
+  >;
+const r: Roadmap = JSON.parse(readFileSync("public/curriculum.json", "utf8"));
+const noHelp = { nudges: [], hints: [], gives: [], offers: [] };
+const rect = (id: string, label: string, x = 10) => ({
+  type: "rect",
+  id,
+  x,
+  y: 10,
+  w: 100,
+  h: 50,
+  label,
+});
+const add = (...elements: object[]) => ({ ops: [{ op: "add", elements }] });
+const drawing = { base: -1, elements: [rect("mine", "Mine", 300)] };
+
+const tutorJob = (payload: object) => ({
+  operation: "tutor",
+  payload: {
+    mode: "terminal-dialogue",
+    helpPolicy: { unlocked: [] },
+    board: {
+      version: 0,
+      elements: [{ ...rect("fig-a", "Client"), author: "question" }],
+    },
+    ...payload,
+  },
+});
+const reply = (extra: object) => ({ help: noHelp, text: "Look at it.", complete: false, ...extra }); // prettier-ignore
+
+test("the tutor and generate instructions carry the board guidance and format", () => {
+  const tutor = taskInstructions("tutor", { mode: "terminal-dialogue" }) as string; // prettier-ignore
+  assert.ok(tutor.includes(BOARD_TUTOR_GUIDANCE));
+  assert.ok(BOARD_TUTOR_GUIDANCE.includes(BOARD_FORMAT));
+  const generate = taskInstructions("generate", { contract: {} }) as string;
+  assert.ok(generate.includes(BOARD_QUESTION_GUIDANCE));
+  assert.ok(BOARD_QUESTION_GUIDANCE.includes(BOARD_FORMAT));
+  assert.ok(!generate.includes(BOARD_TUTOR_GUIDANCE));
+  for (const format of [TERMINAL_DIALOGUE_FORMAT, TERMINAL_REVIEW_FORMAT])
+    assert.match((format as any).board, /whiteboard/);
+});
+
+test("a tutor reply with a valid board passes the relay validator; an unknown update target fails naming the op", () => {
+  validateAnswer(tutorJob({}), reply({ board: add(rect("t1", "Cache", 300)) }));
+  assert.throws(
+    () =>
+      validateAnswer(
+        tutorJob({}),
+        reply({
+          board: { ops: [{ op: "update", id: "ghost", set: { label: "x" } }] },
+        }),
+      ),
+    /ops\[0\][^]*ghost/,
+  );
+  // The same change is valid in review mode only when its target exists.
+  assert.throws(
+    () =>
+      validateAnswer(tutorJob({ mode: "terminal-review" }), {
+        text: "Fine.",
+        board: { ops: [{ op: "remove", ids: ["ghost"] }] },
+      }),
+    /ops\[0\][^]*ghost/,
+  );
+  validateAnswer(tutorJob({ mode: "terminal-review" }), {
+    text: "Fine.",
+    board: { ops: [{ op: "remove", ids: ["fig-a"] }] },
+  });
+});
+
+test("boardReplyProblem reads the board the request carried", () => {
+  const payload = { board: { version: 0, elements: [{ ...rect("fig-a", "Client"), author: "question" }] } }; // prettier-ignore
+  assert.equal(boardReplyProblem(payload, { text: "x" }), undefined);
+  assert.equal(boardReplyProblem(payload, { board: add(rect("n1", "New", 400)) }), undefined); // prettier-ignore
+  assert.match(
+    boardReplyProblem(payload, { board: add(rect("fig-a", "Again")) }) ?? "",
+    /fig-a/,
+  );
+  // With no board in the request an update has nothing to target.
+  assert.match(
+    boardReplyProblem(
+      {},
+      { board: { ops: [{ op: "remove", ids: ["fig-a"] }] } },
+    ) ?? "",
+    /fig-a/,
+  );
+});
+
+test("drawingAnswerProblem blocks closing a drawing-required part without a drawing and allows a gap", () => {
+  const human = (seq: number, withDrawing = false) => ({
+    kind: "human",
+    seq,
+    text: "x",
+    ...(withDrawing ? { drawing } : {}),
+  });
+  const payload = (extra: object = {}) => ({
+    drawingRequired: true,
+    messages: [human(1)],
+    ...extra,
+  });
+  const solved = { text: "ok", complete: true, outcome: "solved" };
+  assert.match(drawingAnswerProblem(payload(), { text: "ok", complete: false, partComplete: true }) ?? "", /drawing/); // prettier-ignore
+  assert.match(drawingAnswerProblem(payload(), solved) ?? "", /drawing/);
+  assert.match(drawingAnswerProblem(payload(), { text: "ok", complete: true }) ?? "", /drawing/); // prettier-ignore
+  assert.equal(drawingAnswerProblem(payload(), { text: "ok", complete: true, outcome: "gap" }), undefined); // prettier-ignore
+  assert.equal(drawingAnswerProblem(payload(), { text: "Draw it.", complete: false }), undefined); // prettier-ignore
+  assert.equal(drawingAnswerProblem(payload({ drawingRequired: false }), solved), undefined); // prettier-ignore
+  assert.equal(drawingAnswerProblem(payload({ messages: [human(1), human(2, true)] }), solved), undefined); // prettier-ignore
+  // A drawing sent for an earlier part does not count for the open one.
+  const later = payload({ messages: [human(1, true), human(5)], stage: { part: 2, of: 2, since: 4 } }); // prettier-ignore
+  assert.match(drawingAnswerProblem(later, solved) ?? "", /drawing/);
+  later.messages.push(human(6, true));
+  assert.equal(drawingAnswerProblem(later, solved), undefined);
+  // The relay validator applies it to dialogue replies.
+  assert.throws(() => validateAnswer(tutorJob(payload()), reply({ complete: true, outcome: "solved" })), /drawing/); // prettier-ignore
+});
+
+test("the generate validator checks board and drawingParts", () => {
+  const contract = {
+    id: "synthetic-board",
+    objectiveIds: ["PE:T01.1"],
+    scopes: ["Trace a request."],
+    depth: 2,
+  };
+  const job = { operation: "generate", payload: { contract } };
+  const answer = (extra: object = {}) => ({
+    title: "Trace",
+    prompt: "Explain the flow.",
+    starter: "",
+    rubric: ["Names the order."],
+    contract,
+    scopeDefinitions: [
+      {
+        id: "PE:T01.1/D2",
+        objectiveId: "PE:T01.1",
+        depth: 2,
+        sourceScope: contract.scopes[0],
+        facets: [{ id: "core", description: "The core idea." }],
+      },
+    ],
+    estimatedSolveSeconds: 60,
+    partSolveSeconds: [60],
+    ...extra,
+  });
+  assert.doesNotThrow(() => validateAnswer(job, answer({ board: add(rect("a", "Client")), drawingParts: [1] }))); // prettier-ignore
+  // Only add, sequence and boxes may start a question.
+  assert.throws(
+    () => validateAnswer(job, answer({ board: { ops: [{ op: "clear" }] } })),
+    /board/,
+  );
+  assert.throws(
+    () => validateAnswer(job, answer({ board: { ops: [{ op: "add", elements: [{ type: "rect" }] }] } })), // prettier-ignore
+    /board/,
+  );
+  for (const bad of [[2], [0], [1, 1], "1", [1.5]])
+    assert.throws(
+      () => validateAnswer(job, answer({ drawingParts: bad })),
+      /drawingParts/,
+    );
+});
+
+test("a review that returns board:null removes the figure and nothing else changes", () => {
+  const written = {
+    title: "T",
+    prompt: "P",
+    parts: ["a", "b"],
+    starter: "",
+    rubric: ["r1", "r2"],
+    estimatedSolveSeconds: 120,
+    partSolveSeconds: [60, 60],
+    board: add(rect("a", "Client")),
+    drawingParts: [2],
+  };
+  const shown = JSON.parse(reviewPrompt({}, written).user).question;
+  assert.deepEqual(shown.board, written.board);
+  assert.deepEqual(shown.drawingParts, [2]);
+  assert.match(reviewPrompt({}, written).system, /7\. Figure:/);
+  const { board: _b, drawingParts: _d, ...fields } = written;
+  const revised = { verdict: "revised", changes: ["Removed the figure"], ...fields, board: null }; // prettier-ignore
+  const result = applyReview(written, revised);
+  assert.equal("board" in result.answer, false);
+  assert.deepEqual(result.answer.drawingParts, [2]);
+  assert.deepEqual(result.changes, ["Removed the figure"]);
+  // A revision that does not mention the figure keeps it; the reviewer cannot write one.
+  const kept = applyReview(written, { ...revised, board: undefined });
+  assert.deepEqual(kept.answer.board, written.board);
+  const other = applyReview(written, {
+    ...revised,
+    board: add(rect("z", "Z")),
+  });
+  assert.deepEqual(other.answer.board, written.board);
+});
+
+async function fixture(
+  run: (
+    g: any,
+    e: any,
+    calls: any[],
+    respond: (fn: (p: any) => Response) => void,
+  ) => Promise<void>,
+) {
+  const original = globalThis.fetch;
+  const calls: any[] = [];
+  let connected = false;
+  let answer = (_p: any) => Response.json({ text: "What do you see?", complete: false }); // prettier-ignore
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    if (String(url) === "/api/status")
+      return Response.json({
+        mode: connected ? "claude-cli" : "development",
+        label: "Synthetic",
+        detail: "No real AI",
+        capabilities: connected ? ["tutor"] : [],
+      });
+    const p = JSON.parse(String(init?.body));
+    calls.push(p);
+    return answer(p);
+  }) as typeof fetch;
+  try {
+    await checkBridge();
+    const g = createRecord(r);
+    preparePracticeRooms(g, r);
+    const e = g.encounters["question-0"];
+    e.mode = "solo";
+    e.owner = "human";
+    connected = true;
+    await checkBridge();
+    await run(g, e, calls, (fn) => {
+      answer = fn;
+    });
+  } finally {
+    connected = false;
+    await checkBridge();
+    globalThis.fetch = original;
+  }
+}
+
+test("send() records a drawing without text, with its description in the history, and the payload carries the board", async () =>
+  fixture(async (g, e, calls) => {
+    e.problem.board = add(rect("fig-a", "Client", 500));
+    e.problem.drawingParts = [1];
+    await send(g, e, "", r, false, { base: 99, elements: drawing.elements });
+    assert.equal(e.error, undefined);
+    const human = e.tutor.find((m: any) => m.kind === "human");
+    assert.equal(human.text, "");
+    assert.equal(
+      human.drawing.base,
+      0,
+      "the app, not the drawing, decides the base",
+    );
+    assert.equal(human.drawing.elements[0].id, "mine");
+    assert.match(human.drawingText, /rect mine/);
+    const artifact = e.history.find((h: any) => h.seq === human.seq);
+    assert.equal(artifact.text, `[Drawing]\n${human.drawingText}`);
+    const { payload } = calls[0];
+    assert.equal(payload.board.version, 0);
+    assert.deepEqual(
+      payload.board.elements.map((x: any) => x.id),
+      ["fig-a"],
+    );
+    assert.equal(payload.drawingRequired, true);
+    assert.equal(payload.messages[0].drawing.elements[0].id, "mine");
+    assert.equal(payload.messages[0].drawingText, human.drawingText);
+    // Text with a drawing goes before the description.
+    await send(g, e, "My layout", r, false, { base: 0, elements: [rect("more", "More", 400)] }); // prettier-ignore
+    const second = e.tutor.filter((m: any) => m.kind === "human")[1];
+    assert.match(e.history.find((h: any) => h.seq === second.seq).text, /^My layout\n\n\[Drawing\]\nrect more/); // prettier-ignore
+  }));
+
+test("send() with an invalid drawing, or neither text nor drawing, records nothing", async () =>
+  fixture(async (g, e, calls) => {
+    await send(g, e, "", r, false, { base: -1, elements: [{ type: "rect" }] });
+    assert.match(e.error, /drawing/i);
+    assert.equal(e.tutor.length, 0);
+    assert.equal(calls.length, 0);
+    await send(g, e, "  ", r);
+    assert.equal(e.tutor.length, 0);
+    assert.equal(calls.length, 0);
+  }));
+
+test("a tutor board change is recorded as a new version tied to the reply; an invalid one is dropped with the text kept", async () =>
+  fixture(async (g, e, calls, respond) => {
+    delete e.problem.drawingParts;
+    respond(() => Response.json({ text: "Here it is.", complete: false, board: add(rect("t1", "Cache")) })); // prettier-ignore
+    await send(g, e, "Show me", r);
+    const tutor = e.tutor.filter((m: any) => m.kind === "tutor");
+    assert.equal(tutor.length, 1);
+    assert.deepEqual(e.board.changes.map((c: any) => [c.version, c.source, c.messageId]), [[1, "tutor", tutor[0].id]]); // prettier-ignore
+    respond(() => Response.json({ text: "Again.", complete: false, board: { ops: [{ op: "remove", ids: ["nope"] }] } })); // prettier-ignore
+    await send(g, e, "More", r);
+    assert.equal(e.tutor.filter((m: any) => m.kind === "tutor").length, 2);
+    assert.equal(e.tutor.at(-1).text, "Again.");
+    assert.equal(e.board.changes.length, 1);
+    assert.equal(calls[1].payload.board.version, 1);
+    assert.deepEqual(
+      calls[1].payload.board.elements.map((x: any) => x.id),
+      ["t1"],
+    );
+  }));
+
+test("a drawing-required part cannot be closed without a learner drawing", async () =>
+  fixture(async (g, e, _calls, respond) => {
+    e.problem.drawingParts = [1];
+    respond(() => Response.json({ text: "Solved.", complete: true, outcome: "solved" })); // prettier-ignore
+    await send(g, e, "Only words", r);
+    assert.notEqual(e.state, "consumed");
+    assert.equal(e.tutor.filter((m: any) => m.kind === "tutor").length, 0);
+    assert.match(e.tutorRequests.at(-1).error, /drawing/);
+    await send(g, e, "", r, false, drawing);
+    assert.equal(e.state, "consumed");
+    const id = e.tutorRequests.at(-1).id;
+    await retryTutorRequest(g, e, id, r);
+    assert.equal(e.state, "consumed");
+  }));
+
+test("drawingAnswerProblem lets a non-final drawing part close as a recorded gap but not on demonstrated facets", () => {
+  const payload = {
+    drawingRequired: true,
+    messages: [{ kind: "human", seq: 1, text: "I do not know" }],
+  };
+  const facet = (status: string) => ({
+    id: "f1",
+    description: "Draws the flow",
+    status,
+  });
+  const close = (knowledge: object) => ({
+    text: "ok",
+    complete: false,
+    partComplete: true,
+    knowledge,
+  });
+  assert.equal(
+    drawingAnswerProblem(payload, close({ facets: [facet("gap")] })),
+    undefined,
+  );
+  assert.equal(
+    drawingAnswerProblem(
+      payload,
+      close({ facets: [], signal: { fluency: "declared-gap" } }),
+    ),
+    undefined,
+  );
+  const refused = drawingAnswerProblem(
+    payload,
+    close({ facets: [facet("demonstrated")] }),
+  );
+  assert.match(refused ?? "", /drawing/);
+  assert.match(refused ?? "", /record the gap in knowledge\.facets/);
+  assert.match(refused ?? "", /outcome:'gap'/);
+});

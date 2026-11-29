@@ -9,6 +9,8 @@
  * The contract for callers is scripts/lib/lesson-schema.d.mts.
  */
 
+import { BOARD_FORMAT, applyChange, normalizeChange } from "./board-schema.mjs";
+
 export const LESSON_LIMITS = Object.freeze({
   bytes: 48_000,
   sections: Object.freeze([2, 8]),
@@ -21,11 +23,15 @@ export const LESSON_LIMITS = Object.freeze({
   chatText: 6000,
 });
 
+/** Every kind normalizeLesson accepts. "diagram" is the older figure kind: it
+ * is still read so saved lessons keep working, but the model is no longer told
+ * to write it (see LESSON_FORMAT). */
 export const LESSON_BLOCK_KINDS = Object.freeze([
   "prose",
   "callout",
   "code",
   "diagram",
+  "board",
   "table",
   "steps",
   "predict",
@@ -41,7 +47,14 @@ export const LESSON_FORMAT = [
   `{"kind":"prose","text":string 1-${LESSON_LIMITS.prose}} markdown: paragraphs, lists, **bold**, \`inline code\` and fenced code. No links, images or HTML.`,
   `{"kind":"callout","tone":"key-idea"|"misconception"|"watch-out","text":string 1-600}`,
   `{"kind":"code","language":"python"|"typescript"|"javascript"|"sql"|"bash"|"text","code":string 1-${LESSON_LIMITS.code} characters and at most 80 lines,"caption"?:string up to 160,"highlight"?:[up to 12 distinct 1-based line numbers inside the code]}`,
-  `{"kind":"diagram","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"nodes":[2-${LESSON_LIMITS.nodes} of {"id":string (same pattern as a section id, unique),"label":string 1-48,"col":integer 0-5,"row":integer 0-5,"tone"?:"plain"|"accent"|"good"|"bad"}],"edges":[up to ${LESSON_LIMITS.edges} of {"from":node id,"to":node id,"label"?:string up to 32}]} Two nodes never share a col and row; an edge never joins a node to itself. The app lays the boxes out on the grid and draws the arrows.`,
+  `{"kind":"board","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"change":{"ops":[...]}} A board figure is drawn on a fresh, empty drawing board by one change. Only the "add", "sequence" and "boxes" ops are allowed in it (no update, remove or clear), and a figure with any problem is dropped. The change format follows:`,
+  ...BOARD_FORMAT.split("\n")
+    .filter((line) => line !== "")
+    .map((line) =>
+      line.startsWith("Ops:")
+        ? 'Ops allowed here: {"op":"add","elements":[...]} new ids only; the sequence and boxes ops below. Never write update, remove or clear.'
+        : line,
+    ),
   `{"kind":"table","caption"?:string up to 160,"columns":[2-5 strings of 1-40],"rows":[1-10 rows, each an array with exactly one string of up to 160 characters per column]}`,
   `{"kind":"steps","alt":string 1-240,"caption"?:string up to 160,"code"?:string (same limits as a code block, no language),"frames":[${LESSON_LIMITS.frames[0]}-${LESSON_LIMITS.frames[1]} of {"caption":string 1-240,"line"?:integer line of code this frame is on (only when code is present),"vars"?:[up to 8 of {"name":string 1-24,"value":string up to 40}],"cells"?:[up to 14 strings of up to 12 characters],"pointers"?:[up to 4 of {"name":string 1-16,"index":integer index into cells}],"marked"?:[up to 14 distinct indices into cells]}]} Every frame is a whole snapshot of the state at that point; nothing is computed for the learner. pointers and marked need cells.`,
   `{"kind":"predict","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a section id, unique),"text":string 1-200}],"correctId":an option id,"explanation":string 1-800}`,
@@ -253,6 +266,23 @@ function diagram(block) {
         });
   return out;
 }
+const BOARD_OPS = ["add", "sequence", "boxes"];
+function board(block) {
+  const out = {
+    kind: "board",
+    alt: text(own(block, "alt"), "board alt", 1, 240),
+  };
+  const caption = optionalText(own(block, "caption"), "board caption", 160);
+  if (caption !== undefined) out.caption = caption;
+  const { change, problems } = normalizeChange(own(block, "change"), [], {
+    author: "tutor",
+    allowedOps: BOARD_OPS,
+  });
+  if (change === undefined || problems.length)
+    throw bad(`board change: ${problems[0] ?? "is not valid"}`);
+  out.change = change;
+  return out;
+}
 function table(block) {
   const out = { kind: "table" };
   const caption = optionalText(own(block, "caption"), "table caption", 160);
@@ -388,6 +418,7 @@ const BLOCKS = {
   callout,
   code,
   diagram,
+  board,
   table,
   steps,
   predict,
@@ -507,6 +538,26 @@ function blockText(block) {
         alone.length
           ? `Also shown: ${alone.map((n) => n.label).join(", ")}`
           : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
+    case "board": {
+      const elements = applyChange([], block.change, "tutor");
+      const name = new Map(
+        elements.map((el) => [el.id, el.label ?? el.text ?? el.id]),
+      );
+      return [
+        `Figure: ${block.alt}`,
+        block.caption ? `Caption: ${block.caption}` : "",
+        ...elements.flatMap((el) => {
+          if (el.type === "connector")
+            return [
+              `${name.get(el.from)} -> ${name.get(el.to)}${el.label ? ` (${el.label})` : ""}`,
+            ];
+          const shown = el.type === "callout" ? el.text : (el.label ?? el.text);
+          return shown ? [shown] : [];
+        }),
       ]
         .filter(Boolean)
         .join("\n");

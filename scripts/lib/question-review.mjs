@@ -36,6 +36,7 @@ const REVIEW_TASK = `You review one interview-practice question that another wri
 4. Answer check: answer each part yourself from the shared prompt and that part alone. Its words must ask for the answer the rubric expects; a later part that needs an earlier step's result states it in one short line; nothing in the prompt or a part (a premise, a guideline, a definition, the wording of an item) gives away the answer to that part or a later one.
 5. Rubric: for every element a rubric line requires, find the words of its ask that request it; an element with none is cut from the line, or named in the ask when the skill needs it. Each line accepts every correct answer the facts support (check it against a second correct route) and is one checkable judgement.
 6. Short reading and realism: only the facts a correct answer turns on, code in backticks, a plausible interview setting.
+7. Figure: a starting figure holds only given facts; one that shows an answer is removed.
 Fix every fault you find with the smallest edit that removes it, keeping the scenario, the skill tested, the number of parts unless a fault requires a change, and everything that is already right. Never make the question easier than its depth calls for, never reveal an answer, and add nothing that narrows the learner's search: no new fact, category list, label, name or qualifier that points at an answer (for example calling a claim "based on a handful of tickets" or a failure "temporary" when judging that is the task). Removing a give-away is a fix; adding one never is. Never reword an ask so that it names or describes what the answer must point to (for example asking how to make a screen reader announce "the visible Caption text" when finding that association is the task), and never cut an ask's "and why" when its facet assesses the reasoning. Cutting a rubric element the ask does not name is a fix; cutting one the ask does name is not. Keep every part's rubric coverage: the rubric still has at least one line for each part. The writer followed these rules, quoted for reference:
 
 ${MINIMUM_EVIDENCE_GUIDANCE}
@@ -46,7 +47,11 @@ ${QUESTION_SHAPE_GUIDANCE}
 
 ${CODE_IN_PROSE_GUIDANCE}
 
-Return one JSON object and nothing else. When nothing needs changing: {"verdict":"ok"}. Otherwise: {"verdict":"revised","changes":["one short line per fault fixed"],"title":string,"prompt":string,"parts":[string],"starter":string,"rubric":[string],"estimatedSolveSeconds":number,"partSolveSeconds":[number]}, with every field present and holding the whole revised value, including the ones you left unchanged.`;
+Return one JSON object and nothing else. When nothing needs changing: {"verdict":"ok"}. Otherwise: {"verdict":"revised","changes":["one short line per fault fixed"],"title":string,"prompt":string,"parts":[string],"starter":string,"rubric":[string],"estimatedSolveSeconds":number,"partSolveSeconds":[number]}, with every field present and holding the whole revised value, including the ones you left unchanged. The question may also carry board (a starting figure) and drawingParts, which you do not rewrite; when the figure shows an answer, add "board":null to a revised verdict to remove it.`;
+
+/** Shown to the reviewer but never rewritten by it; only "board":null in a
+ * revised verdict acts on one of them, by removing the figure. */
+const SHOWN_FIELDS = Object.freeze(["board", "drawingParts"]);
 
 /** The system and user text for one review. The system text depends on
  * nothing per question, so consecutive reviews share a cached prompt. */
@@ -63,9 +68,9 @@ export function reviewPrompt(payload, answer) {
       },
       scopeDefinitions: answer.scopeDefinitions,
       question: Object.fromEntries(
-        REVIEWABLE_FIELDS.filter((key) => answer[key] !== undefined).map(
-          (key) => [key, answer[key]],
-        ),
+        [...REVIEWABLE_FIELDS, ...SHOWN_FIELDS]
+          .filter((key) => answer[key] !== undefined)
+          .map((key) => [key, answer[key]]),
       ),
     }),
   };
@@ -99,6 +104,8 @@ export function applyReview(answer, review) {
   const revised = { ...answer };
   for (const key of REVIEWABLE_FIELDS)
     if (review[key] !== undefined) revised[key] = review[key];
+  // The reviewer may take the starting figure away, never write one.
+  if (review.board === null) delete revised.board;
   const changes = Array.isArray(review.changes)
     ? review.changes.filter((line) => typeof line === "string").slice(0, 20)
     : [];

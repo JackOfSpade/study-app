@@ -13,6 +13,9 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { taskInstructions, validateAnswer } from "./lib/ai-contracts.mjs";
+import { userMessageLine } from "./lib/attachments.mjs";
+
+export { userMessageLine };
 import { fillOmittedHelp, helpStreamGate } from "./lib/help-gate.mjs";
 import { isRecord } from "./lib/is-record.mjs";
 import { applyReview, reviewPrompt } from "./lib/question-review.mjs";
@@ -722,7 +725,7 @@ export function createClaudeGateway({
       waiting.push(resolve);
     });
   };
-  const runOnce = ({ profile, system, user, signal, onText, gate }) =>
+  const runOnce = ({ profile, system, user, signal, onText, gate, images }) =>
     new Promise((resolve, reject) => {
       const binary = resolveClaudeBinary(env);
       const child = spawn(
@@ -839,9 +842,7 @@ export function createClaudeGateway({
         finish(undefined, result.result);
       });
       child.stdin.on("error", () => {});
-      child.stdin.end(
-        `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: user }] } })}\n`,
-      );
+      child.stdin.end(userMessageLine(user, images));
     });
   /** The generate review stage (see scripts/lib/question-review.mjs): one
    * fresh read of a question that has already passed validation. It can only
@@ -913,7 +914,7 @@ export function createClaudeGateway({
       release();
     }
   }
-  async function execute(operation, payload, signal, onText) {
+  async function execute(operation, payload, signal, onText, images = []) {
     const profile = resolveProfile(operation, payload);
     const dialogue =
       operation === "tutor" && payload?.mode === "terminal-dialogue";
@@ -949,6 +950,9 @@ export function createClaudeGateway({
           durationMs: measured.durationMs ?? null,
           apiDurationMs: measured.apiDurationMs ?? null,
           firstTextMs: measured.firstTextMs ?? null,
+          ...(operation === "tutor" || operation === "assess"
+            ? { images: images.length }
+            : {}),
           ...shape,
           // Last, so no reply-shape field can replace the call's outcome.
           outcome,
@@ -982,6 +986,7 @@ export function createClaudeGateway({
             signal,
             onText,
             gate: operation === "tutor" ? helpStreamGate(payload) : undefined,
+            images,
           });
           text = done.text;
           measured = done.meta;
@@ -1065,11 +1070,18 @@ export function createClaudeGateway({
   }
   /** Same request id: join the running call or reuse its answer, never pay
    * twice. The call stops only when every caller waiting on it has gone. */
-  function run(operation, payload, { signal, onText } = {}) {
+  function run(operation, payload, { signal, onText, attachments } = {}) {
     const requestId = payload?.requestId;
+    const images = Array.isArray(attachments) ? attachments : [];
+    // The pictures are not part of the payload, so their hashes join the key.
+    const pictures = images
+      .map((image) =>
+        createHash("sha256").update(image.data, "base64").digest("hex"),
+      )
+      .join(",");
     const key =
       typeof requestId === "string" && requestId
-        ? `${operation}\u0000${requestId}\u0000${createHash("sha256").update(JSON.stringify(payload)).digest("hex")}`
+        ? `${operation}\u0000${requestId}\u0000${createHash("sha256").update(JSON.stringify(payload)).digest("hex")}${pictures ? `\u0000${pictures}` : ""}`
         : undefined;
     for (const [k, entry] of finished)
       if (now() - entry.at > 10 * 60_000) finished.delete(k);
@@ -1122,6 +1134,7 @@ export function createClaudeGateway({
             for (const listener of [...listeners]) listener(text);
           }
         : undefined,
+      images,
     ).then((answer) => {
       if (key) finished.set(key, { answer, at: now() });
       return answer;

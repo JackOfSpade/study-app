@@ -11,6 +11,27 @@ import {
   partsProblem,
   stagedParts,
 } from "../scripts/lib/question-parts.mjs";
+import {
+  boardReplyProblem,
+  drawingAnswerProblem,
+} from "../scripts/lib/board-answer.mjs";
+import { normalizeChange } from "../scripts/lib/board-schema.mjs";
+import type { BoardDrawing } from "../scripts/lib/board-schema.mjs";
+import {
+  applyTutorBoard,
+  boardPayload,
+  drawingRequired,
+  historyText,
+  prepareDrawing,
+} from "./board-state";
+import { drawingThumbElements } from "./board-panel";
+import {
+  drawingAttachments,
+  pictureRefs,
+  putDrawingImage,
+  renderDrawingPng,
+} from "./drawing-images";
+import { sha256 } from "./digest";
 import { requestStage } from "./question-parts";
 import { completionVerdict, FEEDBACK_LIMIT } from "./completion-verdict";
 import { briefError, studyEvent } from "./study-events";
@@ -171,6 +192,28 @@ function validateProblem(
     )
   )
     delete p.partSolveSeconds;
+  // The figure and the drawn parts are likewise optional extras: a change
+  // that does not validate, or a malformed list, is dropped and the question
+  // is still accepted.
+  if (p.board !== undefined) {
+    const { change, problems } = normalizeChange(p.board, [], {
+      author: "question",
+      allowedOps: ["add", "sequence", "boxes"],
+    });
+    if (change && !problems.length) p.board = change;
+    else delete p.board;
+  }
+  if (
+    p.drawingParts !== undefined &&
+    !(
+      Array.isArray(p.drawingParts) &&
+      p.drawingParts.every(
+        (n) => Number.isInteger(n) && n >= 1 && n <= count,
+      ) &&
+      new Set(p.drawingParts).size === p.drawingParts.length
+    )
+  )
+    delete p.drawingParts;
   delete p.staged;
   if (Array.isArray(reply.parts)) {
     const parts = (reply.parts as string[]).map((part) => part.trim());
@@ -654,10 +697,16 @@ function message(
   provenance: string,
   sourceSeq?: number | number[],
   accepts?: string[],
+  /** A learner drawing and its description; the description joins the
+   * history artifact's text so the assessment reads it. */
+  drawn?: { drawing: BoardDrawing; drawingText: string },
 ) {
   const ev = { seq: nextSeq(g) };
   const m: Message = {
     ...(accepts?.length ? { accepts } : {}),
+    ...(drawn
+      ? { drawing: drawn.drawing, drawingText: drawn.drawingText }
+      : {}),
     id: `message-${ev.seq}`,
     author,
     kind,
@@ -678,7 +727,7 @@ function message(
     seq: ev.seq,
     author,
     kind: kind === "tutor" ? "tutor" : kind === "human" ? "reasoning" : "chat",
-    text,
+    text: historyText(text, drawn?.drawingText),
     at: g.time,
     wallTime: new Date().toISOString(),
     revision: e.revision,
@@ -774,7 +823,15 @@ export function retryTutorRequest(
         job.responseMessageId = existing.id;
         return;
       }
+      // Pictures of the latest drawings travel beside the payload, never in
+      // it; one that is missing from this browser is skipped (its text
+      // description is in the payload anyway).
+      const attachments = pictureRefs(payload.messages).length
+        ? await drawingAttachments(payload.messages)
+        : [];
+      if (attachments.length) checkSnapshot();
       const answer = await request("tutor", payload, {
+        ...(attachments.length ? { attachments } : {}),
         onText: (text) => {
           if (job.state !== "pending") return;
           streamingReplies.set(job, text);
@@ -803,6 +860,13 @@ export function retryTutorRequest(
         ? partReplyProblem(payload, answer as Record<string, unknown>)
         : undefined;
       if (partProblem) throw Error(`Tutor reply withheld. ${partProblem}`);
+      // A part that must be answered with a drawing is not closed without
+      // one; the same check the relay makes, over the captured request.
+      const drawingProblem = dialogue
+        ? drawingAnswerProblem(payload, answer)
+        : undefined;
+      if (drawingProblem)
+        throw Error(`Tutor reply withheld. ${drawingProblem}`);
       const probe = dialogue
         ? parseProbeReply(
             answer as Record<string, unknown>,
@@ -857,6 +921,22 @@ export function retryTutorRequest(
           offers: [...help.offers],
         };
       job.responseMessageId = delivered.id;
+      // The relay already rejects an unusable board change; one that still
+      // has problems here is dropped, and the reply's text is kept.
+      if ((dialogue || review) && answer.board !== undefined) {
+        // Checked against the board the request carried (as the relay does),
+        // then against the board as it stands now.
+        const carried = boardReplyProblem(payload, answer);
+        const board = carried
+          ? { applied: false, problems: [carried] }
+          : applyTutorBoard(e, answer.board, delivered.id);
+        if (!board.applied)
+          studyEvent("tutor-board-dropped", {
+            encounter: e.id,
+            request: job.id,
+            problems: board.problems.length,
+          });
+      }
       // The tutor confirmed the open part: the learner is offered the next
       // one, and opens it when ready.
       const partClosed =
@@ -889,7 +969,7 @@ export function retryTutorRequest(
           payload.workspace ? `Saved work:\n${payload.workspace}` : "",
           ...payload.messages
             .filter((m: Message) => m.kind === "human")
-            .map((m: Message) => m.text),
+            .map((m: Message) => historyText(m.text, m.drawingText)),
         ]
           .filter(Boolean)
           .join("\n\n");
@@ -984,6 +1064,26 @@ export function offeredHelp(e: Encounter): string[] {
   const last = e.tutor.at(-1);
   return last?.kind === "tutor" ? (last.help?.offers ?? []) : [];
 }
+/** Encounters whose learner message is still being prepared (its picture is
+ * rendered before the request exists). */
+const sending = new WeakSet<object>();
+/** Renders, hashes and stores the picture of a drawing; undefined when any
+ * step fails, in which case the message goes with its text description only. */
+async function drawingPicture(
+  elements: Parameters<typeof renderDrawingPng>[0],
+): Promise<NonNullable<Message["drawingImage"]> | undefined> {
+  const png = await renderDrawingPng(elements);
+  if (!png) return undefined;
+  const hash = await sha256(png.bytes);
+  const ref = {
+    sha256: hash,
+    mediaType: "image/png" as const,
+    width: png.width,
+    height: png.height,
+  };
+  if (!(await putDrawingImage({ ...ref, bytes: png.bytes }))) return undefined;
+  return ref;
+}
 export async function send(
   g: StudyRecord,
   e: Encounter,
@@ -991,14 +1091,50 @@ export async function send(
   r: Roadmap,
   /** Set by the hint button only: the learner accepts the hint the tutor just offered. */
   acceptHint = false,
+  /** A drawing the learner made over the board (docs/BOARD.md); the text may
+   * then be empty. */
+  drawing?: unknown,
 ) {
   const problem = e.problem;
-  if (!text.trim() || !problem) return;
+  if ((!text.trim() && drawing === undefined) || !problem) return;
   if (e.tutorRequests?.some((j) => j.state === "pending")) return;
+  // The picture is rendered before the request exists, so the pending check
+  // above cannot yet see a send that is still preparing one.
+  if (sending.has(e)) return;
+  const drawn = drawing === undefined ? undefined : prepareDrawing(e, drawing);
+  if (drawn?.problems.length || (drawn && !drawn.drawing)) {
+    e.error = `The drawing cannot be sent: ${(drawn.problems[0] ?? "it is empty").slice(0, 200)}`;
+    return;
+  }
   supersedeInterrupted(e);
   delete e.error;
   const accepts = acceptHint ? offeredHelp(e) : [];
-  message(g, e, "human", "human", text, "live-human", undefined, accepts);
+  const recorded = message(
+    g,
+    e,
+    "human",
+    "human",
+    text,
+    "live-human",
+    undefined,
+    accepts,
+    drawn?.drawing
+      ? { drawing: drawn.drawing, drawingText: drawn.text ?? "" }
+      : undefined,
+  );
+  if (recorded.drawing) {
+    sending.add(e);
+    try {
+      recorded.drawingImage = await drawingPicture(
+        drawingThumbElements(e, recorded.drawing),
+      );
+      if (!recorded.drawingImage) delete recorded.drawingImage;
+    } catch {
+      delete recorded.drawingImage;
+    } finally {
+      sending.delete(e);
+    }
+  }
   try {
     if (e.state !== "consumed") beginVisit(r, g.study, e);
   } catch {
@@ -1038,6 +1174,10 @@ export async function send(
             instruction: TERMINAL_REVIEW_INSTRUCTION,
             review: reviewContract(g, e),
           }),
+      // The whiteboard as it stands and whether this part needs a drawing;
+      // both change every turn, so they stay out of the cached prompt.
+      board: boardPayload(e),
+      drawingRequired: drawingRequired(e),
       problem: tutorProblem(problem),
       workspace: e.workspace,
       draftRevision: e.revision,

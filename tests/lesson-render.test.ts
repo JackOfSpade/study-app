@@ -208,8 +208,10 @@ test("model text reaches the tree as text", () => {
     "exemplar",
     "frame",
   ])
+    // A box label may be cut to fit its box in the picture, so a drawn
+    // figure's full label is read in the quoted text version instead.
     assert.ok(
-      texts.some((t) => t.endsWith(label)),
+      texts.some((t) => t.endsWith(label) || t.includes(`${label}" at `)),
       label,
     );
 });
@@ -531,4 +533,111 @@ test("an empty diagram still has a viewBox", () => {
     edges: [],
   });
   assert.ok(layout.width > 0 && layout.height > 0);
+});
+
+function figuresOf(doc: LessonDoc, className: string) {
+  const found: LessonNode[] = [];
+  walk(lessonTree(doc, {}), (node) => {
+    if (
+      node.tag === "figure" &&
+      (node.attrs?.class ?? "").split(/\s+/).includes(className)
+    )
+      found.push(node);
+  });
+  return found;
+}
+const svgTexts = (root: LessonNode) => {
+  const texts: string[] = [];
+  walk(root, (node) => {
+    if (node.ns === "svg" && node.tag === "text" && node.text !== undefined)
+      texts.push(node.text);
+  });
+  return texts;
+};
+const classCount = (root: LessonNode, name: string) => {
+  let count = 0;
+  walk(root, (node) => {
+    if ((node.attrs?.class ?? "").split(/\s+/).includes(name)) count++;
+  });
+  return count;
+};
+const withBlocks = (blocks: LessonDoc["sections"][number]["blocks"]) =>
+  ({
+    v: 1,
+    title: "T",
+    summary: "S",
+    minutes: 5,
+    sections: [{ id: "one", title: "One", blocks }],
+  }) as LessonDoc;
+
+test("a board block renders as a lesson-board figure with its labels as text", () => {
+  const label = '" onmouseover="x <b>Queue</b>';
+  const doc = withBlocks([
+    { kind: "prose", text: "p" },
+    {
+      kind: "board",
+      alt: "A queue and a note",
+      caption: "Queue caption",
+      change: {
+        ops: [
+          {
+            op: "add",
+            elements: [
+              { id: "q", type: "rect", x: 40, y: 40, w: 160, h: 60, label },
+              { id: "n", type: "text", x: 240, y: 80, text: "oldest first" },
+            ],
+          },
+        ],
+      },
+    },
+  ] as never);
+  const [figure] = figuresOf(doc, "lesson-board");
+  assert.ok(figure, "a figure.lesson-board is drawn");
+  assert.equal(figuresOf(doc, "lesson-diagram").length, 0);
+  assert.ok(classCount(figure, "board-type-rect") >= 1);
+  const texts = svgTexts(figure).join(" ");
+  assert.ok(texts.includes("oldest"));
+  assert.ok(texts.includes("Queue"));
+  const body = figure.children?.[0];
+  assert.equal(body?.attrs?.class, "lesson-figure-body");
+  assert.equal(body?.attrs?.tabindex, "0");
+  walk(figure, (node) => {
+    for (const value of Object.values(node.attrs ?? {})) {
+      assert.ok(!value.includes("onmouseover"), value);
+      assert.ok(!value.includes("Queue"), value);
+      assert.ok(!value.includes("oldest"), value);
+    }
+  });
+  assert.doesNotThrow(() => assertSafeTree(lessonTree(doc, {})));
+});
+
+test("a legacy diagram block renders as board svg with its node labels as text", () => {
+  const doc = withBlocks([
+    { kind: "prose", text: "p" },
+    {
+      kind: "diagram",
+      alt: "Producer feeds queue",
+      caption: "Flow",
+      nodes: [
+        { id: "p", label: "ProducerBox", col: 0, row: 0, tone: "accent" },
+        { id: "q", label: "QueueBox", col: 1, row: 0 },
+      ],
+      edges: [{ from: "p", to: "q", label: "pushes" }],
+    },
+  ] as never);
+  const figures = figuresOf(doc, "lesson-board");
+  assert.equal(figures.length, 1);
+  const [figure] = figures;
+  assert.equal(classCount(figure, "board-type-rect"), 2);
+  const texts = svgTexts(figure);
+  assert.ok(texts.includes("ProducerBox"));
+  assert.ok(texts.includes("QueueBox"));
+  assert.ok(texts.includes("pushes"));
+  walk(figure, (node) => {
+    for (const value of Object.values(node.attrs ?? {})) {
+      assert.ok(!value.includes("ProducerBox"), value);
+      assert.ok(!value.includes("QueueBox"), value);
+      assert.ok(!value.includes("pushes"), value);
+    }
+  });
 });

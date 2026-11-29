@@ -1,0 +1,194 @@
+/* The board in the question screen (src/board-panel.ts): the panel, the draw
+   area, the composer row and chip, drawing thumbnails, the dialog and the
+   drawing-required cue. Colours come from the dark theme in style.css. */
+.board-panel,
+.board-draw {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+}
+.board-panel[hidden],
+.board-draw[hidden],
+.board-steps[hidden],
+.drawing-cue[hidden],
+.drawing-chip[hidden] {
+  display: none;
+}
+.board-head,
+.board-versions,
+.board-steps,
+.board-dialog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.board-head,
+.board-dialog-head {
+  justify-content: space-between;
+}
+.board-title,
+.board-dialog-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+.board-version-label,
+.board-step-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.board-step-label {
+  text-align: left;
+}
+.board-panel button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.board-figure {
+  width: 100%;
+  overflow: auto;
+}
+.board-figure svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.board-text {
+  font-size: 12px;
+  color: var(--muted);
+}
+.board-text summary {
+  cursor: pointer;
+}
+.board-text-body ul,
+.board-text-body ol {
+  margin: 6px 0 0;
+  padding-left: 18px;
+}
+.board-draw .board-editor {
+  max-width: 100%;
+}
+
+/* The composer row and the attached-drawing chip. */
+.composer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.composer-row #chat-send {
+  margin-left: auto;
+}
+.composer-row #draw-toggle[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+.composer-row #draw-toggle.is-required {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.composer-row #draw-toggle.is-required[aria-pressed="true"] {
+  color: var(--bg);
+}
+.drawing-cue {
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--accent);
+  background: var(--editor);
+  color: var(--ink);
+  font-size: 13px;
+}
+.drawing-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--editor);
+  color: var(--ink);
+  font-size: 12px;
+}
+#chat-form .drawing-chip {
+  align-self: flex-start;
+}
+.drawing-chip button {
+  padding: 2px 6px;
+  min-height: 0;
+  font-size: 12px;
+}
+
+/* Thumbnails and markers in the conversation. */
+.board-thumb {
+  display: block;
+  width: 100%;
+  max-width: 220px;
+  margin-top: 8px;
+  padding: 0;
+  background: var(--editor);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.board-thumb:hover {
+  border-color: var(--accent);
+}
+.board-thumb svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.board-marker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.board-marker button {
+  padding: 2px 8px;
+  min-height: 0;
+  font-size: 12px;
+}
+
+/* The dialog that shows the board at full width. */
+.board-dialog {
+  width: min(96vw, 1100px);
+  max-height: 92vh;
+  padding: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: auto;
+}
+.board-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+.board-dialog-figure {
+  margin-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .board-panel,
+  .board-draw {
+    margin-top: 10px;
+  }
+}

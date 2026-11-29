@@ -8,6 +8,8 @@
  * tick and a rewrite would clear a selection the learner is making.
  */
 import { retryTutorRequest, streamingReply } from "./ai";
+import { boardMarkup, boardSvg } from "./board-figure";
+import { drawingThumbElements } from "./board-panel";
 import { $, setHtml } from "./dom";
 import { escapeHtml as escape } from "./html";
 import { encounterGaps, gapsClosedBy, probeSummary } from "./knowledge-probe";
@@ -15,6 +17,7 @@ import { encounterKey } from "./learner";
 import { markdownToHtml } from "./markdown";
 import { advancePart, nextPartOffer, partMarkers } from "./question-parts";
 import { supersedeInterrupted } from "./run-learning";
+import type { BoardElement } from "../scripts/lib/board-schema.mjs";
 import type { Encounter, StudyRecord, Roadmap } from "./model";
 
 /** What the question's conversation partner is called. */
@@ -54,6 +57,60 @@ interface TerminalPanelHost {
   render(): void;
   /** Save and re-render when a started request settles; show its failure. */
   settle(pending: Promise<unknown>, e: Encounter): void;
+  /** Show a board version in the board panel. */
+  showBoardVersion(version: number): void;
+  /** Open the board dialog on a learner's drawing composition. */
+  openBoardDrawing(elements: readonly BoardElement[]): void;
+}
+
+type Message = Encounter["tutor"][number];
+
+/** Rendered drawing thumbnails. A saved drawing is never changed, and laying
+ * out its board again on every tick would be the costly part of a repaint. */
+const thumbs = new WeakMap<object, string>();
+
+/** The button that opens a learner's drawing from its message: the board as
+ * it was when drawn, with the learner's marks over it. The only text in it
+ * is the message id, escaped; the figure is boardMarkup's escaped output. */
+export function drawingThumb(e: Encounter, m: Message): string {
+  const drawing = m.drawing;
+  if (!drawing) return "";
+  let markup = thumbs.get(drawing);
+  if (markup === undefined) {
+    try {
+      markup = boardMarkup(
+        boardSvg(drawingThumbElements(e, drawing), {
+          uid: `thumb-${m.id}`,
+          title: "Your drawing",
+        }),
+      );
+    } catch {
+      // A saved drawing is not re-validated; one that cannot be laid out
+      // must not stop the conversation from rendering.
+      markup = `<span class="board-thumb-missing">${escape("Drawing (could not be shown)")}</span>`;
+    }
+    thumbs.set(drawing, markup);
+  }
+  return `<button type="button" class="board-thumb" data-board-thumb="${escape(m.id)}" aria-label="Open your drawing">${markup}</button>`;
+}
+
+/** The learner's bubble with its drawing thumbnail after the text. The
+ * cached bubble string is not changed: the thumbnail is added to a copy. */
+function bubbleWithDrawing(bubble: string, thumb: string): string {
+  if (!thumb) return bubble;
+  const close = "</div>";
+  return bubble.endsWith(close)
+    ? bubble.slice(0, -close.length) + thumb + close
+    : bubble + thumb;
+}
+
+/** The line after a tutor message whose reply changed the board, with a
+ * button that shows that version. */
+export function boardMarker(e: Encounter, m: Message): string {
+  if (m.kind !== "tutor") return "";
+  const change = e.board?.changes.find((c) => c.messageId === m.id);
+  if (!change) return "";
+  return `<div class="board-marker"><span>Board: ${escape(change.summary || "updated")}</span><button type="button" class="quiet" data-board-version="${escape(String(change.version))}">Show</button></div>`;
 }
 
 /** Where a terminal's question came from and how it relates to earlier work. */
@@ -162,6 +219,21 @@ export function createTerminalPanels(host: TerminalPanelHost) {
     host.persist();
     host.render();
   });
+  // Drawing thumbnails and "Show" buttons carry only a message id or a
+  // version number; what they open is looked up in the open question.
+  conversation.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const e = host.openEncounter();
+    if (!target || !e) return;
+    const thumb = target.closest<HTMLElement>("[data-board-thumb]");
+    if (thumb) {
+      const m = e.tutor.find((x) => x.id === thumb.dataset.boardThumb);
+      if (m?.drawing) host.openBoardDrawing(drawingThumbElements(e, m.drawing));
+      return;
+    }
+    const show = target.closest<HTMLElement>("[data-board-version]");
+    if (show) host.showBoardVersion(Number(show.dataset.boardVersion));
+  });
   conversation.addEventListener("click", (event) => {
     const button =
       event.target instanceof Element
@@ -228,7 +300,8 @@ export function createTerminalPanels(host: TerminalPanelHost) {
         .map(
           (m, i) =>
             (i === done ? COMPLETION_MARKER : "") +
-            said(m) +
+            bubbleWithDrawing(said(m), drawingThumb(e, m)) +
+            boardMarker(e, m) +
             gapClosedMarker(host.studyRecord(), e, m) +
             (parts.get(m.seq) ?? ""),
         )

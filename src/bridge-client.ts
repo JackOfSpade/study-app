@@ -188,6 +188,8 @@ async function readStream(
 interface BridgeRequestOptions {
   /** Receives the reply's text so far while Claude CLI is still writing it. */
   onText?: (text: string) => void;
+  /** Pictures sent beside the payload as a top-level field (never inside it). */
+  attachments?: { sha256: string; mediaType: "image/png"; data: string }[];
 }
 /** T describes the operation reply; domain callers still validate its contents. */
 export async function bridgeRequest<T extends object = Record<string, unknown>>(
@@ -203,6 +205,9 @@ export async function bridgeRequest<T extends object = Record<string, unknown>>(
     operation,
     payload,
     provider,
+    ...(options?.attachments?.length
+      ? { attachments: options.attachments }
+      : {}),
     ...(provider === "claude-cli" && options?.onText ? { stream: true } : {}),
   });
   const decided = () => timeout.aborted;

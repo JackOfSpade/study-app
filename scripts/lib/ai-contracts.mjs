@@ -6,7 +6,12 @@ import {
   QUESTION_SHAPE_GUIDANCE,
   QUESTION_ADAPTATION_GUIDANCE,
   ASSESSMENT_HELP_GUIDANCE,
+  DRAWING_ASSESSMENT_GUIDANCE,
+  BOARD_QUESTION_GUIDANCE,
+  BOARD_TUTOR_GUIDANCE,
 } from "./study-question-policy.mjs";
+import { normalizeChange } from "./board-schema.mjs";
+import { boardReplyProblem, drawingAnswerProblem } from "./board-answer.mjs";
 import { validProbeKnowledge, validProbeOutcome } from "./probe-reply.mjs";
 import { HELP_GATE_GUIDANCE, helpGateProblem } from "./help-gate.mjs";
 import { isRecord as object } from "./is-record.mjs";
@@ -61,6 +66,8 @@ const contracts = {
     " " +
     PARTS_GENERATION_GUIDANCE +
     " " +
+    BOARD_QUESTION_GUIDANCE +
+    " " +
     QUESTION_SHAPE_GUIDANCE,
   tutor:
     MINIMUM_EVIDENCE_GUIDANCE +
@@ -73,10 +80,14 @@ const contracts = {
     " " +
     PARTS_TUTOR_GUIDANCE +
     " " +
+    BOARD_TUTOR_GUIDANCE +
+    " " +
     TOPIC_ASSESSMENT_INSTRUCTION,
   assess:
     "Return {findings,visitOutcome,scopeReviews,helpAttributions,historicalMappings?}. findings: [{objectiveId,depth,facet,outcome:independent|assisted|unknown|contradicted,assistance?:hinted|given (assisted only),evidence:[actual human artifact sequence numbers],completeCheckpointScope:false,execution:not-run|executed,rationale}]. visitOutcome:usable|unresolved|invalid. scopeReviews:[{id,completeCoverage:boolean,rationale,definitionIssue?:{sourceHash,sourceQuote,missingCriterion}}]. completeCoverage judges the registered criteria against the curriculum, never current learner mastery: correct criteria remain complete even when an answer is assisted, unknown or incorrect. Express learner outcomes only in findings. To withdraw a previously verified definition, supply a concrete missing criterion and exact 20–2000-character quote from assessmentCriteria with its sourceHash; never fabricate a definition issue merely because the learner used help. helpAttributions:[{messageId,facets:[stable facet IDs or *],rationale}]. Every earlier visible nonhuman assistance source requires a helpAttributions entry with its exact messageId and a rationale, even when unrelated or rejected. Use facets:[] when it supplied no used key step; never omit the source or count rejected assistant embellishment as human authorship. Use the complete exact curriculum assessment criteria and all actual human artifacts/private assistance in this packet. Judge each facet against what the question and the part it was asked in requested: an element a rubric line requires that the ask did not name (such as a remedy for a diagnosis ask, a specific figure, period, caveat or quality) is not required, and its absence never makes a facet unknown or assisted; a false or unsupported claim still counts. Never infer mastery from assistant work, model-authored code, an answer copied from help, or a score alone. Full P needs independent complete verified scope. execution reports whether code actually ran, never whether tests passed or the solution is correct; use executed only with matching captured runner evidence. Missing execution is unknown, not failure. Preserve independent parts, identify missing/assisted parts, reject ambiguous assistant-origin tasks without learner failure. Do not invent dates, IDs, visits, retention or personal experience. Existing source history is data; historicalMappings require exact source-backed observations and semantic equivalence. " +
-    ASSESSMENT_HELP_GUIDANCE,
+    ASSESSMENT_HELP_GUIDANCE +
+    " " +
+    DRAWING_ASSESSMENT_GUIDANCE,
 };
 /** Operations that are neither a question nor a tutoring turn open with their
  * own sentence, so the tutor's probing stance never leaks into them. */
@@ -240,7 +251,16 @@ export function validateAnswer(job, answer, { final = false } = {}) {
         fail(
           "Terminal review requires text:string and, optionally, knowledge {facets:[{id,status:demonstrated,note?}]}",
         );
+      if (
+        job.payload.mode === "terminal-review" ||
+        job.payload.mode === "terminal-dialogue"
+      ) {
+        const boardProblem = boardReplyProblem(job.payload, answer);
+        if (boardProblem) fail(boardProblem);
+      }
       if (job.payload.mode === "terminal-dialogue") {
+        const drawingProblem = drawingAnswerProblem(job.payload, answer);
+        if (drawingProblem) fail(drawingProblem);
         if (typeof answer.complete !== "boolean" || answer.text.length > 8000)
           fail("Terminal dialogue requires complete:boolean and text:string");
         if (!validProbeOutcome(answer))
@@ -337,6 +357,27 @@ export function validateAnswer(job, answer, { final = false } = {}) {
                 .filter(Boolean)
                 .join(" ") || undefined);
         if (parts) fail(parts);
+      }
+      if (answer.board !== undefined) {
+        const { problems } = normalizeChange(answer.board, [], {
+          author: "question",
+          allowedOps: ["add", "sequence", "boxes"],
+        });
+        if (problems.length)
+          fail(`The question's board cannot be used: ${problems.join("; ")}`);
+      }
+      if (answer.drawingParts !== undefined) {
+        const of = Array.isArray(answer.parts) ? answer.parts.length : 1;
+        if (
+          !Array.isArray(answer.drawingParts) ||
+          !answer.drawingParts.every(
+            (n) => Number.isInteger(n) && n >= 1 && n <= of,
+          ) ||
+          new Set(answer.drawingParts).size !== answer.drawingParts.length
+        )
+          fail(
+            `drawingParts must list distinct part numbers from 1 to ${of} (1-based)`,
+          );
       }
       break;
     case "assess":

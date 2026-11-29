@@ -90,8 +90,10 @@ test("Claude CLI serves a question and conversation inside the study workspace",
   expect(generated).toHaveLength(1);
   expect(generated[0]).not.toHaveProperty("chatCode");
 
-  // There is no send button: Enter sends, while Shift+Enter only adds a line.
-  await expect(page.locator("#chat-form button")).toHaveCount(0);
+  // Enter still sends and Shift+Enter only adds a line; the row offers Draw and Send.
+  await expect(page.locator("#chat-send")).toBeVisible();
+  await expect(page.locator("#draw-toggle")).toBeVisible();
+  await expect(page.locator("#drawing-chip")).toBeHidden();
   await page.locator("#chat-input").fill("It decides what the index can seek.");
   await page.locator("#chat-input").press("Shift+Enter");
   await expect(page.locator("#chat-input")).toHaveValue(

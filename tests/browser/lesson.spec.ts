@@ -88,7 +88,8 @@ test("a recorded gap offers a lesson, which is written and shown with its notice
   for (const kind of [
     ".lesson-callout",
     ".lesson-code-figure",
-    ".lesson-diagram",
+    // Saved diagram blocks are drawn as board figures.
+    ".lesson-board",
     ".lesson-table",
     "figure.lesson-steps",
     ".lesson-predict",

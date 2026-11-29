@@ -74,6 +74,11 @@ import {
 import "./style.css";
 import "./study-workspace.css";
 import "./lesson.css";
+import "./board.css";
+import "./board-editor.css";
+import "./board-panel.css";
+import { createBoardPanel, createDrawComposer } from "./board-panel";
+import { picturesInUse, prunePictures } from "./drawing-images";
 import {
   createTerminalPanels,
   dialogueStatus,
@@ -174,8 +179,23 @@ watchStudyEvents((type, data) => {
   logEvent(type, data);
   // A grading lands long after the reply that started it; save it at once so
   // a reload or a crash cannot cost the answer.
-  if (type === "assessment-settled") void persist();
+  if (type === "assessment-settled") {
+    void persist();
+    prunePicturesSoon();
+  }
 });
+/** Pictures of drawings live in their own database, outside the save
+ * (src/drawing-images.ts). Each is dropped once no question still needs it,
+ * so the store holds only open work, never every drawing ever sent. */
+let pruneTimer: ReturnType<typeof setTimeout> | undefined;
+function prunePicturesSoon() {
+  if (saveRecoveryError || pruneTimer !== undefined) return;
+  pruneTimer = setTimeout(() => {
+    pruneTimer = undefined;
+    void prunePictures(picturesInUse(studyRecord));
+  }, 5000);
+}
+prunePicturesSoon();
 await checkBridge();
 app.innerHTML = studyShell;
 lessonSurface = createLessonSurface({
@@ -885,6 +905,18 @@ const terminalPanels = createTerminalPanels({
   persist,
   render: () => renderTerminal(),
   settle: settleTerminalRequest,
+  showBoardVersion: (version) => boardPanel.show(version),
+  openBoardDrawing: (elements) => boardPanel.openDrawing(elements),
+});
+const boardPanel = createBoardPanel({
+  openEncounter,
+  composer: () => $<HTMLTextAreaElement>("#chat-input"),
+  saveDraft: saveDraftSoon,
+});
+const drawComposer = createDrawComposer({
+  openEncounter,
+  saveDraft: saveDraftSoon,
+  render: () => renderTerminal(),
 });
 watchStreamingReplies(() => renderTerminal());
 function renderTerminal(force = false) {
@@ -907,6 +939,8 @@ function renderTerminal(force = false) {
   presentMessages(studyRecord, e);
   terminalPanels.requestStatus(e);
   terminalPanels.messages(e);
+  // The panel steps aside while the editor shows the board underneath.
+  boardPanel.render(e, drawComposer.render(e));
   $("#help-choice").hidden = !offeredHelp(e).length;
 }
 /** The question, its title and what the conversation beside it is for. */
@@ -1085,16 +1119,25 @@ $("#chat-form").onsubmit = (ev) => {
   if (!e) return;
   const input = $<HTMLTextAreaElement>("#chat-input"),
     text = input.value;
-  if (!text.trim() || e.tutorRequests?.some((j) => j.state === "pending")) {
+  const drawing = drawComposer.pending(e);
+  const empty = !text.trim() && !drawing;
+  if (empty || e.tutorRequests?.some((j) => j.state === "pending")) {
     logEvent("terminal-message-blocked", {
-      reason: !text.trim() ? "empty" : "tutor-pending",
+      reason: empty ? "empty" : "tutor-pending",
     });
     return;
   }
   input.value = "";
   e.chatDraft = "";
   logEvent("terminal-message", { chars: text.length });
-  startTerminalRequest(() => send(studyRecord, e, text, roadmap));
+  const recorded = e.tutor.length;
+  startTerminalRequest(() =>
+    send(studyRecord, e, text, roadmap, false, drawing),
+  );
+  // send() records the message synchronously, before its first await. The
+  // drawing travels with the message and its draft is cleared with it; a
+  // refused drawing records nothing, so the draft and the editor stay.
+  if (e.tutor.length > recorded) drawComposer.discard(e);
 };
 
 // ---- Page lifecycle ---------------------------------------------------------

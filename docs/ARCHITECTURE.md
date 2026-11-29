@@ -22,6 +22,15 @@ TypeScript, a semantic DOM and Vite build the local browser app (`src/`, entry `
 - `topic-assessment.ts`: narrative topic reflections, validated whole before any effect applies. Never curriculum proof.
 - `completion-verdict.ts`, `record.ts`, `run-learning.ts`, `provider-label.ts`, `live-study.ts`: completion verdict parsing; the empty record a first visit starts from; settling tutor requests and recovering saved chat sessions as data; labels for saved providers; moving a save recorded on the old practice profile to the live profile with its ledger intact.
 
+**Board** (the question screen's whiteboard and the learner's drawings; see [the board](BOARD.md))
+
+- `scripts/lib/board-schema.mjs`: the shared board schema (relay and app): validation, macros and drawing descriptions.
+- `scripts/lib/board-answer.mjs`: the relay and app checks on tutor board replies and drawn answers.
+- `src/board-figure.ts`: the pure SVG tree a board is drawn from.
+- `src/board-editor.ts`: the learner's drawing editor.
+- `src/board-state.ts`: board versions on a question and drawings in messages.
+- `src/board-panel.ts`: the board panel, its dialog and the composer's drawing controls.
+
 **Lessons**
 
 - `lesson-surface.ts`: the lesson screen opened from a recorded gap (two panes: the lesson, and a tutor chat that only answers about it) and its entry points, the offers under a finished question and the map's list of open gaps. The lesson body is mounted once; repaints only touch status text, buttons and the chat. Which lesson is open is memory only. `lesson.css` holds the layout and the block styles.
@@ -64,6 +73,8 @@ TypeScript, a semantic DOM and Vite build the local browser app (`src/`, entry `
 ## Trust boundaries
 
 Lessons are model-written data, not markup: the relay validates a typed JSON document, and trusted code in the browser draws every block, so no model string reaches `innerHTML` unescaped, an attribute, a URL, a style or an event handler. A lesson is never evidence. It, its checks and its chat live only in the `study-lessons` database; they never write the learner's record, never set a gap's `resolved`, and are never sent into question, assessment or tutor requests. A gap closes only when a question shows the learner has it, and the saved record is untouched by anything in a lesson.
+
+Board elements are typed data drawn by trusted code: only class names, numbers, index-based data attributes, validated #rrggbb colours and validated SVG path data reach attributes, and all text goes through textContent or escaped markup.
 
 Model, tutor and question text is escaped or assigned through `textContent`; markdown has no links or raw HTML. Structured completion and evidence replies pass scoped validators and cannot grant a pass, key or mastery by themselves. The relay accepts only known operations and bounded JSON, binds loopback, and starts the Claude process without `ANTHROPIC_*` variables. It never evaluates submitted code itself: `/api/execute` delegates to disposable Docker containers with no network or host mounts, a non-root user, a read-only root filesystem, dropped capabilities and bounded resources, and there is no host fallback.
 

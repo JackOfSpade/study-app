@@ -131,6 +131,8 @@ export const TERMINAL_DIALOGUE_FORMAT = {
     offers: ["probe facet ids this reply warns about before a first hint"],
   },
   text: "string",
+  board:
+    "optional {ops,summary?}: a change to the whiteboard (see the board format)",
   complete: "boolean",
   partComplete:
     "boolean, only when stage is present: true closes the current part so the next one is shown",
@@ -165,6 +167,8 @@ export const TERMINAL_DIALOGUE_INSTRUCTION =
 /** The reply a finished question's later discussion returns. */
 export const TERMINAL_REVIEW_FORMAT = {
   text: "string",
+  board:
+    "optional {ops,summary?}: a change to the whiteboard (see the board format)",
   knowledge: {
     facets: [
       {

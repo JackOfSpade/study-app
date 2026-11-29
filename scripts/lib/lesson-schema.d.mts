@@ -3,6 +3,8 @@
  * app code draws every block. Nothing here can carry HTML, a URL, a style, a
  * colour or a coordinate in pixels.
  */
+import type { BoardChange } from "./board-schema.mjs";
+
 export type LessonTone = "plain" | "accent" | "good" | "bad";
 export interface ProseBlock {
   kind: "prose";
@@ -22,7 +24,17 @@ export interface CodeBlock {
   /** 1-based line numbers to emphasise. */
   highlight?: number[];
 }
-/** A static picture: boxes on a small grid joined by arrows. The app draws it. */
+/** A figure drawn on the drawing board by one change (add, sequence and boxes
+ * ops only). The app draws it; the change is already normalized. */
+export interface BoardBlock {
+  kind: "board";
+  /** One sentence saying what the picture shows, for screen readers. */
+  alt: string;
+  caption?: string;
+  change: BoardChange;
+}
+/** The older figure kind: boxes on a small grid joined by arrows. Saved
+ * lessons still carry it; the model is no longer asked to write it. */
 export interface DiagramBlock {
   kind: "diagram";
   /** One sentence saying what the picture shows, for screen readers. */
@@ -85,6 +97,7 @@ export type LessonBlock =
   | CalloutBlock
   | CodeBlock
   | DiagramBlock
+  | BoardBlock
   | TableBlock
   | StepsBlock
   | PredictBlock
@@ -125,7 +138,7 @@ export const LESSON_FORMAT: string;
  * Throws an Error with a learner-safe reason when the lesson cannot be used at
  * all (wrong shape, no usable prose, too large, a forbidden key such as
  * `knowledge`, `complete`, `outcome`, `help` or `mastery` anywhere at the top
- * level). An optional block (diagram, table, steps, predict, recall, callout,
+ * level). An optional block (diagram, board, table, steps, predict, recall, callout,
  * code) that is invalid on its own is left out and named in `dropped`, as
  * `"<sectionId>/<index>:<kind>: <reason>"`, and the lesson is kept.
  */

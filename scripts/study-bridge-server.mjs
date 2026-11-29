@@ -2,6 +2,7 @@ import { HttpInputError, readJsonBody } from "./http-json.mjs";
 import { createServer } from "node:http";
 import { executionRoute } from "./execution-route.mjs";
 import { AI_OPERATIONS } from "./lib/ai-contracts.mjs";
+import { validateAttachments } from "./lib/attachments.mjs";
 import { isRecord } from "./lib/is-record.mjs";
 
 /**
@@ -92,6 +93,12 @@ export function createStudyBridgeServer({ claude, control, reports } = {}) {
           );
           return;
         }
+        const { images, problem } = validateAttachments(
+          parsed.operation,
+          parsed.payload,
+          parsed.attachments,
+        );
+        if (problem) throw new HttpInputError(400, problem);
         const cancel = new AbortController();
         res.on("close", () => {
           if (!res.writableEnded) cancel.abort();
@@ -103,6 +110,7 @@ export function createStudyBridgeServer({ claude, control, reports } = {}) {
         try {
           const answer = await claude.run(parsed.operation, parsed.payload, {
             signal: cancel.signal,
+            attachments: images,
             ...(streaming
               ? {
                   onText: (text) => {

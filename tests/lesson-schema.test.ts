@@ -134,6 +134,36 @@ const valid = (): J => ({
           kind: "prose",
           text: "- order of arrival\n- front and back\n- not sorted",
         },
+        {
+          kind: "board",
+          alt: "A labelled box with a note beside it.",
+          caption: "Queue and note",
+          change: {
+            ops: [
+              {
+                op: "add",
+                elements: [
+                  {
+                    id: "queue",
+                    type: "rect",
+                    x: 40,
+                    y: 40,
+                    w: 160,
+                    h: 60,
+                    label: "Queue",
+                  },
+                  {
+                    id: "note",
+                    type: "text",
+                    x: 240,
+                    y: 80,
+                    text: "oldest leaves first",
+                  },
+                ],
+              },
+            ],
+          },
+        },
       ],
     },
   ],
@@ -178,8 +208,11 @@ test("the limits and the format text agree", () => {
   assert.deepEqual([...LESSON_LIMITS.sections], [2, 8]);
   assert.deepEqual([...LESSON_LIMITS.frames], [2, 14]);
   assert.equal(lessonBlockKey("worked", 2), "worked/2");
-  for (const kind of LESSON_BLOCK_KINDS)
+  // "diagram" stays readable for saved lessons but is no longer offered.
+  for (const kind of LESSON_BLOCK_KINDS.filter((k) => k !== "diagram"))
     assert.ok(LESSON_FORMAT.includes(`"kind":"${kind}"`), kind);
+  assert.ok(LESSON_FORMAT.includes('"kind":"board"'));
+  assert.ok(!LESSON_FORMAT.includes('"kind":"diagram"'));
   for (const key of ["knowledge", "complete", "mastery", "resolved"])
     assert.ok(LESSON_FORMAT.includes(key), key);
   assert.ok(LESSON_FORMAT.includes(String(LESSON_LIMITS.prose)));
@@ -721,4 +754,80 @@ test("seeded mutation fuzz: a lesson is either stable under normalising or an Er
   assert.ok(accepted > 400, `accepted ${accepted}`);
   assert.ok(rejected > 400, `rejected ${rejected}`);
   assert.ok(dropped > 100, `dropped ${dropped}`);
+});
+
+test("a board block is kept as its normalized change, with an optional caption", () => {
+  const { lesson, dropped } = normalizeLesson(valid());
+  assert.deepEqual(dropped, []);
+  const { block } = find(lesson, "board");
+  assert.equal(block.alt, "A labelled box with a note beside it.");
+  assert.equal(block.caption, "Queue and note");
+  assert.equal(block.change.ops[0].op, "add");
+  const bare = normalize((doc) => delete find(doc, "board").block.caption);
+  assert.equal("caption" in find(bare.lesson, "board").block, false);
+});
+
+test("a board block with a bad op, alt or caption is dropped and named", () => {
+  const cases: [string, (b: J) => void][] = [
+    ["update op", (b) => (b.change.ops = [{ op: "update", id: "queue" }])],
+    ["clear op", (b) => (b.change.ops = [{ op: "clear" }])],
+    ["unknown op", (b) => (b.change.ops = [{ op: "explode" }])],
+    ["missing change", (b) => delete b.change],
+    ["empty alt", (b) => (b.alt = "")],
+    ["long alt", (b) => (b.alt = "a".repeat(241))],
+    ["long caption", (b) => (b.caption = "c".repeat(161))],
+  ];
+  for (const [rule, mutate] of cases) {
+    const raw = valid();
+    const { section, index, block } = find(raw, "board");
+    mutate(block);
+    const { lesson, dropped } = normalizeLesson(raw);
+    assert.equal(dropped.length, 1, rule);
+    assert.match(dropped[0], new RegExp(`^${section.id}/${index}:board: .+`));
+    const expected = valid();
+    expected.sections
+      .find((s: J) => s.id === section.id)
+      .blocks.splice(index, 1);
+    assert.deepEqual(lesson, expected, rule);
+  }
+});
+
+test("a stored diagram block still normalizes unchanged", () => {
+  const { lesson, dropped } = normalizeLesson(valid());
+  assert.deepEqual(dropped, []);
+  const { block } = find(lesson, "diagram");
+  assert.deepEqual(block.edges[0], { from: "p", to: "q", label: "add" });
+  assert.deepEqual(
+    block.nodes.map((node: J) => node.id),
+    ["p", "q", "c"],
+  );
+});
+
+test("lessonPlainText describes a board block by alt, caption, labels and connectors", () => {
+  const raw = valid();
+  find(raw, "board").block.change = {
+    ops: [
+      {
+        op: "add",
+        elements: [
+          { id: "a", type: "rect", x: 0, y: 0, w: 100, h: 50, label: "Alpha" },
+          { id: "b", type: "rect", x: 300, y: 0, w: 100, h: 50, label: "Beta" },
+          { id: "n", type: "text", x: 10, y: 200, text: "A note" },
+          { id: "c", type: "connector", from: "a", to: "b", label: "sends" },
+        ],
+      },
+    ],
+  };
+  const { lesson } = normalizeLesson(raw);
+  const plain = lessonPlainText(lesson);
+  const at = plain.indexOf("Figure: A labelled box with a note beside it.");
+  assert.ok(at >= 0);
+  assert.deepEqual(plain.slice(at).split("\n"), [
+    "Figure: A labelled box with a note beside it.",
+    "Caption: Queue and note",
+    "Alpha",
+    "Beta",
+    "A note",
+    "Alpha -> Beta (sends)",
+  ]);
 });

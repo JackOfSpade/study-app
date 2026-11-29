@@ -12,14 +12,15 @@
  * Nothing here touches the learner's saved record: answers go out through the
  * caller's `onResponse` and nowhere else.
  */
+import { applyChange, expandBoxes } from "../scripts/lib/board-schema.mjs";
+import type { BoardChange } from "../scripts/lib/board-schema.mjs";
 import { LESSON_ID, lessonBlockKey } from "../scripts/lib/lesson-schema.mjs";
+import { boardSvg, boardTextVersion } from "./board-figure";
 import { setNodeText } from "./dom";
 import {
   codeRuns,
   rich,
   codePanel,
-  diagramSvg,
-  diagramTextVersion,
   n,
   pointerText,
   prepareSteps,
@@ -46,7 +47,9 @@ export const HTML_TAGS: ReadonlySet<string> = new Set(
   ),
 );
 export const SVG_TAGS: ReadonlySet<string> = new Set(
-  "svg g rect line path text title desc defs marker circle".split(" "),
+  "svg g rect line path text title desc defs marker circle ellipse polygon polyline".split(
+    " ",
+  ),
 );
 const COMMON_ATTRS = new Set(["class", "id", "role", "tabindex", "hidden"]);
 const HTML_ATTRS = new Set([
@@ -59,7 +62,7 @@ const HTML_ATTRS = new Set([
   "scope",
 ]);
 export const SVG_ATTRS: ReadonlySet<string> = new Set(
-  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits".split(
+  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end marker-start rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits fill stroke stroke-width stroke-dasharray opacity font-size font-weight".split(
     " ",
   ),
 );
@@ -212,6 +215,32 @@ export function predictOutcome(
       ? "That matches the lesson's answer."
       : `The lesson's answer is: ${answer ? answer.text : "shown in the explanation"}.`,
   };
+}
+
+/** A board figure in the lesson figure wrapper. The change is applied to an
+ * empty board; alt and caption reach the tree as text only. */
+function boardFigure(
+  alt: string,
+  caption: string | undefined,
+  change: BoardChange,
+  uid: string,
+): LessonNode {
+  const elements = applyChange([], change, "tutor");
+  return n(
+    "figure",
+    { class: "lesson-figure lesson-board" },
+    {
+      children: [
+        n(
+          "div",
+          { class: "lesson-figure-body", tabindex: "0" },
+          { children: [boardSvg(elements, { uid, title: alt })] },
+        ),
+        n("figcaption", {}, rich(caption || alt)),
+        boardTextVersion(elements),
+      ],
+    },
+  );
 }
 
 const hiddenIf = (hide: boolean): Record<string, string> =>
@@ -481,22 +510,23 @@ function blockNode(
         { children: kids },
       );
     }
-    case "diagram":
-      return n(
-        "figure",
-        { class: "lesson-figure lesson-diagram" },
-        {
-          children: [
-            n(
-              "div",
-              { class: "lesson-figure-body", tabindex: "0" },
-              { children: [diagramSvg(block, uid)] },
-            ),
-            n("figcaption", {}, rich(block.caption || block.alt)),
-            diagramTextVersion(block),
-          ],
-        },
+    case "board":
+      return boardFigure(block.alt, block.caption, block.change, uid);
+    case "diagram": {
+      // A figure saved before board blocks: the same boxes, drawn as a board.
+      const elements = expandBoxes({
+        op: "boxes",
+        id: "diagram",
+        nodes: block.nodes,
+        edges: block.edges,
+      });
+      return boardFigure(
+        block.alt,
+        block.caption,
+        { ops: [{ op: "add", elements }] },
+        uid,
       );
+    }
     case "steps":
       return stepsFigure(block, at, uid);
     case "predict":

@@ -1,6 +1,7 @@
 import { isProvider } from "./model";
 import { bridgeRequest, isInterruption, status } from "./bridge-client";
 import { evidencePacket, syncLearningView } from "./curriculum";
+import { drawingAttachments, pictureRefs } from "./drawing-images";
 import { applyLearningAssessment, encounterKey } from "./learner";
 import { isHumanWork } from "./learning-model";
 import type {
@@ -180,6 +181,14 @@ async function runAssessment(
         );
     };
     checkSnapshot();
+    // Pictures of the drawn answers travel beside the frozen packet, never in
+    // it; one missing from this browser is skipped (its description is in the
+    // packet anyway). Only a packet with drawn answers waits for them, so a
+    // request without any still starts at once.
+    const attachments = pictureRefs(payload.packet?.tutor, 6).length
+      ? await drawingAttachments(payload.packet?.tutor, 6)
+      : [];
+    if (attachments.length) checkSnapshot();
     const response = await bridgeRequest<
       Pick<
         Assessment,
@@ -189,7 +198,7 @@ async function runAssessment(
         | "scopeReviews"
         | "helpAttributions"
       >
-    >("assess", payload);
+    >("assess", payload, attachments.length ? { attachments } : undefined);
     checkSnapshot();
     a.findings = response.findings;
     a.historicalMappings = response.historicalMappings;
