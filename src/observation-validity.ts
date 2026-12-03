@@ -1,5 +1,6 @@
 import { trackOf, type LearnerLedger } from "./learning-model";
 import type { Roadmap } from "./model";
+import { roadmapTrack } from "./tracks";
 import { inspectMergedDocument } from "./roadmap-structure";
 import { tableCells } from "./table-row";
 
@@ -49,7 +50,7 @@ export function observationInvalidated(
 
 /** The source objective, only when its cell at this depth is a pass. */
 function checkpointObjective(r: Roadmap, objective: string, depth: number) {
-  const o = r.tracks[trackOf(objective)].objectives.find(
+  const o = roadmapTrack(r, trackOf(objective)).objectives.find(
     (o) => o.id === objective,
   );
   return o?.cells[depth - 1] === "P" ? o : undefined;

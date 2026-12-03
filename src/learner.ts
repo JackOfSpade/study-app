@@ -1,3 +1,21 @@
+import {
+  BREADTH_TRACKS,
+  otherBreadthTracks,
+  roadmapTrack,
+  contractTrack,
+  roadmapTracks,
+  trackState,
+  type TrackId,
+} from "./tracks";
+import {
+  peDependencies,
+  peMissingTsTopics,
+  tsPhase,
+  tsTaughtAt,
+  tsTopicAt,
+  tsTopicTaught,
+  tsTopics,
+} from "./roadmap-ts";
 import { isProvider } from "./model";
 import {
   curriculumReadiness,
@@ -30,6 +48,7 @@ import {
   type LearningAttempt,
   type LearningEvidence,
   type ReviewRecord,
+  type TrackState,
 } from "./learning-model";
 import {
   type Provider,
@@ -37,6 +56,7 @@ import {
   type Contract,
   type Encounter,
   type Message,
+  type Objective,
   type Roadmap,
   type Track,
 } from "./model";
@@ -94,6 +114,85 @@ export function advanceReview(
   delete next.lastIndependentDate;
   return next;
 }
+/** Merge rule M7: the lowest highest-cleared tier among the other breadth tracks. */
+const otherClearedTier = (l: LearnerLedger, t: Track) =>
+  Math.min(...otherBreadthTracks(t).map((o) => trackState(l, o).cleared));
+/** The saved cell and review state a roadmap objective starts from. */
+function seedObjective(
+  r: Roadmap,
+  o: Roadmap["tracks"]["PY"]["objectives"][number],
+  cells: LearnerLedger["cells"],
+  reviews: LearnerLedger["reviews"],
+  sourceLines: { lines?: string[] },
+) {
+  cells[o.id] = {
+    states: [...o.cells] as CellState[],
+    facets: {},
+    proofs: {},
+    sourceRefs: o.refs,
+  };
+  if (!o.reviewDue) return;
+  const ev = /S\d{4}-EV\d+/.exec(o.refs)?.[0],
+    session = ev?.split("-")[0];
+  // Split the source once, and only when an objective carries a due review.
+  const row = session
+    ? (sourceLines.lines ??= r.raw.split("\n")).find((l) =>
+        l.startsWith(`| ${session} |`),
+      )
+    : undefined;
+  reviews[scopeKey(o.id, 1)] = {
+    objectiveId: o.id,
+    depth: 1,
+    due: o.reviewDue,
+    stage: 0,
+    verifiedReviews: 0,
+    sequence: session,
+    lastIndependentDate: row ? /\d{4}-\d{2}-\d{2}/.exec(row)?.[0] : undefined,
+  };
+}
+const tsAllAt = (l: LearnerLedger, depth: number) =>
+  tsTopics(l).every((name) => tsTopicAt(l, name, depth));
+/** The saved state of the TS track as its ledger cells imply (no tiers). */
+function tsStateFrom(r: Roadmap, l: LearnerLedger): TrackState {
+  const ts = roadmapTrack(r, "TS");
+  let cleared = 0;
+  while (cleared < 3 && tsAllAt(l, cleared + 1)) cleared++;
+  const complete = tsPhase(l) === "complete";
+  return {
+    tier: cleared >= 2 ? 3 : 2,
+    cleared,
+    phase: complete ? "COMPLETE" : "REPAIR_VERIFY",
+    queue: complete ? [] : [...ts.remaining],
+    lap: 1,
+    suspended: [],
+  };
+}
+/**
+ * Give a ledger that predates the roadmap's TS part its TS cells and track
+ * state. Nothing already saved changes, and a roadmap without TS changes
+ * nothing at all.
+ */
+export function ensureTsState(r: Roadmap, l: LearnerLedger) {
+  const ts = r.tracks.TS;
+  if (!ts || l.tracks.TS) return;
+  const reviews: LearnerLedger["reviews"] = {},
+    lines: { lines?: string[] } = {};
+  for (const o of ts.objectives)
+    if (!l.cells[o.id]) seedObjective(r, o, l.cells, reviews, lines);
+  for (const [id, review] of Object.entries(reviews)) l.reviews[id] ??= review;
+  l.tracks.TS = tsStateFrom(r, l);
+}
+/** Keep the TS state in step with its cells: derived, never a gate on PY/PE. */
+function syncTsState(r: Roadmap, l: LearnerLedger) {
+  if (!l.tracks.TS) return;
+  const next = tsStateFrom(r, l),
+    s = l.tracks.TS;
+  s.tier = next.tier;
+  s.cleared = next.cleared;
+  s.phase = next.phase;
+  if (next.phase === "COMPLETE") s.queue = [];
+  else if (!s.queue.length) s.queue = next.queue;
+}
 export function initialLearner(
   r: Roadmap,
   mode: "live" | "test" = "live",
@@ -108,37 +207,10 @@ export function initialLearner(
     );
   const cells: LearnerLedger["cells"] = {},
     reviews: LearnerLedger["reviews"] = {};
-  // Split the source once, and only when an objective carries a due review.
-  let sourceLines: string[] | undefined;
-  for (const track of ["PY", "PE"] as const)
-    for (const o of r.tracks[track].objectives) {
-      cells[o.id] = {
-        states: [...o.cells] as CellState[],
-        facets: {},
-        proofs: {},
-        sourceRefs: o.refs,
-      };
-      if (o.reviewDue) {
-        const ev = /S\d{4}-EV\d+/.exec(o.refs)?.[0],
-          session = ev?.split("-")[0];
-        const row = session
-          ? (sourceLines ??= r.raw.split("\n")).find((l) =>
-              l.startsWith(`| ${session} |`),
-            )
-          : undefined;
-        reviews[scopeKey(o.id, 1)] = {
-          objectiveId: o.id,
-          depth: 1,
-          due: o.reviewDue,
-          stage: 0,
-          verifiedReviews: 0,
-          sequence: session,
-          lastIndependentDate: row
-            ? /\d{4}-\d{2}-\d{2}/.exec(row)?.[0]
-            : undefined,
-        };
-      }
-    }
+  const sourceLines: { lines?: string[] } = {};
+  for (const track of roadmapTracks(r))
+    for (const o of roadmapTrack(r, track).objectives)
+      seedObjective(r, o, cells, reviews, sourceLines);
   if (r.resume?.reviews)
     Object.assign(reviews, structuredClone(r.resume.reviews));
   const history =
@@ -149,7 +221,7 @@ export function initialLearner(
       status: sourceSessionStatus(m[2].split(CELL_SEPARATOR)[0]),
     }),
   );
-  const state = (t: Track) => ({
+  const state = (t: "PY" | "PE") => ({
     tier: r.tracks[t].tier,
     cleared: r.tracks[t].cleared ?? 0,
     phase: r.tracks[t].phase,
@@ -179,6 +251,7 @@ export function initialLearner(
     continuations: [],
   };
   ensureFinalProgress(r, result);
+  ensureTsState(r, result);
   return result;
 }
 function checkSource(r: Roadmap, l: LearnerLedger) {
@@ -186,6 +259,7 @@ function checkSource(r: Roadmap, l: LearnerLedger) {
     throw Error(
       "Learner source does not match this roadmap; explicit migration required.",
     );
+  ensureTsState(r, l);
 }
 function nextSession(r: Roadmap, l: LearnerLedger) {
   if (l.currentSession) return l.currentSession;
@@ -268,17 +342,18 @@ function incompleteTopics(
             finalRequirementStatus(r, l, d) !== "P",
         )
       : [];
-  const topics = r.tracks[t].rotation.filter(
+  const source = roadmapTrack(r, t);
+  const topics = source.rotation.filter(
     (name) =>
       finals.some((d) => d.kind === "transfer" && d.name === name) ||
-      r.tracks[t].objectives.some(
+      source.objectives.some(
         (o) =>
           topic(o.id) === name &&
           effectiveTarget(o, focusOf(l)) >= depth &&
           l.cells[o.id].states[depth - 1] !== "P",
       ),
   );
-  if (depth === 4 && (anyPhase || l.tracks[t].phase !== "DIAGNOSE_ALL"))
+  if (depth === 4 && (anyPhase || trackState(l, t).phase !== "DIAGNOSE_ALL"))
     topics.push(
       ...finals.filter((d) => d.kind === "integration").map((d) => d.name),
     );
@@ -337,9 +412,11 @@ function focusReviewEligible(
   l: LearnerLedger,
   v: { objectiveId: string; depth: number },
 ) {
-  const track = v.objectiveId.split(":")[0] as Track;
+  const track = v.objectiveId.split(":")[0] as TrackId;
   const o = r.tracks[track]?.objectives.find((x) => x.id === v.objectiveId);
   if (!o) return track !== "PE";
+  // The TS track is not part of any role-focus profile.
+  if (track === "TS") return true;
   return effectiveTarget(o, focusOf(l)) >= v.depth;
 }
 export function reconcileGates(r: Roadmap, l: LearnerLedger) {
@@ -347,7 +424,7 @@ export function reconcileGates(r: Roadmap, l: LearnerLedger) {
   const focus = focusOf(l),
     focused = roleFocused(focus);
   // Reopening a lower checkpoint suspends the later position without erasing it.
-  for (const t of ["PY", "PE"] as const) {
+  for (const t of BREADTH_TRACKS) {
     const state = l.tracks[t];
     for (let d = 1; d <= state.cleared; d++)
       if (
@@ -373,14 +450,15 @@ export function reconcileGates(r: Roadmap, l: LearnerLedger) {
   }
   // Reconcile both tracks twice because clearing one gate can release the other.
   for (let lap = 0; lap < 2; lap++)
-    for (const t of ["PY", "PE"] as const) {
+    for (const t of BREADTH_TRACKS) {
+      // Tier-lead limit (merge rule M7); sequential tracks are exempt.
       const s = l.tracks[t],
-        other = l.tracks[t === "PY" ? "PE" : "PY"];
+        otherCleared = otherClearedTier(l, t);
       const cap = focusCap(l, t);
       // A role-profile completion below tier 4 is not original completion.
       if (s.phase === "COMPLETE" && s.cleared < 4 && cap === 4)
         s.phase = "REPAIR_VERIFY";
-      const limit = Math.min(cap, other.cleared + 2);
+      const limit = Math.min(cap, otherCleared + 2);
       if (s.tier > limit) {
         s.suspended.push({
           tier: s.tier,
@@ -422,7 +500,7 @@ export function reconcileGates(r: Roadmap, l: LearnerLedger) {
         }
         if (s.tier < 4) {
           s.cleared = Math.max(s.cleared, s.tier);
-          if (s.tier + 1 <= other.cleared + 2) {
+          if (s.tier + 1 <= otherClearedTier(l, t) + 2) {
             s.tier++;
             const resume = [...s.suspended]
               .reverse()
@@ -437,6 +515,7 @@ export function reconcileGates(r: Roadmap, l: LearnerLedger) {
         }
       }
     }
+  syncTsState(r, l);
   reconcileAttemptGates(l);
 }
 /**
@@ -450,22 +529,225 @@ export function settleGates(r: Roadmap, l: LearnerLedger, max = 4) {
     if (JSON.stringify(l.tracks) === before) return;
   }
 }
+/** The deepest depth an attempt's track currently allows. TS has no tiers:
+ * D1 and D2 are always open and D3 opens once every D1 and D2 is P. */
+function gateTier(l: LearnerLedger, a: Pick<LearningAttempt, "contract">) {
+  const t = contractTrack(a.contract);
+  return t === "TS"
+    ? tsPhase(l) === "teaching"
+      ? 2
+      : 3
+    : trackState(l, t).tier;
+}
 /** Apply reviewed difficulty ceilings to actual tasks without changing their work. */
 export function reconcileAttemptGates(l: LearnerLedger) {
   for (const a of l.attempts)
-    if (
-      a.status === "in-progress" &&
-      a.contract.depth > l.tracks[a.contract.track].tier
-    )
+    if (a.status === "in-progress" && a.contract.depth > gateTier(l, a))
       a.status = "suspended";
   if (!l.attempts.some((a) => a.status === "in-progress")) {
     const resume = l.attempts.find(
-      (a) =>
-        a.status === "suspended" &&
-        a.contract.depth <= l.tracks[a.contract.track].tier,
+      (a) => a.status === "suspended" && a.contract.depth <= gateTier(l, a),
     );
     if (resume) resume.status = "in-progress";
   }
+}
+const PE_CODE_NOTE =
+  "Supply backend (Python) code for this task; the learner has not yet been taught React with TypeScript.";
+/** Whether the TS prerequisites of a PE objective are met at `depth`. */
+function peGated(r: Roadmap, l: LearnerLedger, id: string, depth: number) {
+  return (
+    peMissingTsTopics(peDependencies(r)[id], depth, (t, d) =>
+      tsTopicAt(l, t, d),
+    ).length > 0
+  );
+}
+/** The note for a PE task that would otherwise need frontend code the learner
+ * has not been taught. */
+function peCodeNote(r: Roadmap, l: LearnerLedger, id: string) {
+  const dep = r.tracks.TS ? peDependencies(r)[id] : undefined;
+  return dep?.frontendOnly && !dep.topics.every((t) => tsTopicTaught(l, t))
+    ? PE_CODE_NOTE
+    : undefined;
+}
+/** The next runnable PE objective when TS gates some of them: a recently
+ * unlocked objective first, otherwise queue order, skipping gated objectives. */
+function peObjective(
+  r: Roadmap,
+  l: LearnerLedger,
+  queue: string[],
+  runnable: string[],
+  tier: number,
+  needsWork: (o: Objective) => boolean,
+  at: string,
+) {
+  const ordered = [
+    ...queue.filter((name) => runnable.includes(name)),
+    ...incompleteTopics(r, l, "PE", tier),
+  ];
+  const topics = [...new Set(ordered)];
+  const candidates = topics.flatMap((name) =>
+    r.tracks.PE.objectives.filter(
+      (o) => topic(o.id) === name && needsWork(o) && !peGated(r, l, o.id, tier),
+    ),
+  );
+  const deps = peDependencies(r),
+    now = new Date(at).getTime();
+  const recent = (id: string) => {
+    const dep = deps[id];
+    return (
+      !!dep &&
+      !dep.frontendOnly &&
+      dep.topics.some((t) => {
+        const taught = tsTaughtAt(l, t);
+        const age = taught ? now - new Date(taught).getTime() : Infinity;
+        return age <= 3 * 86400000;
+      })
+    );
+  };
+  return candidates.find((o) => recent(o.id)) ?? candidates[0];
+}
+/** Which track the next primary visit prefers (ratio, D). Without a TS track
+ * this is exactly the saved PY/PE/PE position. */
+function preferredTrack(
+  r: Roadmap,
+  l: LearnerLedger,
+  served: LearningAttempt[],
+  today: string,
+): TrackId {
+  const breadth: TrackId = ratioTrack(l);
+  if (!l.tracks.TS || !r.tracks.TS) return breadth;
+  const turn = l.tsTurn ?? 0,
+    phase = tsPhase(l);
+  if (phase === "teaching")
+    return turn % 2 === 0
+      ? "TS"
+      : (l.tsBreadthTurn ?? 0) % 2 === 0
+        ? "PE"
+        : "PY";
+  if (turn % 4 !== 3) return breadth;
+  if (phase === "d3") return "TS";
+  return tsDueReview(r, l, served, today) ? "TS" : breadth;
+}
+/** The due TS review a visit would serve, if any. */
+function tsDueReview(
+  r: Roadmap,
+  l: LearnerLedger,
+  served: LearningAttempt[],
+  today: string,
+) {
+  const s = trackState(l, "TS");
+  const last = served.filter((a) => contractTrack(a.contract) === "TS").at(-1);
+  if (last?.contract.review && s.phase !== "COMPLETE") return undefined;
+  return Object.values(l.reviews)
+    .filter(
+      (v) =>
+        v.objectiveId.startsWith("TS:") &&
+        v.depth <= s.tier &&
+        v.due <= today &&
+        !baselineReviewSuspended(r, l, v),
+    )
+    .sort((a, b) => a.due.localeCompare(b.due))[0];
+}
+/** The TS contract: a due review, else the next objective topic by topic
+ * (D1 then D2 per topic), then D3 in curriculum order; none when complete. */
+function tsContract(
+  r: Roadmap,
+  l: LearnerLedger,
+  served: LearningAttempt[],
+  today: string,
+  preferred: TrackId,
+): Contract | undefined {
+  const ts = roadmapTrack(r, "TS"),
+    s = trackState(l, "TS");
+  const due = tsDueReview(r, l, served, today);
+  const open = (id: string, depth: number) => {
+    const state = l.cells[id]?.states[depth - 1];
+    return state !== undefined && state !== "P" && state !== "—";
+  };
+  const inTopic = (name: string) =>
+    ts.objectives.filter((o) => topic(o.id) === name);
+  let target: { id: string; depth: number } | undefined;
+  if (due) target = { id: due.objectiveId, depth: due.depth };
+  else {
+    for (const name of ts.order ?? []) {
+      const d1 = inTopic(name).find((o) => open(o.id, 1));
+      const d2 = inTopic(name).find((o) => open(o.id, 2));
+      const pick = d1 ? { id: d1.id, depth: 1 } : d2 && { id: d2.id, depth: 2 };
+      if (pick) {
+        target = pick;
+        break;
+      }
+    }
+    if (!target && tsPhase(l) === "d3") {
+      const d3 = ts.objectives.find((o) => open(o.id, 3));
+      if (d3) target = { id: d3.id, depth: 3 };
+    }
+  }
+  const objective = target && learningTarget(r, "TS", target.id);
+  if (!target || !objective) return undefined;
+  return learningContract(
+    r,
+    l,
+    "TS",
+    objective,
+    target.depth,
+    !!due,
+    s.phase,
+    preferred,
+  );
+}
+/** A checkpoint contract for `objective`, built the same way for every track. */
+function learningContract(
+  r: Roadmap,
+  l: LearnerLedger,
+  track: TrackId,
+  objective: NonNullable<ReturnType<typeof learningTarget>>,
+  depth: number,
+  review: boolean,
+  phase: string,
+  preferred: TrackId,
+  codeNote?: string,
+): Contract {
+  const definition = l.scopes[scopeKey(objective.id, depth)],
+    progress = l.cells[objective.id] ?? l.finalProgress?.[objective.id];
+  const preservedFacets = review
+    ? []
+    : (definition?.facets
+        .filter(
+          (f) =>
+            progress?.facets[`D${depth}:${f.id}`]?.outcome === "independent",
+        )
+        .map((f) => f.id) ?? []);
+  const missingFacets = definition?.facets
+    .filter((f) => !preservedFacets.includes(f.id))
+    .map((f) => f.id);
+  return {
+    kind: objective.kind,
+    id: `live-${l.version}-${scopeKey(objective.id, depth)}`,
+    // "TS" is carried at runtime; see contractTrack.
+    track: track as Track,
+    objectiveIds: [objective.id],
+    scopes: [objective.scope],
+    depth,
+    phase,
+    review,
+    ledgerVersion: l.version,
+    priorEvidence: [
+      objective.refs,
+      ...Object.values(progress?.facets ?? {}).flatMap((p) => p.evidenceIds),
+    ],
+    preservedFacets,
+    missingFacets,
+    historicalScope:
+      objective.kind === "checkpoint"
+        ? historicalScope(r, track, objective.id, depth)
+        : undefined,
+    scheduleNote:
+      track === preferred
+        ? undefined
+        : `${preferred} has no runnable work within its gates; ${track} serves this visit under M3.2.`,
+    ...(codeNote ? { codeNote } : {}),
+  };
 }
 export function eligibleLearning(
   r: Roadmap,
@@ -477,14 +759,19 @@ export function eligibleLearning(
   if (pending) return structuredClone(pending.contract);
   const focus = focusOf(l),
     focused = roleFocused(focus);
-  const preferred: Track = ratioTrack(l);
   const served = servedLearningAttempts(l),
     today = localDate(at);
+  const preferred: TrackId = preferredTrack(r, l, served, today);
   for (const track of [
     preferred,
-    preferred === "PY" ? "PE" : "PY",
-  ] as Track[]) {
-    const s = l.tracks[track];
+    ...roadmapTracks(l).filter((t) => t !== preferred),
+  ]) {
+    if (track === "TS") {
+      const c = tsContract(r, l, served, today, preferred);
+      if (c) return c;
+      continue;
+    }
+    const s = trackState(l, track);
     const last = served.filter((a) => a.contract.track === track).at(-1);
     const due =
       last?.contract.review && s.phase !== "COMPLETE"
@@ -514,12 +801,15 @@ export function eligibleLearning(
               finalRequirementStatus(r, l, d) !== "P",
           )
         : undefined;
-    const ordinary = r.tracks[track].objectives.find(
-      (o) =>
-        topic(o.id) === nextTopic &&
-        effectiveTarget(o, focus) >= s.tier &&
-        l.cells[o.id].states[s.tier - 1] !== "P",
-    );
+    const needsWork = (o: { id: string; target: number }) =>
+      effectiveTarget(o, focus) >= s.tier &&
+      l.cells[o.id].states[s.tier - 1] !== "P";
+    const ordinary =
+      track === "PE" && r.tracks.TS
+        ? peObjective(r, l, s.queue, runnable, s.tier, needsWork, at)
+        : r.tracks[track].objectives.find(
+            (o) => topic(o.id) === nextTopic && needsWork(o),
+          );
     const id =
       due?.objectiveId ??
       (s.phase === "DIAGNOSE_ALL" && final?.kind === "transfer"
@@ -527,47 +817,19 @@ export function eligibleLearning(
         : (ordinary?.id ?? final?.id));
     const objective = id ? learningTarget(r, track, id) : undefined;
     if (!objective) continue;
-    const depth = due?.depth ?? s.tier,
-      definition = l.scopes[scopeKey(objective.id, depth)],
-      progress = l.cells[objective.id] ?? l.finalProgress?.[objective.id];
-    const preservedFacets = due
-      ? []
-      : (definition?.facets
-          .filter(
-            (f) =>
-              progress?.facets[`D${depth}:${f.id}`]?.outcome === "independent",
-          )
-          .map((f) => f.id) ?? []);
-    const missingFacets = definition?.facets
-      .filter((f) => !preservedFacets.includes(f.id))
-      .map((f) => f.id);
-    return {
-      kind: objective.kind,
-      id: `live-${l.version}-${scopeKey(objective.id, depth)}`,
+    return learningContract(
+      r,
+      l,
       track,
-      objectiveIds: [objective.id],
-      scopes: [objective.scope],
-      depth,
-      phase: s.phase,
-      review: !!due,
-      ledgerVersion: l.version,
-      priorEvidence: [
-        objective.refs,
-        ...Object.values(progress?.facets ?? {}).flatMap((p) => p.evidenceIds),
-      ],
-      preservedFacets,
-      missingFacets,
-      historicalScope:
-        objective.kind === "checkpoint"
-          ? historicalScope(r, track, objective.id, depth)
-          : undefined,
-      scheduleNote:
-        track === preferred
-          ? undefined
-          : `${preferred} has no runnable work within its gates; ${track} serves this visit under M3.2.`,
-    };
+      objective,
+      due?.depth ?? s.tier,
+      !!due,
+      s.phase,
+      preferred,
+      track === "PE" && !due ? peCodeNote(r, l, objective.id) : undefined,
+    );
   }
-  if (["PY", "PE"].every((t) => l.tracks[t as Track].phase === "COMPLETE"))
+  if (BREADTH_TRACKS.every((t) => l.tracks[t].phase === "COMPLETE"))
     throw Error(
       "Curriculum gates complete; no due maintenance review. Do not generate filler.",
     );
@@ -591,7 +853,7 @@ export function beginLearningAttempt(
       externalResolutionRow(l, existing);
       return existing;
     }
-    if (existing.contract.depth > l.tracks[existing.contract.track].tier)
+    if (existing.contract.depth > gateTier(l, existing))
       throw Error(
         "This unfinished task is suspended by a reopened lower gate.",
       );
@@ -627,7 +889,7 @@ export function beginLearningAttempt(
     contract: structuredClone(c),
     status: "in-progress",
     startedAt: at,
-    lap: l.tracks[c.track].lap,
+    lap: trackState(l, c.track).lap,
     parentAttempt: parent?.attemptId,
   };
   l.attempts.push(attempt);
@@ -925,7 +1187,7 @@ function validateProposal(
         typeof issue.sourceQuote !== "string" ||
         issue.sourceQuote.trim().length < 20 ||
         issue.sourceQuote.length > 2000 ||
-        !r.tracks[e.problem!.contract.track].curriculum.includes(
+        !roadmapTrack(r, e.problem!.contract.track).curriculum.includes(
           issue.sourceQuote,
         ) ||
         typeof issue.missingCriterion !== "string" ||
@@ -1343,8 +1605,9 @@ export function applyLearningAssessment(
     attempt.endedAt = at;
     if (!equivalent) {
       const c = attempt.contract,
-        s = work.tracks[c.track];
-      if (!c.review) {
+        s = trackState(work, c.track);
+      // TS is sequential: its depths and topics follow the ledger cells.
+      if (!c.review && contractTrack(c) !== "TS") {
         const visited = topic(c.objectiveIds[0]);
         if (roleFocused(focusOf(work)) && c.track === "PE") {
           // Focused breadth skips deferred topics without dropping them.

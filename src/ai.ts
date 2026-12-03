@@ -1,3 +1,4 @@
+import { roadmapTrack } from "./tracks";
 import { fnv1a } from "./hash";
 import {
   helpGateProblem,
@@ -333,6 +334,7 @@ function generationPayload(
     requestId,
     encounterId: e.id,
     contract,
+    ...(contract.codeNote ? { codeNote: contract.codeNote } : {}),
     careerScopeGuidance: careerScopeGuidance(contract, studyFocus(study)),
     generationPolicy: QUESTION_GENERATION_POLICY,
     runtimeSupport: QUESTION_RUNTIME_SUPPORT,
@@ -341,7 +343,7 @@ function generationPayload(
     ...facetAssistance(study, contract),
     ...earlierQuestions(g, contract, e),
     progressContext: trackProgressContext(study.learner!, r, contract.track),
-    curriculum: r.tracks[contract.track].curriculum,
+    curriculum: roadmapTrack(r, contract.track).curriculum,
   };
 }
 /** A tutor reply while it is still being written. Display only: never saved,
@@ -513,6 +515,7 @@ export function seedGapPractice(
     ledgerVersion: g.study.learner?.version ?? issued.ledgerVersion,
   };
   delete contract.scheduleNote;
+  delete contract.codeNote;
   const requestId = newGenerationId(g, e);
   e.pendingGeneration = {
     provider: activeProvider(),
@@ -1194,7 +1197,7 @@ export async function send(
         .map(executionEvidence),
       learning: problem.contract,
       prompt: text,
-      curriculum: r.tracks[problem.contract.track].curriculum,
+      curriculum: roadmapTrack(r, problem.contract.track).curriculum,
       progressContext: [
         trackProgressContext(g.study.learner, r, problem.contract.track),
         knowledgeProbeContext(g, problem.contract.track),

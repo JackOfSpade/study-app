@@ -36,6 +36,12 @@ import {
 import { LESSON_CHAT_POLICY, LESSON_POLICY } from "./lesson-policy.mjs";
 import { LESSON_LIMITS, normalizeLesson } from "./lesson-schema.mjs";
 import {
+  CLASSROOM_POLICY,
+  CLASSROOM_TURN_POLICY,
+} from "./classroom-policy.mjs";
+import { normalizeDeck, normalizeTeacherReply } from "./classroom-schema.mjs";
+import { normalizeIntakeAnswer } from "./topic-intake.mjs";
+import {
   TOPIC_ASSESSMENT_INSTRUCTION,
   validateTopicAssessments,
 } from "./topic-assessment.mjs";
@@ -47,8 +53,15 @@ export const AI_OPERATIONS = Object.freeze([
   "review-environment",
   "lesson",
   "lesson-chat",
+  "classroom",
+  "classroom-turn",
+  "topic-intake",
 ]);
 const contracts = {
+  "topic-intake":
+    "Turn a learner's free-text notes on one roadmap topic into a profile the class is tailored to. payload.topic is {track,id,name,depth,objectives:[{id,description}]}; payload.conversation is [{role:'learner'|'tutor',text}] oldest first (the learner's notes and at most one earlier tutor follow-up question); payload.classResult, when present, is {title,checks:[{prompt,verdict}],questions} from a class already taught; payload.previous, when present, is the earlier profile to update. Follow payload.intakePolicy. Return {requestId,profile}: copy requestId exactly; profile is {summary,level,knows,gaps,misconceptions,focus,followUp?} where summary is 1-400 characters addressed to the learner, level is 0|1|2|3, knows and gaps are at most 6 strings and misconceptions at most 4 (each 1-200 characters), focus is 1-600 characters of instructions to the class writer, and followUp (1-300 characters, one short question) is allowed only on a first note with no payload.classResult and no earlier tutor entry in payload.conversation. No other key. The profile records nothing: it is never evidence of mastery, credit or a visit.",
+  classroom: CLASSROOM_POLICY,
+  "classroom-turn": CLASSROOM_TURN_POLICY,
   lesson: LESSON_POLICY,
   "lesson-chat": LESSON_CHAT_POLICY,
   "review-environment":
@@ -98,6 +111,12 @@ const OPENINGS = {
     "Write one short lesson that teaches a single knowledge gap to a learner preparing for software engineering interviews, following the operation contract below. ",
   "lesson-chat":
     "Answer a learner's question about the lesson they are reading, following the operation contract below. ",
+  classroom:
+    "Write one narrated class on a single roadmap topic for a learner preparing for software engineering interviews, following the operation contract below. ",
+  "topic-intake":
+    "Read a learner's own notes on what they know and don't know about one roadmap topic, and write the profile their class will be tailored to, following the operation contract below. ",
+  "classroom-turn":
+    "Reply as the teacher of a class to a learner's raised hand or check answer, following the operation contract below. ",
 };
 /** The system-prompt text for one task. It sits in the cached system prompt,
  * so it must stay stable and deterministic. */
@@ -453,6 +472,51 @@ export function validateAnswer(job, answer, { final = false } = {}) {
         fail(
           "section must be one id copied exactly from payload.sectionIds; omit section when no section applies",
         );
+      break;
+    }
+    case "classroom": {
+      const p = job.payload ?? {};
+      const extra = Object.keys(answer).find(
+        (key) => !["requestId", "deck"].includes(key),
+      );
+      if (extra !== undefined)
+        fail(`Return only requestId and deck; remove "${extra.slice(0, 40)}"`);
+      if (!["requestId", "deck"].every((k) => k in answer))
+        fail("Return requestId and deck");
+      if (answer.requestId !== p.requestId)
+        fail("Copy requestId exactly from the request");
+      try {
+        normalizeDeck(answer.deck);
+      } catch (error) {
+        fail(
+          `The class cannot be used: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      break;
+    }
+    case "classroom-turn": {
+      const p = job.payload ?? {};
+      if (p.kind !== "question" && p.kind !== "check")
+        fail('payload.kind must be "question" or "check"');
+      if ("requestId" in answer && answer.requestId !== p.requestId)
+        fail("Copy requestId exactly from the request, or omit it");
+      try {
+        normalizeTeacherReply(answer, p.kind);
+      } catch (error) {
+        fail(
+          `The reply cannot be used: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      break;
+    }
+    case "topic-intake": {
+      try {
+        normalizeIntakeAnswer(answer, job.payload ?? {});
+      } catch (error) {
+        fail(
+          `The profile cannot be used: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
       break;
     }
     default:

@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS, roadmapTrack } from "./tracks";
 import {
   topicAssessmentTopics,
   TOPIC_ASSESSMENT_TEXT_LIMIT,
@@ -279,13 +280,13 @@ export function topicAssessmentContext(
     const topic = progress.topics.find((entry) => entry.id === shortId);
     return {
       topicId,
-      name: r.tracks[track].topics[shortId] ?? shortId,
+      name: roadmapTrack(r, track).topics[shortId] ?? shortId,
       depth: contract.depth,
       passed: topic?.passed ?? 0,
       requiredCheckpoints: topic?.total ?? 0,
       checkpoints: topic?.checkpoints ?? [],
-      curriculumScopes: r.tracks[track].objectives
-        .filter((objective) => topicOf(objective.id) === topicId)
+      curriculumScopes: roadmapTrack(r, track)
+        .objectives.filter((objective) => topicOf(objective.id) === topicId)
         .map((objective) => ({
           objectiveId: objective.id,
           scope: objective.scope,
@@ -311,7 +312,7 @@ export function topicAssessmentContext(
     }));
 
   // Source rows carry the hash and track; bare matching topic numbers are never proof.
-  const importedRows = (["PY", "PE"] as const).flatMap((track) => {
+  const importedRows = BREADTH_TRACKS.flatMap((track) => {
     const seen = new Set<string>();
     const progress =
       adopted?.blocks[`${track}_PROGRESS`] ?? r.tracks[track].progress;
@@ -398,7 +399,7 @@ export function topicAssessmentContext(
       objectiveIds: [entry.objectiveId],
     })),
   );
-  const allProgress = (["PY", "PE"] as const).flatMap((track) =>
+  const allProgress = BREADTH_TRACKS.flatMap((track) =>
     r.tracks[track].objectives.map((objective) => ({
       objectiveId: objective.id,
       topicId: topicOf(objective.id),
@@ -429,7 +430,7 @@ export function topicAssessmentContext(
       careerFocus: g.study.careerFocus ?? learner?.careerFocus,
       tracks: learner?.tracks,
       topicCatalog: boundedRows(
-        (["PY", "PE"] as const).flatMap((track) =>
+        BREADTH_TRACKS.flatMap((track) =>
           Object.entries(r.tracks[track].topics).map(([id, name]) => ({
             topicId: `${track}:${id}`,
             name,

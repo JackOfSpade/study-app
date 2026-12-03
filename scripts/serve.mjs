@@ -3,7 +3,7 @@ import { createServer, request } from "node:http";
 import { open, readFile, realpath } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { ensureBridge } from "./bridge-service.mjs";
+import { ensureBridge, pageLoadRefresher } from "./bridge-service.mjs";
 import { stampConsole } from "./lib/stamp-console.mjs";
 
 const mime = {
@@ -26,6 +26,9 @@ export async function createAppServer({
   directory = fileURLToPath(new URL("../dist", import.meta.url)),
   bridgePort = 4318,
   restartBridge,
+  // Called before the page itself is served: restarts a bridge whose code has
+  // changed, once idle (bridge-service.mjs pageLoadRefresher).
+  refreshBridge,
 } = {}) {
   // A bridge that died after startup is relaunched on the next API call.
   let restarting = null;
@@ -117,6 +120,12 @@ export async function createAppServer({
     try {
       const pathname = decodeURIComponent((req.url ?? "/").split("?")[0]);
       if (
+        refreshBridge &&
+        req.method === "GET" &&
+        (pathname === "/" || pathname === "/index.html")
+      )
+        await refreshBridge();
+      if (
         !pathname.startsWith("/") ||
         pathname.includes("\0") ||
         pathname.includes("\\") ||
@@ -196,7 +205,10 @@ if (
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw Error("Invalid app port");
   // Validate the build before starting or reconnecting any background service.
-  const server = await createAppServer({ restartBridge: () => ensureBridge() });
+  const server = await createAppServer({
+    restartBridge: () => ensureBridge(),
+    refreshBridge: pageLoadRefresher(),
+  });
   await waitForBridge(() => ensureBridge());
   // A second copy (a dev server, or an older instance still shutting down) can
   // hold the port. Crashing here made the supervisor relaunch every ten seconds

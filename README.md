@@ -37,7 +37,7 @@ On the owner's macOS workstation a LaunchAgent (`com.jack.study-app`) supervises
 
 ## Claude CLI relay
 
-`scripts/bridge-server.mjs` is a loopback relay on `127.0.0.1:4318`, launched and tracked by `scripts/bridge-service.mjs`. It runs each AI task as one `claude -p` call: no tools, none of your own Claude settings, memory or MCP servers, and any `ANTHROPIC_*` variables removed. Each task has its own model and effort in `TASK_PROFILES`. The relay runs apart from the dev server, so restarting Vite does not interrupt a running task. Manage it with `npm run bridge:start`, `npm run bridge:status` and `npm run bridge:stop`. After changing relay code, stop it so the next start loads the change.
+`scripts/bridge-server.mjs` is a loopback relay on `127.0.0.1:4318`, launched and tracked by `scripts/bridge-service.mjs`. It runs each AI task as one `claude -p` call: no tools, none of your own Claude settings, memory or MCP servers, and any `ANTHROPIC_*` variables removed. Each task has its own model and effort in `TASK_PROFILES`. The relay runs apart from the dev server, so restarting Vite does not interrupt a running task. Manage it with `npm run bridge:start`, `npm run bridge:status` and `npm run bridge:stop`. After relay code changes, reloading the app's page is enough: under `npm run dev` or `npm start`, a page load restarts the relay with the new code once its work in progress has finished (see "Bridge restarts" in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)).
 
 The operations, their contracts and the answer validators are described in [AI tasks](docs/AI_TASKS.md); how models and efforts were chosen is in [AI model and effort selection](docs/AI_MODEL_SELECTION.md).
 

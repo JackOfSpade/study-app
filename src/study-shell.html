@@ -40,11 +40,33 @@
           Retry question
         </button>
       </div>
+      <div class="study-rate-row">
+        <button id="study-rate-topics" class="quiet" type="button">
+          Tell the tutor what you know
+        </button>
+      </div>
       <details id="study-gaps" hidden>
         <summary id="study-gaps-summary"></summary>
         <ul id="study-gaps-list"></ul>
       </details>
       <p id="study-message" role="status" aria-live="polite"></p>
+      <section
+        id="study-learn-first"
+        class="study-learn-first"
+        aria-labelledby="study-learn-first-title"
+        hidden
+      >
+        <h3 id="study-learn-first-title">Learn it first</h3>
+        <p id="study-learn-first-text"></p>
+        <div class="study-actions">
+          <button id="study-learn-first-class" type="button">
+            Take the class
+          </button>
+          <button id="study-learn-first-skip" type="button" class="quiet">
+            Answer the question now
+          </button>
+        </div>
+      </section>
       <p id="study-save-status" role="status" aria-live="polite"></p>
       <div id="study-load-notice" role="alert" hidden>
         <p>
@@ -160,6 +182,7 @@
         </div>
       </section>
     </div>
+    <div id="study-classroom-slot" hidden></div>
     <div id="study-lesson-slot" hidden>
       <section
         id="lesson"
@@ -313,6 +336,25 @@
         <p id="bridge-detail"></p>
       </div>
       <button id="settings-close">Done</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog
+  id="rate-topics"
+  class="rate-topics"
+  aria-labelledby="rate-topics-title"
+>
+  <div class="rate-topics-card">
+    <h2 id="rate-topics-title">Tell the tutor what you know</h2>
+    <p class="muted">
+      Write what you already know about each topic, and what you don't, so
+      classes start where you are. Notes are only for planning and never count
+      as evidence.
+    </p>
+    <div id="rate-topics-list"></div>
+    <div class="rate-topics-actions">
+      <button id="rate-topics-close" type="button">Close</button>
     </div>
   </div>
 </dialog>

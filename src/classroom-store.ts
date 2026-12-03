@@ -1,0 +1,397 @@
+/**
+ * The classroom database: decks and self-ratings, in a store of their own
+ * apart from the learner's saved record. Nothing here is evidence and nothing
+ * here is ever part of the save. Rows are checked on read and fail closed: an
+ * invalid row reads as missing and is left in place, never thrown on.
+ */
+import type { ClassroomDeck } from "../scripts/lib/classroom-schema.mjs";
+import {
+  isRating,
+  type CheckVerdict,
+  type ClassroomTopic,
+  type DeckRecord,
+  type NoteRecord,
+  type NoteTurn,
+  type Rating,
+  type RatingRecord,
+  type TopicProfile,
+} from "./classroom-types";
+import { cleanProfile } from "./classroom-intake";
+import { isRecord } from "./records";
+import { ALL_TRACKS } from "./tracks";
+
+export const CLASSROOM_DB = "study-classroom";
+const DECKS = "decks",
+  RATINGS = "ratings",
+  NOTES = "notes";
+
+type ValidateDeck = (deck: unknown) => ClassroomDeck | undefined;
+
+const STATES: readonly DeckRecord["state"][] = ["pending", "ready", "failed"];
+const VERDICTS: readonly CheckVerdict[] = [
+  "right",
+  "partly",
+  "not-yet",
+  "skipped",
+];
+const TRACKS: readonly string[] = ALL_TRACKS;
+
+const str = (v: unknown, max: number, min = 0): v is string =>
+  typeof v === "string" && v.length >= min && v.length <= max;
+const count = (v: unknown, max: number): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= max;
+
+const LIMITS = { key: 200, text: 600, objectives: 200, checks: 500 };
+
+/** The default deck check: an object with v === 1 and a `slides` array. The
+ * player passes the real normaliser. */
+function defaultValidateDeck(deck: unknown): ClassroomDeck | undefined {
+  if (!isRecord(deck) || deck.v !== 1 || !Array.isArray(deck.slides))
+    return undefined;
+  return deck as unknown as ClassroomDeck;
+}
+
+function validTopic(value: unknown): ClassroomTopic | undefined {
+  if (!isRecord(value)) return undefined;
+  const { track, id, name, depth, objectives } = value;
+  if (
+    typeof track !== "string" ||
+    !TRACKS.includes(track) ||
+    !str(id, LIMITS.key, 1) ||
+    !str(name, LIMITS.text) ||
+    !count(depth, 1000) ||
+    !Array.isArray(objectives) ||
+    objectives.length > LIMITS.objectives
+  )
+    return undefined;
+  const clean: ClassroomTopic["objectives"] = [];
+  for (const o of objectives) {
+    if (!isRecord(o) || !str(o.id, LIMITS.key, 1) || !str(o.description, 4000))
+      return undefined;
+    clean.push({ id: o.id, description: o.description });
+  }
+  return {
+    track: track as ClassroomTopic["track"],
+    id,
+    name,
+    depth,
+    objectives: clean,
+  };
+}
+
+/**
+ * A clean copy of a stored deck record, or undefined when it is not one. A
+ * ready record must hold a deck that `validateDeck` accepts, and the copy
+ * carries what `validateDeck` returned.
+ */
+export function validDeckRecord(
+  value: unknown,
+  validateDeck: ValidateDeck = defaultValidateDeck,
+): DeckRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const {
+    key,
+    topic,
+    rating,
+    requestId,
+    state,
+    error,
+    deck,
+    createdAt,
+    slide,
+    checks,
+    finishedAt,
+  } = value;
+  if (
+    !str(key, LIMITS.key, 1) ||
+    typeof state !== "string" ||
+    !(STATES as readonly string[]).includes(state) ||
+    !str(requestId, 300) ||
+    (rating !== undefined && !isRating(rating)) ||
+    (error !== undefined && !str(error, 1000)) ||
+    !str(createdAt, 64, 1) ||
+    !count(slide, 100_000) ||
+    (finishedAt !== undefined && !str(finishedAt, 64, 1)) ||
+    !isRecord(checks)
+  )
+    return undefined;
+  const cleanTopic = validTopic(topic);
+  if (!cleanTopic) return undefined;
+  const entries = Object.entries(checks);
+  if (entries.length > LIMITS.checks) return undefined;
+  const cleanChecks: Record<string, CheckVerdict> = {};
+  for (const [k, v] of entries) {
+    if (
+      !str(k, LIMITS.key, 1) ||
+      typeof v !== "string" ||
+      !(VERDICTS as readonly string[]).includes(v)
+    )
+      return undefined;
+    cleanChecks[k] = v as CheckVerdict;
+  }
+  let cleanDeck: ClassroomDeck | undefined;
+  if (deck !== undefined || state === "ready") {
+    if (deck === undefined) return undefined;
+    try {
+      cleanDeck = validateDeck(deck);
+    } catch {
+      return undefined;
+    }
+    if (!cleanDeck) return undefined;
+  }
+  return {
+    key,
+    topic: cleanTopic,
+    ...(rating !== undefined ? { rating } : {}),
+    requestId,
+    state: state as DeckRecord["state"],
+    ...(error !== undefined ? { error } : {}),
+    ...(cleanDeck ? { deck: cleanDeck } : {}),
+    createdAt,
+    slide,
+    checks: cleanChecks,
+    ...(finishedAt !== undefined ? { finishedAt } : {}),
+  };
+}
+
+/** A clean copy of a stored rating, or undefined when it is not one. */
+export function validRatingRecord(value: unknown): RatingRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, rating, at } = value;
+  if (!str(key, LIMITS.key, 1) || !isRating(rating) || !str(at, 64, 1))
+    return undefined;
+  return { key, rating, at };
+}
+
+/** A clean copy of a stored note, or undefined when it is not one. */
+export function validNoteRecord(value: unknown): NoteRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, topic, conversation, profile, profileAt, state, error } = value;
+  if (
+    !str(key, LIMITS.key, 1) ||
+    typeof state !== "string" ||
+    !(STATES as readonly string[]).includes(state) ||
+    (error !== undefined && !str(error, 1000)) ||
+    (profileAt !== undefined && !str(profileAt, 64, 1)) ||
+    !Array.isArray(conversation) ||
+    conversation.length > 200
+  )
+    return undefined;
+  const cleanTopic = validTopic(topic);
+  if (!cleanTopic) return undefined;
+  const turns: NoteTurn[] = [];
+  for (const turn of conversation) {
+    if (
+      !isRecord(turn) ||
+      (turn.role !== "learner" && turn.role !== "tutor") ||
+      !str(turn.text, 2000, 1) ||
+      !str(turn.at, 64, 1)
+    )
+      return undefined;
+    turns.push({ role: turn.role, text: turn.text, at: turn.at });
+  }
+  let cleanProfileValue: TopicProfile | undefined;
+  if (profile !== undefined) {
+    cleanProfileValue = cleanProfile(profile);
+    if (!cleanProfileValue) return undefined;
+  }
+  return {
+    key,
+    topic: cleanTopic,
+    conversation: turns,
+    ...(cleanProfileValue ? { profile: cleanProfileValue } : {}),
+    ...(profileAt !== undefined ? { profileAt } : {}),
+    state: state as NoteRecord["state"],
+    ...(error !== undefined ? { error } : {}),
+  };
+}
+
+/** The current database: decks and ratings (version 1) and notes (version 2).
+ * An upgrade only creates the stores that are missing. */
+function openDb(idb: Pick<IDBFactory, "open">) {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const req = idb.open(CLASSROOM_DB, 2);
+    let failed = false;
+    const fail = (error: unknown) => {
+      failed = true;
+      reject(error);
+    };
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      for (const name of [DECKS, RATINGS, NOTES])
+        if (!db.objectStoreNames.contains(name))
+          db.createObjectStore(name, { keyPath: "key" });
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      // A blocked open cannot be cancelled; close its eventual connection.
+      if (failed) {
+        db.close();
+        return;
+      }
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    req.onerror = () =>
+      fail(req.error ?? Error("Could not open the classroom database"));
+    req.onblocked = () =>
+      fail(
+        Error("Another browser tab is blocking the classroom database upgrade"),
+      );
+  });
+}
+
+/** Each instance owns its connection; rejected or closed connections are never cached. */
+export function createClassroomStore(
+  options: {
+    factory?: () => Pick<IDBFactory, "open">;
+    validateDeck?: ValidateDeck;
+    now?: () => string;
+  } = {},
+) {
+  const factory = options.factory ?? (() => indexedDB);
+  const now = options.now ?? (() => new Date().toISOString());
+  let opening: Promise<IDBDatabase> | undefined;
+  function database() {
+    if (opening) return opening;
+    // Defer open so even a synchronous SecurityError can clear the assigned promise.
+    const pending = Promise.resolve()
+      .then(() => openDb(factory()))
+      .then((db) => {
+        const forget = () => {
+          if (opening === pending) opening = undefined;
+        };
+        db.onversionchange = () => {
+          db.close();
+          forget();
+        };
+        db.onclose = forget;
+        return db;
+      });
+    opening = pending;
+    void pending.catch(() => {
+      if (opening === pending) opening = undefined;
+    });
+    return pending;
+  }
+  /** Runs one transaction and resolves with what `use` collected once the
+   * transaction itself completes. */
+  async function transact<T>(
+    name: string,
+    mode: IDBTransactionMode,
+    use: (store: IDBObjectStore, collect: (value: T) => void) => void,
+    empty: T,
+  ) {
+    const db = await database();
+    return new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(name, mode);
+      let result = empty;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = tx.onerror = () =>
+        reject(tx.error ?? Error("The classroom database transaction failed"));
+      use(tx.objectStore(name), (value) => {
+        result = value;
+      });
+    });
+  }
+  const getRow = (name: string, key: string) =>
+    transact<unknown>(
+      name,
+      "readonly",
+      (store, collect) => {
+        const req = store.get(key);
+        req.onsuccess = () => collect(req.result as unknown);
+      },
+      undefined,
+    );
+  /** Inline keys (keyPath) take no explicit key; a store without one does. */
+  const putRow = (name: string, key: string, value: unknown) =>
+    transact<void>(
+      name,
+      "readwrite",
+      (store) => {
+        if (store.keyPath === null || store.keyPath === undefined)
+          store.put(value, key);
+        else store.put(value);
+      },
+      undefined,
+    );
+  const deleteRow = (name: string, key: string) =>
+    transact<void>(
+      name,
+      "readwrite",
+      (store) => {
+        store.delete(key);
+      },
+      undefined,
+    );
+  return {
+    async rating(key: string): Promise<RatingRecord | undefined> {
+      return validRatingRecord(await getRow(RATINGS, key));
+    },
+    /** Every sound rating by key; unsound rows are skipped and left in place. */
+    async ratings(): Promise<Record<string, RatingRecord>> {
+      const values = await transact<unknown[]>(
+        RATINGS,
+        "readonly",
+        (store, collect) => {
+          const req = store.getAll();
+          req.onsuccess = () => collect(req.result as unknown[]);
+        },
+        [],
+      );
+      const out: Record<string, RatingRecord> = {};
+      for (const value of values) {
+        const record = validRatingRecord(value);
+        if (record) out[record.key] = record;
+      }
+      return out;
+    },
+    async setRating(key: string, rating: Rating): Promise<RatingRecord> {
+      const record: RatingRecord = { key, rating, at: now() };
+      await putRow(RATINGS, key, { ...record });
+      return record;
+    },
+    async clearRating(key: string): Promise<void> {
+      await deleteRow(RATINGS, key);
+    },
+    async deck(key: string): Promise<DeckRecord | undefined> {
+      return validDeckRecord(await getRow(DECKS, key), options.validateDeck);
+    },
+    async putDeck(record: DeckRecord): Promise<void> {
+      // Copied before the first await, so a later change cannot reach the write.
+      const value = structuredClone(record);
+      await putRow(DECKS, record.key, value);
+    },
+    /** Every sound note by key; unsound rows are skipped and left in place. */
+    async notes(): Promise<Record<string, NoteRecord>> {
+      const values = await transact<unknown[]>(
+        NOTES,
+        "readonly",
+        (store, collect) => {
+          const req = store.getAll();
+          req.onsuccess = () => collect(req.result as unknown[]);
+        },
+        [],
+      );
+      const out: Record<string, NoteRecord> = {};
+      for (const value of values) {
+        const record = validNoteRecord(value);
+        if (record) out[record.key] = record;
+      }
+      return out;
+    },
+    async note(key: string): Promise<NoteRecord | undefined> {
+      return validNoteRecord(await getRow(NOTES, key));
+    },
+    async putNote(record: NoteRecord): Promise<void> {
+      const value = structuredClone(record);
+      await putRow(NOTES, record.key, value);
+    },
+    async removeDeck(key: string): Promise<void> {
+      await deleteRow(DECKS, key);
+    },
+  };
+}
+
+export type ClassroomStore = ReturnType<typeof createClassroomStore>;

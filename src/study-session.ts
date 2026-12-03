@@ -5,6 +5,7 @@
  * this reaches through a small host.
  */
 import { assess, canRegenerate, checkBridge, regenerateQuestion } from "./ai";
+import type { KnowBlocks } from "./classroom-intake-view";
 import { $, setText } from "./dom";
 import { encounterKey } from "./learner";
 import type { Encounter, StudyRecord, Roadmap } from "./model";
@@ -37,23 +38,46 @@ interface StudySessionHost {
   /** Retry whatever the latest question was waiting for. */
   resumeQuestions(): void;
   log(type: string, data?: unknown): void;
+  /** Asked before a new question starts; true means the host took over (it
+   * shows its own card) and no question should start now. */
+  beforeNewQuestion?(): Promise<boolean>;
+  /** The "What you know" blocks shown on the skill map. */
+  know?: KnowBlocks;
+  onTakeClass?(key: string): void;
+  /** Opens the roadmap review for the TypeScript track (the map's Add card). */
+  onAddTsTrack?(): void;
 }
 
 export function installStudySession(host: StudySessionHost) {
   const { roadmap } = host;
   let starting = false,
+    /** The learn-first hook is being asked. */
+    checking = false,
     saving = false,
     saveGeneration = 0,
     /** The status line only clears a message it wrote itself. */
     statusShown = false;
 
-  const view = createStudyWorkspaceView($("#study-workspace"), roadmap, () => ({
-    studyRecord: host.studyRecord(),
-    starting,
-    saving,
-    saveError: host.saveError(),
-    terminalOpen: host.terminalOpen(),
-  }));
+  const view = createStudyWorkspaceView(
+    $("#study-workspace"),
+    roadmap,
+    () => ({
+      studyRecord: host.studyRecord(),
+      starting,
+      saving,
+      saveError: host.saveError(),
+      terminalOpen: host.terminalOpen(),
+    }),
+    host.know
+      ? {
+          know: host.know,
+          onTakeClass: (key) => host.onTakeClass?.(key),
+          onAddTsTrack: host.onAddTsTrack
+            ? () => host.onAddTsTrack?.()
+            : undefined,
+        }
+      : undefined,
+  );
 
   function renderWorkspace() {
     view.render();
@@ -130,7 +154,7 @@ export function installStudySession(host: StudySessionHost) {
   };
   $("#study-save-retry").onclick = () => void save();
   $("#study-next").onclick = async () => {
-    if (starting) return;
+    if (starting || checking) return;
     const studyRecord = host.studyRecord();
     // Reopen an unfinished question rather than starting another.
     const unfinished = workspaceQuestion(studyRecord);
@@ -139,6 +163,31 @@ export function installStudySession(host: StudySessionHost) {
       render();
       return;
     }
+    if (host.beforeNewQuestion) {
+      checking = true;
+      let handled = false;
+      try {
+        handled = await host.beforeNewQuestion();
+      } catch {
+        handled = false;
+      } finally {
+        checking = false;
+      }
+      if (handled) return;
+    }
+    await startQuestion();
+  };
+  /** Starts the next question as the start button does, without the
+   * learn-first hook. Returns a reason when no question can start. */
+  function begin(): string | undefined {
+    if (starting || checking) return "A question is already being prepared.";
+    if (workspaceQuestion(host.studyRecord()))
+      return "Finish your open question first.";
+    void startQuestion();
+    return undefined;
+  }
+  async function startQuestion() {
+    const studyRecord = host.studyRecord();
     starting = true;
     setText("#study-message", "");
     statusShown = false;
@@ -155,7 +204,7 @@ export function installStudySession(host: StudySessionHost) {
       render();
       void host.persist();
     }
-  };
+  }
   $("#study-review-retry").onclick = async () => {
     const button = $<HTMLButtonElement>("#study-review-retry");
     if (button.disabled) return;
@@ -207,5 +256,12 @@ export function installStudySession(host: StudySessionHost) {
     void host.persist();
   };
 
-  return { render, renderWorkspace, renderStatus, save, questionChanged };
+  return {
+    render,
+    renderWorkspace,
+    renderStatus,
+    save,
+    questionChanged,
+    startQuestion: begin,
+  };
 }

@@ -14,6 +14,12 @@ The operation names, their instructions and the validators that check each answe
 | `lesson`             | One lesson that teaches the single knowledge gap in `payload.gap`, returned as `{requestId, gapId, lesson}` where `lesson` is a typed JSON document (`scripts/lib/lesson-schema.mjs`), never markup. Opus high.                                                                                                                                                                                                                                                                                                                   |
 | `lesson-chat`        | One reply from the tutor beside a lesson, `{text, section?}`: it answers questions about the lesson and records nothing. The reply streams, and `text` is written first. Haiku high.                                                                                                                                                                                                                                                                                                                                              |
 
+| `classroom` | One narrated class on a roadmap topic, returned as `{requestId, deck}`: slides of lesson blocks, a spoken script whose `[[show N]]` marks reveal each block, and 2 to 5 checks (`scripts/lib/classroom-schema.mjs`). Opus high. See [the classroom](CLASSROOM.md). |
+| `topic-intake` | Reads the learner's free-text note on a topic (and, after a class, its check verdicts and questions) into a profile `{summary, level, knows, gaps, misconceptions, focus, followUp?}` that tailors the classroom. Records nothing. Opus medium. See [the classroom](CLASSROOM.md). |
+| `classroom-turn` | The teacher's spoken reply to a raised hand or a check answer, `{text, resume, verdict?}`; `verdict` exactly for a check. Records nothing. Opus low. |
+
+The voice (ElevenLabs text to speech and Scribe transcription) is not an AI task: the relay serves it on `/api/voice/*` (`scripts/voice-route.mjs`, `scripts/lib/eleven-voice.mjs`); see [the classroom](CLASSROOM.md).
+
 ## What the app keeps for itself
 
 - Questions carry the local contract unchanged, and stable `scopeDefinitions` (objective, depth, source scope and facets). Once registered, a definition is reused, never shrunk.

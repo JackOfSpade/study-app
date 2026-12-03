@@ -1,11 +1,12 @@
-import type { Contract, Roadmap, Track } from "./model";
+import type { Contract, Roadmap, RoadmapTrack } from "./model";
 import { CELL_SEPARATOR } from "./table-row";
+import { roadmapTrack, type TrackId } from "./tracks";
 
 type HistoricalScope = NonNullable<Contract["historicalScope"]>;
 
 // Each scope is read once per progress text and source.
 const scopeCache = new WeakMap<
-  Roadmap["tracks"][Track],
+  RoadmapTrack,
   { progress: string; sourceHash: string; scopes: Map<string, HistoricalScope> }
 >();
 
@@ -13,11 +14,11 @@ const scopeCache = new WeakMap<
 // new evidence, or permission to reopen a future tier.
 export function historicalScope(
   r: Roadmap,
-  track: Track,
+  track: TrackId,
   objectiveId: string,
   depth: number,
 ): HistoricalScope {
-  const t = r.tracks[track];
+  const t = roadmapTrack(r, track);
   let cached = scopeCache.get(t);
   if (cached?.progress !== t.progress || cached.sourceHash !== r.sourceHash) {
     cached = {
@@ -44,11 +45,11 @@ export function historicalScope(
 
 function readHistoricalScope(
   r: Roadmap,
-  track: Track,
+  track: TrackId,
   objectiveId: string,
   depth: number,
 ): HistoricalScope {
-  const progress = r.tracks[track].progress;
+  const progress = roadmapTrack(r, track).progress;
   // Lenient on purpose: a saved document may head its 0.6 section differently.
   const gapSection = progress.split("### 0.6 ")[1]?.split("### 0.7 ")[0] ?? "";
   const gaps = gapSection.split("\n").flatMap((line) => {

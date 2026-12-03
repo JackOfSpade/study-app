@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS, roadmapTrack, trackState } from "./tracks";
 import { sha256 } from "./digest";
 import { verifyEnvironmentPayload } from "./environment-review";
 import { validateEnvironmentEvidence } from "./environment-status";
@@ -59,6 +60,7 @@ import {
   learningTarget,
 } from "./final-requirements";
 import { CELL_SEPARATOR } from "./table-row";
+import { tsTaughtAt, tsTopicAt, tsTopicTaught } from "./roadmap-ts";
 export interface RoadmapExport {
   fingerprint: string;
   content: string;
@@ -68,7 +70,7 @@ export interface RoadmapExport {
   ledgerVersion: number;
   gapIds: Record<string, string>;
 }
-const tracks = ["PY", "PE"] as const;
+const tracks = BREADTH_TRACKS;
 
 function block(raw: string, name: string) {
   if (
@@ -239,7 +241,7 @@ function count(
   depth?: number,
   name?: string,
 ) {
-  const objectives = r.tracks[t].objectives.filter(
+  const objectives = roadmapTrack(r, t).objectives.filter(
     (o) => !name || topic(o.id) === name,
   );
   const depths = depth ? [depth] : [1, 2, 3, 4];
@@ -254,7 +256,7 @@ function count(
   return { passed, total, text: `${passed}/${total}` };
 }
 function wave(l: LearnerLedger, t: Track) {
-  const s = l.tracks[t];
+  const s = trackState(l, t);
   return `W${s.tier === 1 && s.phase === "DIAGNOSE_ALL" ? 0 : s.tier} / L${String(s.lap).padStart(2, "0")}`;
 }
 function reviewText(r: Roadmap, l: LearnerLedger, t: Track) {
@@ -328,7 +330,9 @@ function validate(r: Roadmap, l: LearnerLedger) {
     throw Error("Export source mismatch; explicit migration required");
   if (
     Object.keys(l.cells).length !==
-    r.tracks.PY.objectives.length + r.tracks.PE.objectives.length
+    r.tracks.PY.objectives.length +
+      r.tracks.PE.objectives.length +
+      (r.tracks.TS?.objectives.length ?? 0)
   )
     throw Error("Incomplete objective ledger");
   const ids = [...l.attempts.map((a) => a.id), ...l.evidence.map((e) => e.id)];
@@ -1525,12 +1529,13 @@ export async function prepareRoadmapExport(
       ].join("\n") + "\n\n";
     content = replaceBlock(content, `${t}_PROGRESS`, p);
   }
+  content = projectTypeScript(content, r, l);
   let shared = block(content, "SHARED_PROGRESS");
   shared = inSection(shared, "S0.1 Unified dashboard", (s) =>
     table(s, (c) => {
-      if (!tracks.includes(c[0] as Track)) return;
+      if (!(tracks as readonly string[]).includes(c[0])) return;
       const t = c[0] as Track,
-        st = l.tracks[t];
+        st = trackState(l, t);
       const p = block(content, `${t}_PROGRESS`),
         gate = section(p, "0.2.1 Tier and gate board").text;
       const sweep = gate
@@ -1670,4 +1675,148 @@ export async function prepareRoadmapExport(
     ledgerVersion: l.version,
     gapIds,
   };
+}
+
+/**
+ * Regenerate the TypeScript track's progress block from the ledger: the 0.4
+ * objective rows, the 0.1 sequence board, the 0.2 scheduler fields and the
+ * 0.5 evidence rows. A row whose ledger state still equals the source is left
+ * as written, so an unchanged ledger exports byte-identically.
+ */
+function projectTypeScript(raw: string, r: Roadmap, l: LearnerLedger) {
+  const ts = r.tracks.TS;
+  if (!ts || !l.tracks.TS) return raw;
+  const evidence = l.evidence.filter((e) => e.objectiveId.startsWith("TS:"));
+  let p = block(raw, "TS_PROGRESS");
+  p = inSection(p, "0.4 Objective checkpoint ledger", (s) =>
+    table(s, (c) => {
+      const id = `TS:${c[0]}`,
+        obj = ts.objectives.find((o) => o.id === id);
+      const current = l.cells[id];
+      if (!obj || !current) return;
+      const changed = evidence.filter((e) => e.objectiveId === id);
+      const reviews = Object.values(l.reviews).filter(
+        (v) => v.objectiveId === id,
+      );
+      if (
+        !changed.length &&
+        !reviews.length === !obj.reviewDue &&
+        current.states.join() === obj.cells.join()
+      )
+        return;
+      const refs =
+        [
+          ...new Set(
+            [
+              obj.refs === "—" ? "" : obj.refs,
+              ...changed.map((e) => e.id),
+              ...Object.values(current.facets).flatMap((f) => f.evidenceIds),
+            ].filter(Boolean),
+          ),
+        ].join("; ") || "—";
+      const due = reviews.map((v) => `D${v.depth} ${v.due}`).join("; ") || "—";
+      return [
+        c[0],
+        c[1],
+        ...current.states,
+        changed.length
+          ? current.states.slice(0, obj.target).every((v) => v === "P")
+            ? "REVIEW"
+            : "GAP_ONLY"
+          : c[6],
+        refs,
+        due,
+      ];
+    }),
+  );
+  const order = ts.order ?? [];
+  const active = order.find((name) => !tsTopicTaught(l, name));
+  const taughtCount = order.filter((name) => tsTopicTaught(l, name)).length;
+  const counts = (name: string, depth: number) => {
+    const ids = ts.objectives.filter(
+      (o) => o.id.split(":")[1].split(".")[0] === name,
+    );
+    const needed = ids.filter((o) => l.cells[o.id]?.states[depth - 1] !== "—");
+    const done = needed.filter((o) => l.cells[o.id]?.states[depth - 1] === "P");
+    return `${done.length}/${needed.length}`;
+  };
+  const stepOf = (name: string) => {
+    if (tsTopicTaught(l, name)) return "TAUGHT";
+    if (name !== active) return "LOCKED";
+    return tsTopicAt(l, name, 1) ||
+      ts.objectives.some(
+        (o) =>
+          o.id.split(":")[1].split(".")[0] === name &&
+          l.cells[o.id]?.states.some((v) => v === "P" || v === "G"),
+      )
+      ? "CHECK"
+      : "TEACH";
+  };
+  p = inSection(p, "0.1 Sequence board", (s) =>
+    table(s, (c) => {
+      if (!order.includes(c[0])) return;
+      const reviewDue =
+        Object.values(l.reviews)
+          .filter(
+            (v) =>
+              v.objectiveId.startsWith("TS:") &&
+              v.objectiveId.split(":")[1].split(".")[0] === c[0],
+          )
+          .map((v) => v.due)
+          .sort()[0] ?? "—";
+      const next = [
+        c[0],
+        ts.topics[c[0]] ?? c[1],
+        stepOf(c[0]),
+        counts(c[0], 1),
+        counts(c[0], 2),
+        counts(c[0], 3),
+        tsTaughtAt(l, c[0])?.slice(0, 10) ?? "—",
+        reviewDue,
+      ];
+      // Keep the source row while nothing about the topic has moved.
+      const untouched =
+        !tsTopicTaught(l, c[0]) &&
+        counts(c[0], 1).startsWith("0/") &&
+        counts(c[0], 2).startsWith("0/") &&
+        counts(c[0], 3).startsWith("0/") &&
+        reviewDue === "—" &&
+        c[2] === next[2];
+      return untouched ? undefined : next;
+    }),
+  );
+  p = inSection(p, "0.2 Sequential scheduler and resume packet", (s) =>
+    table(s, (c) => {
+      if (c[0] === "Topics taught") {
+        const value = `${taughtCount}/${order.length}`;
+        return c[1] === value ? undefined : [c[0], value];
+      }
+      if (c[0] === "Active topic / step" && active) {
+        const value = `${active} / ${stepOf(active)}`;
+        return c[1] === value ? undefined : [c[0], value];
+      }
+      return undefined;
+    }),
+  );
+  if (evidence.length)
+    p = inSection(p, "0.5 Assessment evidence register", (s) =>
+      upsert(
+        s,
+        evidence.map((e) => [
+          e.id,
+          `${l.attempts.find((a) => a.id === e.attemptId)?.session ?? "—"} / ${e.attemptId}`,
+          `${short(e.objectiveId)} / D${e.depth}`,
+          e.outcome === "independent"
+            ? "P"
+            : e.outcome === "assisted"
+              ? "G (assisted)"
+              : e.outcome === "contradicted"
+                ? "G (contradicted)"
+                : "U",
+          `${e.facet}: ${l.scopes[scopeKey(e.objectiveId, e.depth)]?.facets.find((f) => f.id === e.facet)?.description ?? e.facet}`,
+          `${assessedToken(e.outcome)}; ${e.execution === "executed" ? "executed" : "not executed"}; observed ${e.observedAt ?? localDate(e.at)}. Raw work and task text excluded.`,
+        ]),
+      ),
+    );
+  return replaceBlock(raw, "TS_PROGRESS", p);
 }

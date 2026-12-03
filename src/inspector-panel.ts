@@ -1,3 +1,7 @@
+import { BREADTH_TRACKS } from "./tracks";
+import tsPart from "./curriculum-parts/ts-track.md?raw";
+import { localDate } from "./learner";
+import { buildTsTrackCandidate } from "./ts-track-candidate";
 /**
  * The learning-continuity inspector: readiness, recorded knowledge, topic
  * switches, environment observations, roadmap review and adoption, saved
@@ -31,7 +35,9 @@ import { questionForAssessment } from "./study-workspace";
 interface InspectorHost {
   /** The current record: an import replaces it. */
   studyRecord(): StudyRecord;
-  roadmap: Roadmap;
+  readonly roadmap: Roadmap;
+  /** Recomposes the live roadmap from the bundled source and the ledger. */
+  refreshRoadmap(): Promise<void>;
   /** Saves the record; false when the save failed. */
   persist(): Promise<boolean>;
   /** Saves the record or throws with the reason. */
@@ -43,7 +49,8 @@ interface InspectorHost {
 
 /** Returns the function that rebuilds the inspector from the current record. */
 export function createInspector(host: InspectorHost) {
-  const { roadmap } = host;
+  let roadmap = host.roadmap;
+  let reviewTsTrackNow: () => Promise<void> = async () => {};
   /** The curriculum's eligible work, or nothing while a gate refuses it. */
   function eligibleNow() {
     try {
@@ -53,11 +60,12 @@ export function createInspector(host: InspectorHost) {
     }
   }
   function render() {
+    roadmap = host.roadmap;
     host.renderCareerControls();
     const c = eligibleNow();
-    const readiness = (["PY", "PE"] as const)
-      .map((track) => readinessHtml(host.studyRecord(), roadmap, track))
-      .join("");
+    const readiness = BREADTH_TRACKS.map((track) =>
+      readinessHtml(host.studyRecord(), roadmap, track),
+    ).join("");
     // A full rebuild: the sections below are appended to this fresh summary.
     $("#inspector-content").innerHTML = inspectorSummaryHtml(
       host.studyRecord(),
@@ -81,7 +89,7 @@ export function createInspector(host: InspectorHost) {
             reviewEnvironmentObservation(host.studyRecord(), roadmap, id, retry)
         : undefined,
       () => {
-        for (const track of ["PY", "PE"] as const) {
+        for (const track of BREADTH_TRACKS) {
           const node = document.querySelector(`[data-readiness="${track}"]`);
           if (node)
             node.outerHTML = readinessHtml(host.studyRecord(), roadmap, track);
@@ -90,7 +98,7 @@ export function createInspector(host: InspectorHost) {
     );
     $("#inspector-content").insertAdjacentHTML(
       "beforeend",
-      `<details><summary>Review an updated roadmap</summary><p>Compare a merged Markdown file with your saved progress. This preview checks ancestry and row conflicts. Request reconciliation through your connected provider, then review and explicitly adopt its complete proposal. Comparison alone leaves learning unchanged.</p><label class="file-label">Choose roadmap for review <input id="roadmap-review-file" type="file" accept=".md,text/markdown,text/plain"></label><div id="roadmap-review-result" role="status"></div></details>`,
+      `<details id="roadmap-review-section"><summary>Review an updated roadmap</summary><p>Compare a merged Markdown file with your saved progress. This preview checks ancestry and row conflicts. Request reconciliation through your connected provider, then review and explicitly adopt its complete proposal. Comparison alone leaves learning unchanged.</p><label class="file-label">Choose roadmap for review <input id="roadmap-review-file" type="file" accept=".md,text/markdown,text/plain"></label><div id="roadmap-review-result" role="status"></div></details>`,
     );
     $("#inspector-content").insertAdjacentHTML(
       "beforeend",
@@ -120,38 +128,78 @@ export function createInspector(host: InspectorHost) {
                   },
                 )
             : undefined,
-        onAdopted: () => {
+        onAdopted: async () => {
+          await host.refreshRoadmap();
           // The adopt button is rebuilt away, so focus a stable target.
           render();
           $("#inspector-title").focus();
         },
       });
     renderAdoption();
+    /** The local text under review, computed on a copy: review never allocates
+     * live IDs, advances the export cache or changes an ongoing study session. */
+    const localSnapshot = async () => {
+      const requestRecord = host.studyRecord();
+      const study = structuredClone(requestRecord.study);
+      const local =
+        study.profile === "live" && study.learner
+          ? (
+              await prepareRoadmapExport(
+                roadmap,
+                study.learner,
+                study.roadmapExport,
+              )
+            ).content
+          : roadmap.raw;
+      return { requestRecord, local };
+    };
+    /** Runs `produce` (which builds the candidate text) and the shared review,
+     * showing the result or the rejection in the review output. */
+    const runReview = async (
+      produce: (local: string) => Promise<string> | string,
+      controls: HTMLInputElement[] = [],
+    ) => {
+      const output = $("#roadmap-review-result");
+      for (const control of controls) control.disabled = true;
+      output.textContent = "Reviewing a snapshot of current saved progress…";
+      try {
+        const { requestRecord, local } = await localSnapshot();
+        await reviewCandidate(await produce(local), local, requestRecord);
+      } catch (err) {
+        output.textContent = `Review rejected: ${err instanceof Error ? err.message : String(err)}`;
+      } finally {
+        for (const control of controls) control.disabled = false;
+      }
+    };
+    const reviewTsTrack = () =>
+      runReview(async (local) =>
+        buildTsTrackCandidate({ local, tsPart, today: localDate() }),
+      );
+    reviewTsTrackNow = async () => {
+      const section = $<HTMLDetailsElement>("#roadmap-review-section");
+      section.open = true;
+      section.scrollIntoView?.({ block: "start" });
+      await reviewTsTrack();
+    };
     $<HTMLInputElement>("#roadmap-review-file").onchange = async () => {
       const input = $<HTMLInputElement>("#roadmap-review-file");
       const file = input.files?.[0];
       if (!file) return;
-      const output = $("#roadmap-review-result"),
-        requestRecord = host.studyRecord();
-      input.disabled = true;
-      output.textContent = "Reviewing a snapshot of current saved progress…";
-      try {
+      await runReview((): Promise<string> => {
         if (file.size > 2_000_000)
           throw Error("Roadmap exceeds the 2 MB review limit");
-        // Export preparation runs on a copy: review never allocates live IDs,
-        // advances the export cache or changes an ongoing study session.
-        const study = structuredClone(host.studyRecord().study);
-        const local =
-          study.profile === "live" && study.learner
-            ? (
-                await prepareRoadmapExport(
-                  roadmap,
-                  study.learner,
-                  study.roadmapExport,
-                )
-              ).content
-            : roadmap.raw;
-        const candidate = await file.text();
+        return file.text();
+      }, [input]);
+      input.value = "";
+    };
+    /** The review both the file upload and the TypeScript card run. */
+    async function reviewCandidate(
+      candidate: string,
+      local: string,
+      requestRecord: StudyRecord,
+    ) {
+      const output = $("#roadmap-review-result");
+      {
         const report = await reviewRoadmap(roadmap, local, candidate);
         if (host.studyRecord() !== requestRecord)
           throw Error(
@@ -165,16 +213,14 @@ export function createInspector(host: InspectorHost) {
         );
         output.innerHTML = `<p><strong>${report.issues.some((i) => i.severity === "invalid") ? "Invalid roadmap" : "Review required"}</strong> · revision ${report.candidateRevision} · ${escape(report.ancestry)}</p><p>${report.changes.length} changed progress rows · ${report.changes.filter((c) => c.conflict).length} conflicts</p>${report.issues.map((i) => `<p>${escape(i.detail)}</p>`).join("")}<details><summary>Progress differences</summary>${report.changes.map((c) => `<p><strong>${escape(c.key)}${c.conflict ? " · CONFLICT" : ""}</strong></p><pre>${escape(`Source: ${c.before ?? "(absent)"}\nLocal: ${c.local ?? "(absent)"}\nIncoming: ${c.incoming ?? "(absent)"}`)}</pre>`).join("") || "<p>No progress row changes.</p>"}</details>${
           report.resume
-            ? `<details><summary>Saved resume claims</summary><p>Ratio position: ${report.resume.ratioPosition === undefined ? "needs reconciliation" : `${report.resume.ratioPosition + 1} of PY → PE → PE`}. ${report.resume.retentionRecords} exact retention records; ${report.resume.suspendedQueues} suspended queues.</p>${(
-                ["PY", "PE"] as const
-              )
-                .map((t) => {
+            ? `<details><summary>Saved resume claims</summary><p>Ratio position: ${report.resume.ratioPosition === undefined ? "needs reconciliation" : `${report.resume.ratioPosition + 1} of PY → PE → PE`}. ${report.resume.retentionRecords} exact retention records; ${report.resume.suspendedQueues} suspended queues.</p>${BREADTH_TRACKS.map(
+                (t) => {
                   const s = report.resume!.tracks[t];
                   return `<p>${t}: Tier ${s.tier} / ${escape(s.phase)} / lap ${s.lap}; cleared through ${s.cleared}. Remaining: ${escape(s.remaining.join(", ") || "none")}.</p>`;
-                })
-                .join(
-                  "",
-                )}<p>Parsed claims only. Semantic evidence reconciliation and adoption are still required before changing live study.</p></details>`
+                },
+              ).join(
+                "",
+              )}<p>Parsed claims only. Semantic evidence reconciliation and adoption are still required before changing live study.</p></details>`
             : ""
         }<details><summary>File fingerprints</summary><pre>${escape(`Source: ${report.sourceHash}\nLocal snapshot: ${report.localHash}\nIncoming: ${report.candidateHash}`)}</pre></details><p>Comparison is a snapshot taken when review started. Recheck after further study before reconciling.</p>`;
         const differences = output.querySelector<HTMLDetailsElement>("details");
@@ -192,13 +238,8 @@ export function createInspector(host: InspectorHost) {
                   .join("\n"),
               );
           };
-      } catch (err) {
-        output.textContent = `Review rejected: ${err instanceof Error ? err.message : String(err)}`;
-      } finally {
-        input.disabled = false;
-        input.value = "";
       }
-    };
+    }
     const historical =
       host.studyRecord().study.learner?.historicalReviews ?? [];
     if (historical.length)
@@ -303,5 +344,10 @@ export function createInspector(host: InspectorHost) {
         ),
       );
   }
-  return render;
+  /** Opens the roadmap review section and reviews the TypeScript track. */
+  const reviewTsTrack = async () => {
+    render();
+    await reviewTsTrackNow();
+  };
+  return Object.assign(render, { reviewTsTrack });
 }

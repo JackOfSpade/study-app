@@ -21,6 +21,7 @@ import {
   normalizeLesson,
 } from "../scripts/lib/lesson-schema.mjs";
 import { isInterruption, type bridgeRequest } from "./bridge-client";
+import { roadmapTrack } from "./tracks";
 import { encounterKey } from "./learner";
 import { scopeKey } from "./learning-model";
 import type { KnowledgeGapRecord } from "./knowledge-probe";
@@ -30,7 +31,12 @@ import {
   type LessonStore,
 } from "./lesson-store";
 import type { LessonGap, LessonMessage } from "./lesson-types";
-import { allEncounters, type Roadmap, type StudyRecord } from "./model";
+import {
+  allEncounters,
+  type Roadmap,
+  type StudyRecord,
+  type Track,
+} from "./model";
 import { isRecord } from "./records";
 
 const SAVE_DELAY_MS = 400;
@@ -168,7 +174,7 @@ export function lessonPayload(
       : {}),
     ...(previousTitle ? { previousTitle } : {}),
     lessonPolicy: LESSON_POLICY,
-    curriculum: r.tracks[gap.track as keyof Roadmap["tracks"]].curriculum,
+    curriculum: roadmapTrack(r, gap.track as Track).curriculum,
   };
 }
 

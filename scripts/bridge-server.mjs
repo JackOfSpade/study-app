@@ -9,6 +9,13 @@ import {
 import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
 import { createBugReports } from "./bug-report-route.mjs";
 import { stampConsole } from "./lib/stamp-console.mjs";
+import { createVoiceRoute } from "./voice-route.mjs";
+import { BRIDGE_CODE_DIRECTORY, bridgeCodeHash } from "./lib/bridge-code.mjs";
+
+const CONTROL = "/_bridge-service";
+const REFRESH = "/_bridge-service/refresh";
+// How often a relay waiting to restart checks whether its work has finished.
+const IDLE_CHECK_MS = 250;
 
 /** This process owns AI calls and code execution. Launchers may disconnect
  * without ending it. */
@@ -31,6 +38,21 @@ async function startBridgeService(boot, options = {}) {
     instance: boot.instance,
   };
   let closing = false;
+  // The code this process loaded, so a page load can ask whether the files on
+  // disk have changed since (docs/ARCHITECTURE.md, "Bridge restarts").
+  const codeDirectory = options.codeDirectory ?? BRIDGE_CODE_DIRECTORY;
+  const startedCode = bridgeCodeHash(codeDirectory);
+  const codeChanged = () => {
+    try {
+      return bridgeCodeHash(codeDirectory) !== startedCode;
+    } catch {
+      // A file caught mid-save is read again on the next page load.
+      return false;
+    }
+  };
+  let open = 0;
+  let retiring;
+  const idle = () => open === 0 && !(claude.busy?.() > 0);
   const usageLog = join(boot.directory, "claude-usage.jsonl");
   const claude =
     options.claude ??
@@ -47,6 +69,7 @@ async function startBridgeService(boot, options = {}) {
   const local = dirname(boot.directory);
   const server = createStudyBridgeServer({
     claude,
+    voice: createVoiceRoute(),
     reports: createBugReports({
       directory: join(local, "bug-reports"),
       usageLog,
@@ -64,7 +87,7 @@ async function startBridgeService(boot, options = {}) {
     }),
     control: {
       route(req, res) {
-        if (req.url !== "/_bridge-service") return false;
+        if (req.url !== CONTROL && req.url !== REFRESH) return false;
         const token = req.headers["x-bridge-control"];
         if (req.headers.origin || !safeEqual(token, boot.token)) {
           res.writeHead(403);
@@ -73,9 +96,19 @@ async function startBridgeService(boot, options = {}) {
           );
           return true;
         }
-        if (!["GET", "POST"].includes(req.method)) {
+        if (
+          !["GET", "POST"].includes(req.method) ||
+          (req.url === REFRESH && req.method !== "POST")
+        ) {
           res.writeHead(405);
           res.end("{}");
+          return true;
+        }
+        if (req.url === REFRESH) {
+          const stale = codeChanged();
+          if (stale) retireWhenIdle();
+          res.writeHead(200);
+          res.end(JSON.stringify({ ...identity, stale, busy: !idle() }));
           return true;
         }
         res.writeHead(200);
@@ -88,6 +121,28 @@ async function startBridgeService(boot, options = {}) {
       },
     },
   });
+  // Every request except the owner's control calls is work in progress.
+  server.on("request", (req, res) => {
+    if (req.url === CONTROL || req.url === REFRESH) return;
+    open++;
+    res.once("close", () => open--);
+  });
+  /** Changed code: finish what is running (open requests, and calls a reloaded
+   * page will come back for), then exit so the launcher starts the new code.
+   * New requests are still served meanwhile; nothing is cut off. */
+  function retireWhenIdle() {
+    if (retiring || closing) return;
+    console.log(
+      idle()
+        ? "Bridge code changed; restarting"
+        : "Bridge code changed; restarting once work in progress finishes",
+    );
+    retiring = setInterval(() => {
+      if (!idle()) return;
+      clearInterval(retiring);
+      void close();
+    }, IDLE_CHECK_MS);
+  }
   async function close() {
     if (closing) return;
     closing = true;

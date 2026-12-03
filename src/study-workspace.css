@@ -303,6 +303,39 @@ html.study-only body {
   width: 2px;
   height: 24px;
 }
+.study-map-columns.has-three-tracks {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.study-map-columns.has-three-tracks::before {
+  left: calc(100% / 6 - 6px);
+  right: calc(100% / 6 - 6px);
+}
+.study-add-track {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin: 0 0 18px;
+  padding: 16px 18px;
+  border: 1px solid var(--study-map-line);
+  border-radius: 10px;
+  background: var(--study-inset);
+}
+#study-workspace .study-add-track h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.study-add-track p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.study-topic-waits {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .study-map-track {
   position: relative;
   min-width: 0;
@@ -492,6 +525,7 @@ html.study-only body {
 }
 @media (max-width: 560px) {
   .study-map-columns,
+  .study-map-columns.has-three-tracks,
   .study-map-columns:has(> .study-map-track:only-child) {
     grid-template-columns: minmax(0, 1fr);
     gap: 22px;
@@ -500,6 +534,7 @@ html.study-only body {
     padding-left: 30px;
   }
   .study-map-columns::before,
+  .study-map-columns.has-three-tracks::before,
   .study-map-columns:has(> .study-map-track:only-child)::before {
     left: 12px;
     right: auto;
@@ -938,4 +973,188 @@ html.study-only body {
     border-left: 0;
     border-top: 1px solid var(--line);
   }
+}
+
+/* "What you know": a free-text note, what the tutor made of it and the
+   controls around it. It sits in the skill-map topic panel (narrow) and in
+   the "Tell the tutor what you know" dialog, so everything wraps and nothing
+   assumes a width. */
+.know-block {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 0 12px;
+}
+.know-label {
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.know-text {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 72px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--editor);
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.know-text::placeholder {
+  color: var(--muted);
+}
+.know-text:focus-visible {
+  border-color: var(--accent);
+  outline: 2px solid var(--terminal);
+  outline-offset: 2px;
+}
+.know-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.know-button {
+  padding: 7px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--accent);
+  color: #10223e;
+  font-size: 13px;
+  font-weight: 700;
+}
+.know-button.quiet {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+  font-weight: 600;
+}
+.know-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.know-status:empty {
+  display: none;
+}
+.know-status:focus-visible {
+  outline: 2px solid var(--terminal);
+  outline-offset: 2px;
+}
+.know-legacy,
+.know-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.know-summary {
+  margin: 0;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.know-words {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.know-words summary {
+  cursor: pointer;
+  width: fit-content;
+}
+.know-words p {
+  margin: 6px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.know-question {
+  margin: 4px 0 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* The learn-first card and the "Tell the tutor what you know" dialog. */
+.study-topic-rating {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+.study-take-class.is-recommended {
+  border-color: var(--accent);
+  outline: 1px solid var(--accent);
+}
+.study-rate-row {
+  margin: 8px 0;
+}
+.study-learn-first {
+  margin: 12px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.study-learn-first[hidden] {
+  display: none;
+}
+.study-learn-first h3 {
+  margin: 0 0 6px;
+}
+#study-classroom-slot {
+  min-width: 0;
+  max-width: 100%;
+}
+#study-workspace[data-lesson="open"] #study-classroom-slot:not([hidden]) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+dialog.rate-topics {
+  width: min(640px, 92vw);
+  max-height: 86vh;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+}
+.rate-topics-card {
+  padding: 20px 24px;
+}
+.rate-topics-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.rate-topics-actions {
+  margin-top: 16px;
 }

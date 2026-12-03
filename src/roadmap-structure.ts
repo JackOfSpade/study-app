@@ -1,6 +1,12 @@
 import type { RoadmapAdoptionReceipt } from "./roadmap-adoption-types";
 import { tableCells } from "./table-row";
-const names = [
+import {
+  BREADTH_TRACKS,
+  SEQUENTIAL_TRACKS,
+  TRACK_MODES,
+  type TrackId,
+} from "./tracks";
+const breadthNames = [
   "SHARED_PROGRESS",
   "MERGE_RULES",
   "PY_PROGRESS",
@@ -8,6 +14,8 @@ const names = [
   "PE_PROGRESS",
   "PE_CURRICULUM",
 ];
+/** The blocks of a sequential track part, in document order. */
+const sequentialNames = (id: string) => [`${id}_PROGRESS`, `${id}_CURRICULUM`];
 /** Blocks every saved document must carry byte-for-byte from the source. */
 export const PROTECTED_BLOCKS = [
   "MERGE_RULES",
@@ -75,6 +83,33 @@ export function inspectMergedDocument(raw: string) {
       throw Error(`Invalid ${key}`);
     return Number(value);
   };
+  // The front matter `tracks:` list: both breadth tracks, optionally a
+  // sequential one. A header without the list is an older two-track file.
+  const tracksHeader = [...header.matchAll(/^tracks: *(.*)$/gm)];
+  if (tracksHeader.length > 1) throw Error("Missing or repeated header tracks");
+  const declared: string[] = tracksHeader.length
+    ? (/^\[(.*)\]$/.exec(tracksHeader[0][1].trim())?.[1] ?? "")
+        .split(",")
+        .map((id) => id.trim())
+    : [...BREADTH_TRACKS];
+  for (const id of declared)
+    if (!Object.hasOwn(TRACK_MODES, id))
+      throw Error(`Unknown track id "${id}" in front matter tracks`);
+  if (new Set(declared).size !== declared.length)
+    throw Error("Repeated track id in front matter tracks");
+  for (const id of BREADTH_TRACKS)
+    if (!declared.includes(id))
+      throw Error(`Front matter tracks must include ${id}`);
+  const trackIds = declared as TrackId[];
+  const sequentialIds = SEQUENTIAL_TRACKS.filter((id) => declared.includes(id));
+  const hasTsDigest = new RegExp("^ts_curriculum_sha256:", "m").test(header);
+  if (sequentialIds.includes("TS") !== hasTsDigest)
+    throw Error(
+      hasTsDigest
+        ? "ts_curriculum_sha256 is declared without a TS track part"
+        : "A TS track part needs a ts_curriculum_sha256 front matter field",
+    );
+  const names = [...breadthNames, ...sequentialIds.flatMap(sequentialNames)];
   const blocks: Record<string, string> = {};
   let lastEnd = end;
   for (const name of names) {
@@ -138,6 +173,9 @@ export function inspectMergedDocument(raw: string) {
   }
   return {
     field,
+    /** Every track id the front matter declares, in order. */
+    tracks: trackIds,
+    sequential: sequentialIds,
     revision: integer("revision"),
     previous: integer("previous_revision"),
     blocks,

@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS } from "./tracks";
 import type { LearnerLedger } from "./learning-model";
 import { isRecord } from "./records";
 import type {
@@ -136,7 +137,7 @@ export function normalizeAttemptUpdates(
   for (const update of proposal.attemptUpdates ?? []) {
     if (
       !update ||
-      !["PY", "PE"].includes(update.track) ||
+      !(BREADTH_TRACKS as readonly string[]).includes(update.track) ||
       !/^S\d{4}-A\d{2,}$/.test(update.attemptId) ||
       typeof update.rationale !== "string" ||
       !update.rationale.trim() ||

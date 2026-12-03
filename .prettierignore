@@ -1,3 +1,9 @@
 # Preserve exact bytes of pinned upstream security policies.
 scripts/browser-runner/seccomp_profile.json
 scripts/browser-runner/seccomp-moby.json
+
+# Roadmap text drafted for the pinned curriculum keeps its exact table layout
+# (the roadmap parser reads rows like "| T01.1 | D3 |").
+docs/drafts/
+tests/fixtures/ts-track/
+src/curriculum-parts/

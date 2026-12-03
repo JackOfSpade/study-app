@@ -1,3 +1,4 @@
+import { composeRoadmap } from "./roadmap-ts";
 import {
   checkBridge,
   ensureProblem,
@@ -74,6 +75,21 @@ import {
 import "./style.css";
 import "./study-workspace.css";
 import "./lesson.css";
+import "./classroom.css";
+import { createClassroom, validateDeck } from "./classroom";
+import { createClassroomStore } from "./classroom-store";
+import {
+  classroomTopics,
+  contractTopic,
+  isTeachFirst,
+  needsClassFirst,
+} from "./classroom-triage";
+import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
+import { createIntake } from "./classroom-intake";
+import { createKnowBlocks } from "./classroom-intake-view";
+import { RATING_LABELS, topicKey } from "./classroom-types";
+import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
+import { eligible as eligibleContract } from "./curriculum";
 import "./board.css";
 import "./board-editor.css";
 import "./board-panel.css";
@@ -101,7 +117,11 @@ const serverBuild = () =>
     .catch(() => undefined);
 /** The build this page loaded with: asked once, as the page starts. */
 const loadedBuild = serverBuild();
-const roadmap: Roadmap = await fetch("/curriculum.json").then((r) => r.json());
+const bundledRoadmap: Roadmap = await fetch("/curriculum.json").then((r) =>
+  r.json(),
+);
+/** The live roadmap: the pinned source plus any adopted extension (TS). */
+let roadmap: Roadmap = bundledRoadmap;
 let studyRecord: StudyRecord,
   saveError = "",
   saveRecoveryError = "",
@@ -112,6 +132,7 @@ let studyRecord: StudyRecord,
 try {
   const saved = await load();
   studyRecord = recover(saved ?? newSave());
+  roadmap = composeRoadmap(bundledRoadmap, studyRecord.study.learner);
 } catch (err) {
   studyRecord = newSave();
   saveRecoveryError = `Saved progress could not be loaded: ${String(err)}. Existing checkpoints have been protected. Retry loading, or export recovery data before restoring a backup.`;
@@ -200,7 +221,9 @@ await checkBridge();
 app.innerHTML = studyShell;
 lessonSurface = createLessonSurface({
   studyRecord: () => studyRecord,
-  roadmap,
+  get roadmap() {
+    return roadmap;
+  },
   lessons,
   reducedMotion: () =>
     window.matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -504,7 +527,12 @@ for (const id of ["career-focus", "settings-career-focus"])
   };
 const renderInspector = createInspector({
   studyRecord: () => studyRecord,
-  roadmap,
+  get roadmap() {
+    return roadmap;
+  },
+  async refreshRoadmap() {
+    roadmap = composeRoadmap(bundledRoadmap, studyRecord.study.learner);
+  },
   persist,
   persistOrThrow,
   saveError: () => saveError,
@@ -579,7 +607,7 @@ async function restoreBackup(file: File) {
   setText("#import-status", "");
   try {
     const next = recover(decode(await file.text()));
-    moveToLiveStudy(next, roadmap);
+    moveToLiveStudy(next, bundledRoadmap);
     applyCareerFocus(next.study);
     lessonSurface.close();
     closeTerminal();
@@ -604,9 +632,48 @@ async function restoreBackup(file: File) {
 
 // ---- The workspace ---------------------------------------------------------
 
+const classroomStore = createClassroomStore({ validateDeck });
+let classRatings: Record<string, RatingRecord> = {};
+try {
+  classRatings = await classroomStore.ratings();
+} catch {
+  classRatings = {}; // A failed read means no ratings, never a blocked app.
+}
+const intake = createIntake({
+  request: bridgeRequest,
+  capabilities: () => status().capabilities,
+  store: classroomStore,
+  log: logEvent,
+  onChange: () => refreshKnow(),
+});
+const topicByKey = (key: string) =>
+  classroomTopics(roadmap, studyRecord.study).find((t) => topicKey(t) === key);
+function refreshKnow() {
+  studySession.render();
+  renderRateDialog();
+}
+const know = createKnowBlocks(
+  {
+    notes: () => intake.notes(),
+    ratings: () => classRatings,
+    canRead: () => intake.canRead(),
+    submit: (key, text) => {
+      const topic = topicByKey(key);
+      if (topic) void intake.submit(topic, text);
+    },
+    retry: (key) => void intake.retry(key),
+    answer: (key, text) => {
+      const topic = topicByKey(key);
+      if (topic) void intake.answer(topic, text);
+    },
+  },
+  refreshKnow,
+);
 const studySession = installStudySession({
   studyRecord: () => studyRecord,
-  roadmap,
+  get roadmap() {
+    return roadmap;
+  },
   persist,
   saveError: () => saveError,
   terminalOpen: () => !!active,
@@ -619,7 +686,163 @@ const studySession = installStudySession({
   prepareQuestion,
   resumeQuestions,
   log: logEvent,
+  beforeNewQuestion: learnFirstCheck,
+  know,
+  onTakeClass: (key) => {
+    const topic = classroomTopics(roadmap, studyRecord.study).find(
+      (t) => topicKey(t) === key,
+    );
+    if (topic) void openClass(topic, classRatings[key]?.rating);
+  },
+  onAddTsTrack: roadmap.tracks.TS
+    ? undefined
+    : () => {
+        openPanel("inspector", "#inspector-title");
+        void renderInspector.reviewTsTrack();
+      },
 });
+
+// ---- Classroom and self-rating -----------------------------------------------
+
+await intake.load();
+const classroomSlot = $("#study-classroom-slot");
+const learnFirstCard = $("#study-learn-first");
+let skipLearnFirst = false;
+const hideLearnFirst = () => {
+  learnFirstCard.hidden = true;
+};
+const classroom = createClassroom({
+  container: classroomSlot,
+  request: bridgeRequest,
+  capabilities: () => status().capabilities,
+  curriculum: (track) => roadmapTrack(roadmap, track as TrackId).curriculum,
+  store: classroomStore,
+  intake,
+  reducedMotion: () =>
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  log: logEvent,
+  onClose: () => {
+    classroomSlot.hidden = true;
+    delete $("#study-workspace").dataset.lesson;
+    studySession.render();
+  },
+  onFinished: () => studySession.render(),
+  takeQuestion: (_topic) => {
+    classroom.close();
+    return studySession.startQuestion();
+  },
+});
+// The lesson surface and the classroom never show together, and a question
+// opening (which closes the lesson surface) closes the classroom too.
+const closeLesson = lessonSurface.close.bind(lessonSurface);
+lessonSurface.close = () => {
+  hideLearnFirst();
+  if (classroom.isOpen()) classroom.close();
+  closeLesson();
+};
+async function openClass(topic: ClassroomTopic, rating?: Rating) {
+  if (workspaceQuestion(studyRecord)) {
+    setText(
+      "#study-message",
+      "Finish your open question first; then take the class.",
+    );
+    return;
+  }
+  closeLesson();
+  hideLearnFirst();
+  $<HTMLDialogElement>("#rate-topics").close();
+  classroomSlot.hidden = false;
+  $("#study-workspace").dataset.lesson = "open";
+  await classroom.open(topic, rating);
+}
+function renderRateDialog() {
+  const list = $("#rate-topics-list");
+  const knowFocus = know.capture(list);
+  list.replaceChildren();
+  const tracks = {
+    PY: "Python",
+    PE: "Product engineering",
+    TS: "TypeScript",
+  } as const;
+  for (const track of roadmapTracks(roadmap)) {
+    const topics = classroomTopics(roadmap, studyRecord.study).filter(
+      (t) => t.track === track,
+    );
+    if (!topics.length) continue;
+    const group = document.createElement("section");
+    const heading = document.createElement("h3");
+    heading.textContent = tracks[track];
+    group.append(heading);
+    for (const topic of topics) {
+      const row = document.createElement("div");
+      row.className = "rate-topics-row";
+      const name = document.createElement("span");
+      name.textContent = topic.name;
+      const control = document.createElement("div");
+      control.innerHTML = know.html(topicKey(topic), "dialog");
+      row.append(name, control);
+      group.append(row);
+    }
+    list.append(group);
+  }
+  know.restore(list, knowFocus);
+}
+know.bind($("#rate-topics-list"));
+$("#study-rate-topics").onclick = () => {
+  renderRateDialog();
+  $<HTMLDialogElement>("#rate-topics").showModal();
+};
+$("#rate-topics-close").onclick = () =>
+  $<HTMLDialogElement>("#rate-topics").close();
+/** Asked before a new question starts: a topic rated new or fuzzy, with no
+ * finished class, is offered its class first. */
+async function learnFirstCheck(): Promise<boolean> {
+  if (skipLearnFirst) {
+    skipLearnFirst = false;
+    return false;
+  }
+  let topic: ClassroomTopic | undefined;
+  try {
+    const contract = eligibleContract(roadmap, studyRecord.study);
+    topic = contractTopic(roadmap, studyRecord.study, contract);
+  } catch {
+    return false;
+  }
+  if (!topic) return false;
+  const key = topicKey(topic);
+  const rating = classRatings[key];
+  let deck;
+  try {
+    deck = await classroomStore.deck(key);
+  } catch {
+    deck = undefined;
+  }
+  const profile = intake.note(key)?.profile;
+  const teachFirst = isTeachFirst(roadmap, studyRecord.study, topic);
+  if (
+    !needsClassFirst(rating, deck, profile, teachFirst) ||
+    (!rating && !profile && !teachFirst)
+  )
+    return false;
+  const chosen = topic;
+  setText(
+    "#study-learn-first-text",
+    teachFirst && profile?.level !== 3
+      ? `The class is recommended for ${chosen.name} because TypeScript is taught before it is tested. Take the class first, then answer its question.`
+      : profile
+        ? `From what you told the tutor, ${chosen.name} is worth a class first. Take the class first, then answer its question.`
+        : `You rated ${chosen.name} as ${RATING_LABELS[rating?.rating ?? 0]}. Take the class first, then answer its question.`,
+  );
+  learnFirstCard.hidden = false;
+  $("#study-learn-first-class").onclick = () =>
+    void openClass(chosen, rating?.rating);
+  $("#study-learn-first-skip").onclick = () => {
+    hideLearnFirst();
+    skipLearnFirst = true;
+    $("#study-next").click();
+  };
+  return true;
+}
 /** Show the workspace for the current record, or the recovery card while a
  * checkpoint that failed to load is still protected. */
 function showStudy() {
@@ -900,7 +1123,9 @@ function generationHtml(e: Encounter) {
 }
 const terminalPanels = createTerminalPanels({
   studyRecord: () => studyRecord,
-  roadmap,
+  get roadmap() {
+    return roadmap;
+  },
   openEncounter,
   persist,
   render: () => renderTerminal(),

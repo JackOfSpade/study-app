@@ -16,6 +16,12 @@ export async function startDev({
   );
   const vite = spawn(process.execPath, [clientEntry, ...clientArgs], {
     stdio: "inherit",
+    // Turns on the dev server's page-load bridge refresh (vite.config.ts) for
+    // the bridge this launcher owns; a plain `vite` never touches a bridge.
+    env: {
+      ...process.env,
+      STUDY_BRIDGE_REFRESH: JSON.stringify(bridgeOptions),
+    },
   });
   let closing = false;
   function close(signal = "SIGTERM") {

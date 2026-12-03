@@ -1,3 +1,4 @@
+import { roadmapTrack } from "./tracks";
 import { historicalScope } from "./historical-scope";
 import { importedProofValid } from "./imported-proof";
 import {
@@ -42,9 +43,10 @@ export function validateHistoricalMapping(
   m: HistoricalFacetMapping,
 ) {
   const def = l.scopes[m.scopeId];
-  const objective = r.tracks[trackOf(def?.objectiveId ?? "")].objectives.find(
-    (o) => o.id === def?.objectiveId,
-  );
+  const objective = roadmapTrack(
+    r,
+    trackOf(def?.objectiveId ?? ""),
+  ).objectives.find((o) => o.id === def?.objectiveId);
   if (
     !def ||
     !objective ||

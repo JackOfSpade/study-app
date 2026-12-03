@@ -96,6 +96,31 @@ const TASK_PROFILES = Object.freeze({
     ...authoring("high"),
     stableKeys: ["curriculum", "lessonPolicy"],
   },
+  // The classroom (docs/CLASSROOM.md). `classroom` is Opus high by analogy with
+  // `lesson` (not yet measured for decks); `classroom-turn` is Opus low, adopted
+  // from Interview Helper's live main reply (Sonnet low was 2.5 s faster but
+  // lost blind 22 to 43), not yet measured for teaching.
+  classroom: {
+    ...authoring("high"),
+    stableKeys: ["curriculum", "classroomPolicy"],
+  },
+  "classroom-turn": {
+    ...live(120_000, "opus", "low"),
+    // learnerProfile is the same on every turn of one class, like the deck.
+    stableKeys: [
+      "instruction",
+      "responseFormat",
+      "classroomPolicy",
+      "deck",
+      "learnerProfile",
+    ],
+  },
+  // The intake that tailors a class (docs/CLASSROOM.md). A placeholder: Opus
+  // medium is not yet measured (docs/AI_MODEL_SELECTION.md policy).
+  "topic-intake": {
+    ...live(120_000, "opus", "medium"),
+    stableKeys: ["intakePolicy"],
+  },
   "lesson-chat": {
     ...live(120_000, "haiku", "high"),
     stableKeys: [
@@ -1085,8 +1110,11 @@ export function createClaudeGateway({
         : undefined;
     for (const [k, entry] of finished)
       if (now() - entry.at > 10 * 60_000) finished.delete(k);
-    if (key && finished.has(key))
-      return Promise.resolve(finished.get(key).answer);
+    if (key && finished.has(key)) {
+      const kept = finished.get(key);
+      kept.waiting = false;
+      return Promise.resolve(kept.answer);
+    }
     const current = key && inFlight.get(key);
     // A call every caller has left is already being stopped (once its grace
     // period, if any, has run out). A retry that arrives before its process
@@ -1136,7 +1164,10 @@ export function createClaudeGateway({
         : undefined,
       images,
     ).then((answer) => {
-      if (key) finished.set(key, { answer, at: now() });
+      // An answer that arrived after every caller left (a reload) is kept
+      // for the resend, so the relay counts it as work still owed.
+      if (key)
+        finished.set(key, { answer, at: now(), waiting: entry.callers === 0 });
       return answer;
     });
     entry.promise.finally(() => clearTimeout(entry.timer)).catch(() => {});
@@ -1207,5 +1238,14 @@ export function createClaudeGateway({
       });
     return checking;
   };
-  return { run, review, enabled: () => true, connection };
+  /** Calls still running, in their reload grace period, or holding an answer
+   * that a reloaded page has not yet collected. The relay restarts for changed
+   * code only when this is zero (docs/ARCHITECTURE.md). */
+  const busy = () => {
+    let owed = 0;
+    for (const entry of finished.values())
+      if (entry.waiting && now() - entry.at < abandonedGraceMs) owed++;
+    return inFlight.size + owed;
+  };
+  return { run, review, enabled: () => true, connection, busy };
 }

@@ -132,6 +132,53 @@ export function lessonFixture(hostile = false) {
   };
 }
 
+/** A valid three-slide class with two checks: slide 2 short, slide 3 choice.
+ * Every script is 40-80 characters once its marks are removed. */
+export function classroomFixture() {
+  return {
+    v: 1,
+    title: "How a queue works",
+    summary: "First in, first out.",
+    minutes: 5,
+    slides: [
+      {
+        id: "intro",
+        title: "Why queues matter",
+        blocks: [],
+        script: "Welcome to the class on how a queue serves its people.",
+      },
+      {
+        id: "idea",
+        title: "The idea",
+        blocks: [{ kind: "prose", text: "Oldest leaves first." }],
+        script:
+          "Look at the rule. [[show 0]] The oldest item leaves first and that is all.",
+        check: {
+          kind: "short",
+          prompt: "Which item leaves first?",
+          answer: "The oldest one.",
+        },
+      },
+      {
+        id: "example",
+        title: "An example",
+        blocks: [{ kind: "prose", text: "Three people line up." }],
+        script: "[[show 0]] Three people line up and the first one is served.",
+        check: {
+          kind: "choice",
+          prompt: "Who is served first?",
+          options: [
+            { id: "first", text: "The first to arrive" },
+            { id: "last", text: "The last to arrive" },
+          ],
+          correctId: "first",
+          answer: "The first to arrive is served first.",
+        },
+      },
+    ],
+  };
+}
+
 /** Every API request stays inside this synthetic browser context. There is no
  * Claude CLI, model, credential or real learner save in these fixtures. The
  * fake gateway answers `generate` and `tutor` synchronously, as the real one
@@ -151,7 +198,16 @@ export async function mockClaudeStudy(
     why = reason,
     holding = false,
     holdingLessons = false,
-    capabilities = ["generate", "tutor", "assess", "lesson", "lesson-chat"];
+    capabilities = [
+      "generate",
+      "tutor",
+      "assess",
+      "lesson",
+      "lesson-chat",
+      "classroom",
+      "classroom-turn",
+      "topic-intake",
+    ];
   const heldLessons: (() => void)[] = [];
   const failures = { lesson: [] as string[], "lesson-chat": [] as string[] };
   let lessonReply: (body: any) => object | Promise<object> = (body) => ({
@@ -195,11 +251,52 @@ export async function mockClaudeStudy(
               capabilities: [],
             },
       );
+    if (url.pathname === "/api/voice/status" && request.method() === "GET")
+      return json({ available: false, reason: "no-key" });
     if (url.pathname !== "/api/bridge" || request.method() !== "POST")
       return json({ error: `No synthetic route for ${url.pathname}` }, 404);
     if (!up) return json({ error: "Synthetic gateway is down" }, 503);
     const body = request.postDataJSON();
     calls.push(body);
+    if (body.operation === "topic-intake") {
+      const turns: { role: string; text: string }[] = body.payload.conversation;
+      const words = turns.map((turn) => turn.text).join(" ");
+      const asked = turns.some((turn) => turn.role === "tutor");
+      return json({
+        requestId: body.payload.requestId,
+        profile: {
+          summary: "You know the basics and want to learn the rest.",
+          level: 1,
+          knows: ["the basics"],
+          gaps: ["the details"],
+          misconceptions: [],
+          focus: "Start with the details.",
+          ...(words.includes("vague") && !asked
+            ? { followUp: "Which part feels least clear?" }
+            : {}),
+        },
+      });
+    }
+    if (body.operation === "classroom")
+      return json({
+        requestId: body.payload.requestId,
+        deck: classroomFixture(),
+      });
+    if (body.operation === "classroom-turn")
+      return json(
+        body.payload.kind === "check"
+          ? {
+              text: "That is right: the oldest item leaves first.",
+              resume: "continue",
+              verdict: "right",
+              requestId: body.payload.requestId,
+            }
+          : {
+              text: "Good question: the line moves one person at a time.",
+              resume: "continue",
+              requestId: body.payload.requestId,
+            },
+      );
     if (body.operation === "generate") {
       const c = forced.shift() ?? body.payload.contract;
       return json({
@@ -253,6 +350,12 @@ export async function mockClaudeStudy(
      * payload contract has `practice`. */
     generateCalls: () => calls.filter((call) => call.operation === "generate"),
     lessonCalls: () => calls.filter((call) => call.operation === "lesson"),
+    classroomCalls: () =>
+      calls.filter((call) => call.operation === "classroom"),
+    intakeCalls: () =>
+      calls.filter((call) => call.operation === "topic-intake"),
+    classroomTurnCalls: () =>
+      calls.filter((call) => call.operation === "classroom-turn"),
     chatCalls: () => calls.filter((call) => call.operation === "lesson-chat"),
     /** What /api/status lists. The default includes the lesson operations; an
      * older bridge lists only generate, tutor and assess. */

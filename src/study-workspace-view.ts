@@ -1,8 +1,9 @@
 import { setNodeText } from "./dom";
 import type { Encounter, StudyRecord, Roadmap } from "./model";
+import type { KnowBlocks } from "./classroom-intake-view";
+import { studyMapHtml } from "./study-map";
 import {
   workspaceAssessment,
-  workspaceProgressHtml,
   workspaceQuestion,
   workspaceSelectedQuestion,
 } from "./study-workspace";
@@ -22,6 +23,14 @@ interface WorkspaceViewState {
   terminalOpen: boolean;
 }
 
+/** What the map's "What you know" blocks and class button call back into. */
+export interface WorkspaceViewHost {
+  know: KnowBlocks;
+  onTakeClass(key: string): void;
+  /** Offers the "Add the TypeScript track" card while the roadmap has none. */
+  onAddTsTrack?(): void;
+}
+
 const topicKey = (node: HTMLElement) =>
   `${node.dataset.topicKey}/D${node.dataset.tier}`;
 
@@ -30,6 +39,7 @@ export function createStudyWorkspaceView(
   root: HTMLElement,
   roadmap: Roadmap,
   readState: () => WorkspaceViewState,
+  host?: WorkspaceViewHost,
 ) {
   const progress = root.querySelector<HTMLElement>("#study-progress")!;
   const next = root.querySelector<HTMLButtonElement>("#study-next")!;
@@ -135,8 +145,18 @@ export function createStudyWorkspaceView(
     }
   }
 
+  host?.know.bind(progress);
   progress.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
+    if (event.target.closest("[data-add-track-review]")) {
+      host?.onAddTsTrack?.();
+      return;
+    }
+    const take = event.target.closest<HTMLElement>("[data-class-topic]");
+    if (take && progress.contains(take)) {
+      host?.onTakeClass(take.dataset.classTopic ?? "");
+      return;
+    }
     const node = event.target
       .closest("[data-study-topic-toggle]")
       ?.closest<HTMLElement>(".study-map-topic");
@@ -190,7 +210,13 @@ export function createStudyWorkspaceView(
     if (!studyRecord.studyWorkspace?.enabled) return;
     // One lookup per render: it scans every saved question.
     const open: Encounter | undefined = workspaceQuestion(studyRecord);
-    const html = workspaceProgressHtml(studyRecord, roadmap, open);
+    const html = studyMapHtml(
+      studyRecord,
+      roadmap,
+      open?.problem?.contract,
+      host?.know,
+      !!host?.onAddTsTrack,
+    );
     const needBaseline = !!open && baseline?.id !== open.id;
     // Take the baseline from the DOM before any rewrite, so it reflects the
     // state the learner saw when the question began.
@@ -214,7 +240,9 @@ export function createStudyWorkspaceView(
         focused instanceof HTMLElement && progress.contains(focused)
           ? focused.closest<HTMLElement>(".study-map-topic")
           : undefined;
-      const focusedKey = focusedTopic ? topicKey(focusedTopic) : undefined;
+      const knowFocus = host?.know.capture(progress);
+      const focusedKey =
+        focusedTopic && !knowFocus ? topicKey(focusedTopic) : undefined;
       sizes.disconnect();
       progress.innerHTML = html;
       writtenHtml = html;
@@ -228,6 +256,7 @@ export function createStudyWorkspaceView(
             preventScroll: true,
           });
       }
+      host?.know.restore(progress, knowFocus);
       for (const scroller of progress.querySelectorAll<HTMLElement>(
         ".study-map-scroll",
       ))

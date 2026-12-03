@@ -917,3 +917,92 @@ export function mountLesson(
     },
   };
 }
+
+export interface MountedBlocks {
+  elements: HTMLElement[];
+  destroy(): void;
+}
+
+/** Draws a slide's blocks with the lesson renderer, each in its own
+ * `.classroom-block` wrapper appended to `container` in order. Step-through
+ * figures work as in a lesson; predict and recall are not used in slides. */
+export function mountBlocks(
+  container: HTMLElement,
+  blocks: LessonBlock[],
+  options: { reducedMotion(): boolean; uid: string },
+): MountedBlocks {
+  const actions = new Map<Element, LessonNode>();
+  const steps = new Map<Element, StepsView>();
+  const elements: HTMLElement[] = [];
+  const trees = blocks.map((block, i) =>
+    blockNode(
+      block,
+      { section: 0, block: i },
+      lessonBlockKey(options.uid, i),
+      {},
+    ),
+  );
+  for (const tree of trees) if (tree) assertSafeTree(tree);
+  blocks.forEach((block, i) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "classroom-block";
+    wrapper.setAttribute("data-block", String(i));
+    const tree = trees[i];
+    if (tree) wrapper.appendChild(build(tree, actions));
+    container.appendChild(wrapper);
+    elements.push(wrapper);
+    if (block.kind === "steps") {
+      const figure = wrapper.querySelector("figure.lesson-steps");
+      if (figure) steps.set(figure, new StepsView(figure, prepareSteps(block)));
+    }
+  });
+
+  const hitAt = (target: EventTarget | null) => {
+    for (
+      let el = target instanceof Element ? target : null;
+      el && !container.isSameNode(el);
+      el = el.parentElement
+    ) {
+      const node = actions.get(el);
+      if (node) return { el, on: node.on };
+    }
+    return undefined;
+  };
+  const onClick = (event: Event) => {
+    const hit = hitAt(event.target);
+    if (!hit) return;
+    const figure = hit.el.closest("figure.lesson-steps");
+    const view = figure ? steps.get(figure) : undefined;
+    if (hit.on === "step-prev") view?.step(-1);
+    else if (hit.on === "step-next") view?.step(1);
+    else if (hit.on === "step-reset") view?.go(0);
+  };
+  const onKey = (raw: Event) => {
+    const event = raw as KeyboardEvent;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+      return;
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".lesson-pre, textarea, input")) return;
+    const figure = target?.closest("figure.lesson-steps");
+    const view = figure ? steps.get(figure) : undefined;
+    if (!view) return;
+    event.preventDefault();
+    event.stopPropagation();
+    view.step(event.key === "ArrowRight" ? 1 : -1);
+  };
+  container.addEventListener("click", onClick);
+  container.addEventListener("keydown", onKey);
+
+  return {
+    elements,
+    destroy() {
+      container.removeEventListener("click", onClick);
+      container.removeEventListener("keydown", onKey);
+      steps.clear();
+      actions.clear();
+      for (const el of elements) el.remove();
+      elements.length = 0;
+    },
+  };
+}

@@ -24,6 +24,14 @@ import {
   type Track,
 } from "./model";
 import { workspaceAt } from "./workspace-history";
+import { contractTrack, roadmapTrack, type TrackId } from "./tracks";
+import { tsPhase } from "./roadmap-ts";
+/** The development scheduler's queue for a track; it must exist. */
+function devQueue(s: StudyState, track: TrackId): string[] {
+  const queue = s.queues[track];
+  if (!queue) throw Error(`This study state has no ${track} queue`);
+  return queue;
+}
 export function syncLearningView(s: StudyState) {
   if (s.profile !== "live" || !s.learner) return;
   const l = s.learner;
@@ -31,8 +39,16 @@ export function syncLearningView(s: StudyState) {
   s.cycle = l.cycle;
   s.cycleOffset = l.cycleOffset ?? 0;
   s.studyTurnPosition = l.studyTurnPosition;
-  s.queues = { PY: [...l.tracks.PY.queue], PE: [...l.tracks.PE.queue] };
-  s.phases = { PY: l.tracks.PY.phase, PE: l.tracks.PE.phase };
+  s.queues = {
+    PY: [...l.tracks.PY.queue],
+    PE: [...l.tracks.PE.queue],
+    ...(l.tracks.TS ? { TS: [...l.tracks.TS.queue] } : {}),
+  };
+  s.phases = {
+    PY: l.tracks.PY.phase,
+    PE: l.tracks.PE.phase,
+    ...(l.tracks.TS ? { TS: l.tracks.TS.phase } : {}),
+  };
   s.session = l.currentSession;
   s.visits = servedLearningAttempts(l).map((a) => ({
     id: a.id,
@@ -51,8 +67,16 @@ export function initialStudy(
     version: 0,
     cycle: 0,
     cycleOffset: r.resume?.ratioPosition ?? 0,
-    queues: { PY: [...r.tracks.PY.remaining], PE: [...r.tracks.PE.remaining] },
-    phases: { PY: r.tracks.PY.phase, PE: r.tracks.PE.phase },
+    queues: {
+      PY: [...r.tracks.PY.remaining],
+      PE: [...r.tracks.PE.remaining],
+      ...(r.tracks.TS ? { TS: [...r.tracks.TS.remaining] } : {}),
+    },
+    phases: {
+      PY: r.tracks.PY.phase,
+      PE: r.tracks.PE.phase,
+      ...(r.tracks.TS ? { TS: r.tracks.TS.phase } : {}),
+    },
     reviewsServed: [],
     visits: [],
     assessments: [],
@@ -70,7 +94,8 @@ export function eligible(
   }
   if (s.pending) return structuredClone(s.pending.contract);
   const track: Track = ratioTrack(s),
-    t = r.tracks[track];
+    t = roadmapTrack(r, track),
+    queue = devQueue(s, track);
   // One bounded review on a track turn, followed by breadth work before another review.
   const last = s.visits.filter((v) => v.contract.track === track).at(-1);
   // A role focus (explicitly activated) filters development work the same way
@@ -98,11 +123,8 @@ export function eligible(
         required(o),
     );
   const topic = focused
-    ? (s.queues[track].find(open) ??
-      t.rotation.find(open) ??
-      s.queues[track][0] ??
-      t.rotation[0])
-    : (s.queues[track][0] ?? t.rotation[0]);
+    ? (queue.find(open) ?? t.rotation.find(open) ?? queue[0] ?? t.rotation[0])
+    : (queue[0] ?? t.rotation[0]);
   const objects = due
     ? [due]
     : t.objectives.filter(
@@ -161,6 +183,22 @@ export function countStudyTurn(s: StudyState, e: Encounter) {
   const ledger = s.profile === "live" ? s.learner : s;
   if (!ledger) return;
   e.studyTurnRecorded = true;
+  const live = s.profile === "live" ? s.learner : undefined;
+  // With a TS track, separate counters drive the TS pattern; the saved
+  // PY/PE/PE position moves only on the visits that belong to it.
+  if (live?.tracks.TS) {
+    const turn = live.tsTurn ?? 0;
+    live.tsTurn = turn + 1;
+    if (tsPhase(live) === "teaching" && turn % 2 === 1) {
+      live.tsBreadthTurn = (live.tsBreadthTurn ?? 0) + 1;
+      syncLearningView(s);
+      return;
+    }
+    if (contractTrack(c) === "TS") {
+      syncLearningView(s);
+      return;
+    }
+  }
   const position = studyRatioPosition(ledger);
   ledger.studyTurnPosition =
     c.track === STUDY_RATIO[position] ? (position + 1) % 3 : position;
@@ -185,10 +223,11 @@ export function finishVisit(
   });
   if (c.review) s.reviewsServed.push(...c.objectiveIds);
   else {
-    s.queues[c.track].shift();
-    if (!s.queues[c.track].length) {
+    const queue = devQueue(s, c.track);
+    queue.shift();
+    if (!queue.length) {
       s.phases[c.track] = "REPAIR_VERIFY";
-      s.queues[c.track] = [...r.tracks[c.track].rotation];
+      s.queues[c.track] = [...roadmapTrack(r, c.track).rotation];
     }
   }
   s.cycle++;
@@ -232,7 +271,7 @@ export function evidencePacket(
     ),
     prior: e.problem?.contract.priorEvidence,
     historicalSourceContext: e.problem
-      ? r.tracks[e.problem.contract.track].progress
+      ? roadmapTrack(r, e.problem.contract.track).progress
       : undefined,
     importedSourceContext:
       l && e.problem
@@ -256,7 +295,7 @@ export function evidencePacket(
         : undefined;
     })(),
     assessmentCriteria: e.problem
-      ? r.tracks[e.problem.contract.track].curriculum
+      ? roadmapTrack(r, e.problem.contract.track).curriculum
       : undefined,
     assistanceSources: assistanceSources(e).filter(
       (m) => m.presented !== undefined && m.presented <= cutoff,

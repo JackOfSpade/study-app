@@ -1,7 +1,13 @@
+import {
+  BREADTH_TRACKS,
+  otherBreadthTracks,
+  type BreadthTrack,
+  type TrackId,
+} from "./tracks";
 import { sha256 } from "./digest";
 import { finalRequirements } from "./final-requirements";
 import { STUDY_RATIO } from "./learning-model";
-import type { Objective, Roadmap, Track } from "./model";
+import type { Objective, Roadmap, RoadmapTrack, Track } from "./model";
 import { readIdentifierCounters } from "./roadmap-identifiers";
 import { supplementHeadingIn } from "./roadmap-export-names";
 import {
@@ -38,6 +44,112 @@ function checkpointCounts(objectives: Objective[]) {
   };
 }
 const cells = tableCells;
+/** The rows of a track progress block's 0.4 ledger, with each scope read from the
+ * track's curriculum text. Shared by the breadth and the sequential tracks. */
+function parseObjectives(
+  t: string,
+  progress: string,
+  curriculumLines: string[],
+): Objective[] {
+  return part(progress, "0.4 Objective checkpoint ledger")
+    .split("\n")
+    .filter((l) => /^\| [TX]\d{2}\.\d+ \|/.test(l))
+    .map((l) => {
+      const c = cells(l),
+        id = c[0],
+        target = Number(c[1]?.slice(1));
+      if (
+        c.length !== 9 ||
+        !/^D[1-4]$/.test(c[1]) ||
+        c
+          .slice(2, 6)
+          .some(
+            (v, i) => !(i < target ? ["U", "G", "P", "R"] : ["—"]).includes(v),
+          )
+      )
+        throw Error(`Malformed objective checkpoint ${t}:${id}`);
+      const def = curriculumLines.find((l) => l.startsWith(`| ${id} |`));
+      const extension = curriculumLines.find((l) => l.includes(`**${id}**`));
+      const scope =
+        def?.split(CELL_SEPARATOR)[2].trim() ??
+        extension
+          ?.split(CELL_SEPARATOR)[3]
+          ?.split(`**${id}**`)[1]
+          ?.split(/\*\*[TX]\d{2}\.\d+\*\*/)[0]
+          ?.trim();
+      if (!scope || scope.length < 20)
+        throw Error(`Missing authoritative objective definition ${t}:${id}`);
+      return {
+        id: `${t}:${id}`,
+        target,
+        cells: c.slice(2, 6),
+        route: c[6],
+        refs: c[7],
+        reviewDue: /\d{4}-\d{2}-\d{2}/.exec(c[8])?.[0] ?? null,
+        scope,
+      };
+    });
+}
+/** One sequential track (TS) from the bodies of its progress and curriculum
+ * blocks. Shared by the document parser and the adopted-extension composer. */
+export function parseSequentialTrack(
+  id: TrackId,
+  progressBody: string,
+  curriculumBody: string,
+): RoadmapTrack {
+  const progress = "\n" + progressBody,
+    curriculum = "\n" + curriculumBody,
+    lines = curriculum.split("\n");
+  const listed = parseObjectives(id, progress, lines);
+  // The curriculum defines the roster and its order; the ledger must match it.
+  const defined = lines
+    .map((l) => /^\| (T\d{2}\.\d+) \|/.exec(l)?.[1])
+    .filter((v): v is string => v !== undefined);
+  if (
+    !listed.length ||
+    new Set(defined).size !== defined.length ||
+    new Set(listed.map((o) => o.id)).size !== listed.length ||
+    listed.length !== defined.length ||
+    defined.some((d) => !listed.some((o) => o.id === `${id}:${d}`))
+  )
+    throw Error(`Incomplete or duplicate ${id} objective roster`);
+  const objectives = defined.map((d) => {
+    const found = listed.find((o) => o.id === `${id}:${d}`);
+    if (!found) throw Error(`Incomplete or duplicate ${id} objective roster`);
+    return found;
+  });
+  const named = [...curriculum.matchAll(/^### (T\d{2}) — (.+)$/gm)].map(
+    (m) => [m[1], m[2]] as const,
+  );
+  if (
+    !named.length ||
+    new Set(named.map(([topic]) => topic)).size !== named.length ||
+    objectives.some(
+      (o) =>
+        !named.some(([topic]) => topic === o.id.split(":")[1].split(".")[0]),
+    )
+  )
+    throw Error(`Malformed ${id} topic list`);
+  const order = named.map(([topic]) => topic);
+  const early = objectives.some((o) =>
+    [0, 1].some((d) => d < o.target && o.cells[d] !== "P"),
+  );
+  const complete = objectives.every((o) =>
+    o.cells.slice(0, o.target).every((v) => v === "P"),
+  );
+  return {
+    mode: "sequential",
+    tier: early ? 2 : 3,
+    phase: complete ? "COMPLETE" : "REPAIR_VERIFY",
+    remaining: [...order],
+    rotation: [...order],
+    objectives,
+    topics: Object.fromEntries(named),
+    order,
+    progress,
+    curriculum,
+  };
+}
 /** Parse an entire saved document without adopting its claims or starting study.
  * Routine changes must preserve both protected digests and the surrounding contract. */
 export async function parseRoadmapDocument(
@@ -56,7 +168,11 @@ export async function parseRoadmapDocument(
     !/^[a-f0-9]{64}$/.test(parsed.field("parent_file_sha256"))
   )
     throw Error("Invalid saved revision, date or parent metadata");
-  for (const name of PROTECTED_BLOCKS) {
+  const protectedNames: string[] = [
+    ...PROTECTED_BLOCKS,
+    ...parsed.sequential.map((id) => `${id}_CURRICULUM`),
+  ];
+  for (const name of protectedNames) {
     if (
       (await sha256(parsed.blocks[name])) !==
       parsed.field(`${name.toLowerCase()}_sha256`)
@@ -72,11 +188,46 @@ export async function parseRoadmapDocument(
         throw Error(
           `Protected ${name} changed; explicit policy migration required`,
         );
+    // A TS part the baseline already had is protected like the breadth
+    // curricula; a baseline without one may gain it (a TS-only revision).
+    const addsTs =
+      parsed.sequential.length > 0 && original.sequential.length === 0;
+    if (
+      original.sequential.length > 0 &&
+      parsed.blocks.TS_CURRICULUM !== original.blocks.TS_CURRICULUM
+    )
+      throw Error(
+        "Protected TS_CURRICULUM changed; explicit policy migration required",
+      );
     const frame = (
       text: string,
       p: ReturnType<typeof inspectMergedDocument>,
     ) => {
-      for (const name of ["SHARED_PROGRESS", "PY_PROGRESS", "PE_PROGRESS"])
+      // Adding the TS part changes only the part itself and its two header
+      // fields; everything else must still match the baseline.
+      if (addsTs && p.sequential.length > 0) {
+        const heading = text.indexOf("\n# Part TS");
+        const from =
+          heading >= 0
+            ? heading + 1
+            : text.indexOf("<!-- BEGIN TS_PROGRESS -->");
+        const stop = "<!-- END TS_CURRICULUM -->";
+        text =
+          text.slice(0, from).replace(/\n+$/, "\n") +
+          text
+            .slice(text.indexOf(stop, from) + stop.length)
+            .replace(/^\n+/, "");
+      }
+      if (addsTs)
+        text = text
+          .replace(/^tracks: .+$/m, "tracks: (declared)")
+          .replace(/^ts_curriculum_sha256: .+\n/m, "");
+      for (const name of [
+        "SHARED_PROGRESS",
+        "PY_PROGRESS",
+        "PE_PROGRESS",
+        ...p.sequential.map((id) => `${id}_PROGRESS`),
+      ])
         text = text.replace(
           `<!-- BEGIN ${name} -->\n${p.blocks[name]}<!-- END ${name} -->`,
           `<!-- BEGIN ${name} -->\n<!-- END ${name} -->`,
@@ -97,52 +248,11 @@ export async function parseRoadmapDocument(
       );
   }
   const tracks = {} as Roadmap["tracks"];
-  for (const t of ["PY", "PE"] as Track[]) {
+  for (const t of BREADTH_TRACKS) {
     const progress = "\n" + parsed.blocks[`${t}_PROGRESS`],
       curriculum = "\n" + parsed.blocks[`${t}_CURRICULUM`];
     const curriculumLines = curriculum.split("\n");
-    const objectives: Objective[] = part(
-      progress,
-      "0.4 Objective checkpoint ledger",
-    )
-      .split("\n")
-      .filter((l) => /^\| [TX]\d{2}\.\d+ \|/.test(l))
-      .map((l) => {
-        const c = cells(l),
-          id = c[0],
-          target = Number(c[1]?.slice(1));
-        if (
-          c.length !== 9 ||
-          !/^D[1-4]$/.test(c[1]) ||
-          c
-            .slice(2, 6)
-            .some(
-              (v, i) =>
-                !(i < target ? ["U", "G", "P", "R"] : ["—"]).includes(v),
-            )
-        )
-          throw Error(`Malformed objective checkpoint ${t}:${id}`);
-        const def = curriculumLines.find((l) => l.startsWith(`| ${id} |`));
-        const extension = curriculumLines.find((l) => l.includes(`**${id}**`));
-        const scope =
-          def?.split(CELL_SEPARATOR)[2].trim() ??
-          extension
-            ?.split(CELL_SEPARATOR)[3]
-            ?.split(`**${id}**`)[1]
-            ?.split(/\*\*[TX]\d{2}\.\d+\*\*/)[0]
-            ?.trim();
-        if (!scope || scope.length < 20)
-          throw Error(`Missing authoritative objective definition ${t}:${id}`);
-        return {
-          id: `${t}:${id}`,
-          target,
-          cells: c.slice(2, 6),
-          route: c[6],
-          refs: c[7],
-          reviewDue: /\d{4}-\d{2}-\d{2}/.exec(c[8])?.[0] ?? null,
-          scope,
-        };
-      });
+    const objectives = parseObjectives(t, progress, curriculumLines);
     if (
       objectives.length !== (t === "PY" ? 80 : 112) ||
       new Set(objectives.map((o) => o.id)).size !== objectives.length
@@ -264,6 +374,12 @@ export async function parseRoadmapDocument(
       curriculum,
     };
   }
+  for (const id of parsed.sequential)
+    tracks[id] = parseSequentialTrack(
+      id,
+      parsed.blocks[`${id}_PROGRESS`],
+      parsed.blocks[`${id}_CURRICULUM`],
+    );
   const result: Roadmap = {
     documentId: "interview_prep_roadmap",
     revision,
@@ -276,10 +392,13 @@ export async function parseRoadmapDocument(
   const finals = {} as Record<Track, ReturnType<typeof finalRequirements>>;
   // The rotation plus selected integrations: every queue may name only these.
   const allowedQueue = {} as Record<Track, string[]>;
-  for (const t of ["PY", "PE"] as Track[]) {
+  for (const t of BREADTH_TRACKS) {
     const s = tracks[t],
-      other = tracks[t === "PY" ? "PE" : "PY"];
-    if (s.tier > (other.cleared ?? 0) + 2)
+      // Merge rule M7: the lowest highest-cleared tier among the other breadth tracks.
+      otherCleared = Math.min(
+        ...otherBreadthTracks(t).map((o) => tracks[o].cleared ?? 0),
+      );
+    if (s.tier > otherCleared + 2)
       throw Error(`${t} exceeds the cross-track tier-lead limit`);
     const sharedRow = part(result.sharedProgress, "S0.1 Unified dashboard")
       .split("\n")
@@ -348,7 +467,7 @@ export async function parseRoadmapDocument(
   else if (STUDY_RATIO[position] !== /^(PY|PE)\b/.exec(next)?.[1])
     throw Error("Saved ratio position contradicts its next track");
   const reviews: NonNullable<Roadmap["resume"]>["reviews"] = {};
-  for (const t of ["PY", "PE"] as Track[]) {
+  for (const t of BREADTH_TRACKS) {
     // Exports from earlier builds carry the legacy 0.12 heading.
     const supplementHeading = supplementHeadingIn(tracks[t].progress);
     const supplement = supplementHeading
@@ -452,8 +571,11 @@ export async function parseRoadmapDocument(
   }
   // Evidence cites a task from its own track's register: a PE row naming a
   // PY task (or the reverse) would attach evidence to the wrong track.
-  const issued: Record<Track, Set<string>> = { PY: new Set(), PE: new Set() };
-  for (const t of ["PY", "PE"] as Track[])
+  const issued: Record<BreadthTrack, Set<string>> = {
+    PY: new Set(),
+    PE: new Set(),
+  };
+  for (const t of BREADTH_TRACKS)
     for (const row of part(tracks[t].progress, "0.5.1 Attempt status register")
       .split("\n")
       .filter((s) => /^\| S\d/.test(s))) {
@@ -482,7 +604,7 @@ export async function parseRoadmapDocument(
         );
       issued[t].add(c[0]);
     }
-  for (const t of ["PY", "PE"] as Track[])
+  for (const t of BREADTH_TRACKS)
     for (const row of part(
       tracks[t].progress,
       "0.5 Assessment evidence register",
@@ -492,7 +614,7 @@ export async function parseRoadmapDocument(
       const task = cells(row)[1];
       if (!issued[t].has(task))
         throw Error(
-          issued[t === "PY" ? "PE" : "PY"].has(task)
+          otherBreadthTracks(t).some((o) => issued[o].has(task))
             ? `${t} evidence cites an assessment task issued on the other track: ${task}`
             : "Source evidence does not reference an issued assessment task",
         );
@@ -506,7 +628,7 @@ export async function parseRoadmapDocument(
     ...(Object.keys(reviews).length ? { reviews } : {}),
   };
   const ids = new Set<string>();
-  for (const t of ["PY", "PE"] as Track[])
+  for (const t of BREADTH_TRACKS)
     for (const line of part(
       tracks[t].progress,
       "0.5 Assessment evidence register",

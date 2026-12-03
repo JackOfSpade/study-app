@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS } from "./tracks";
 import type { CareerFocus, LearnerLedger } from "./learning-model";
 import type { Contract, Objective, Roadmap, StudyState } from "./model";
 import { restoreFullQueues, settleGates } from "./learner";
@@ -172,7 +173,7 @@ export function careerScopeGuidance(
 function counts(r: Roadmap, l: LearnerLedger | undefined, focus?: CareerFocus) {
   let passed = 0,
     required = 0;
-  for (const track of ["PY", "PE"] as const)
+  for (const track of BREADTH_TRACKS)
     for (const o of r.tracks[track].objectives) {
       const target = effectiveTarget(o, focus);
       for (let d = 1; d <= target; d++) {

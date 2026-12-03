@@ -16,7 +16,12 @@ export async function claudeConnection(claude) {
 }
 
 /** Construct the actual loopback relay without launching Vite, for isolated transport verification. */
-export function createStudyBridgeServer({ claude, control, reports } = {}) {
+export function createStudyBridgeServer({
+  claude,
+  control,
+  reports,
+  voice,
+} = {}) {
   return createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
     res.setHeader("Cache-Control", "no-store");
@@ -34,6 +39,7 @@ export function createStudyBridgeServer({ claude, control, reports } = {}) {
     try {
       if (control?.route(req, res)) return;
       if (reports && (await reports.route(req, res))) return;
+      if (voice && (await voice.route(req, res))) return;
       if (req.url === "/api/execute") {
         await executionRoute(req, res);
         return;

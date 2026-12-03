@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS } from "./tracks";
 import { isRecord } from "./records";
 import type {
   RoadmapReconciliation,
@@ -69,7 +70,7 @@ export function normalizeBranchRecords(
   for (const claim of claims) {
     if (
       !claim ||
-      !["PY", "PE"].includes(claim.track) ||
+      !(BREADTH_TRACKS as readonly string[]).includes(claim.track) ||
       !/^S\d{4}-(?:A|EV)\d{2,}$/.test(claim.id)
     )
       throw Error("Invalid source-qualified conflict identity");

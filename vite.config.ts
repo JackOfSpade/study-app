@@ -1,5 +1,37 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+/** A page load restarts the bridge when its code has changed, once its work
+ * in progress has finished (docs/ARCHITECTURE.md, "Bridge restarts"). Only
+ * `npm run dev` turns this on, for the bridge it started; a plain `vite`, and
+ * the browser tests, never touch a bridge. */
+function bridgeRefresh(): Plugin {
+  return {
+    name: "study-bridge-refresh",
+    apply: "serve",
+    configureServer(server) {
+      const setting = process.env.STUDY_BRIDGE_REFRESH;
+      if (setting === undefined || process.env.STUDY_BRIDGE_URL) return;
+      const options = JSON.parse(setting) as Record<string, unknown>;
+      // Loaded at run time, not bundled with this config.
+      const service = new URL("./scripts/bridge-service.mjs", import.meta.url)
+        .href;
+      let refresh: Promise<() => Promise<unknown>> | undefined;
+      server.middlewares.use((req, _res, next) => {
+        const path = (req.url ?? "").split("?")[0];
+        if (req.method !== "GET" || (path !== "/" && path !== "/index.html"))
+          return next();
+        refresh ??= import(service).then((m) => m.pageLoadRefresher(options));
+        refresh
+          .then((run) => run())
+          .catch(() => {})
+          .finally(() => next());
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  plugins: [bridgeRefresh()],
   server: {
     strictPort: true,
     proxy: {

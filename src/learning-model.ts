@@ -3,7 +3,8 @@ import {
   isFinalTarget,
   scopeKey,
 } from "../scripts/lib/scope-ids.mjs";
-import type { Provider, Contract, Track } from "./model";
+import type { Provider, Contract } from "./model";
+import type { TrackId } from "./tracks";
 
 export { isFinalTarget, scopeKey };
 export type CellState = "U" | "G" | "P" | "R" | "—";
@@ -55,8 +56,8 @@ export const reviewSignature = (record: ReviewRecord | undefined) =>
       .sort(([a], [b]) => a.localeCompare(b)),
   );
 /** The track an objective or requirement id belongs to. */
-export const trackOf = (id: string): Track =>
-  id.startsWith("PY:") ? "PY" : "PE";
+export const trackOf = (id: string): TrackId =>
+  id.startsWith("PY:") ? "PY" : id.startsWith("TS:") ? "TS" : "PE";
 export function learningProgress(
   l: LearnerLedger,
   id: string,
@@ -152,6 +153,9 @@ export interface LearnerLedger {
   identifierCounters?: import("./roadmap-identifiers").IdentifierCounters;
   roadmapAdoptions?: import("./roadmap-adoption-types").RoadmapAdoptionReceipt[];
   environmentEvidence?: import("./environment-status").EnvironmentEvidence[];
+  /** Adopted curriculum parts the pinned source does not carry. The part is
+   * the exact adopted text; the digest is its curriculum block's SHA-256. */
+  extensions?: { TS?: { part: string; digest: string } };
   schema: 1;
   mode: "live" | "test";
   sourceHash: string;
@@ -170,7 +174,11 @@ export interface LearnerLedger {
   historicalReviews?: HistoricalFacetReview[];
   scopes: Record<string, ScopeDefinition>;
   verifiedScopes: string[];
-  tracks: Record<Track, TrackState>;
+  tracks: { PY: TrackState; PE: TrackState; TS?: TrackState };
+  /** Primary visits since the TS track existed; only with a TS track. */
+  tsTurn?: number;
+  /** Alternates PY and PE on the breadth turns of the TS teaching phase. */
+  tsBreadthTurn?: number;
   reviews: Record<string, ReviewRecord>;
   sessions: {
     id: string;

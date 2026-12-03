@@ -1,4 +1,5 @@
 import { escapeHtml as escape } from "./html";
+import { roadmapTrack } from "./tracks";
 import type { Provider, StudyRecord, Roadmap } from "./model";
 import { download } from "./dom";
 import { trackOf } from "./learning-model";
@@ -19,7 +20,7 @@ interface Options {
     captured?: () => void,
   ) => Promise<void> | undefined;
   candidate?: string;
-  onAdopted?: () => void;
+  onAdopted?: () => void | Promise<void>;
 }
 const views = new WeakMap<HTMLElement, Options>();
 /** The download name of every roadmap document the app hands back. */
@@ -43,7 +44,7 @@ function baselineReview(p: RoadmapReconciliation, r: Roadmap) {
       typeof d.objectiveId === "string" &&
       Number.isInteger(d.depth) &&
       p.completeScopes.includes(d.id) &&
-      r.tracks[trackOf(d.objectiveId)].objectives.some(
+      roadmapTrack(r, trackOf(d.objectiveId)).objectives.some(
         (o) => o.id === d.objectiveId && o.cells[d.depth - 1] === "P",
       ),
   );
@@ -209,7 +210,7 @@ export function renderRoadmapAdoption(host: HTMLElement, options: Options) {
         refresh();
         try {
           await persist();
-          onAdopted?.();
+          await onAdopted?.();
           status(
             "Reviewed working roadmap adopted and saved. No new study visit or observation was created.",
           );

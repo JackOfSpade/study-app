@@ -1,4 +1,5 @@
 import { advanceReview, isDelayedReview } from "./learner";
+import { roadmapTrack } from "./tracks";
 import {
   reviewSignature,
   scopeKey,
@@ -165,9 +166,10 @@ export function reviewRetentionUpdates(
       throw Error(
         "Reviewed retention must exactly replay the remaining valid observations without invented dates or counts",
       );
-    const objective = parsed.tracks[
-      trackOf(expected.objectiveId)
-    ].objectives.find((o) => o.id === expected.objectiveId);
+    const objective = roadmapTrack(
+      parsed,
+      trackOf(expected.objectiveId),
+    ).objectives.find((o) => o.id === expected.objectiveId);
     if (
       expected.depth === 1 &&
       objective &&

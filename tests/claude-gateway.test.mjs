@@ -332,6 +332,9 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
         "reconcile-roadmap",
         "lesson",
         "lesson-chat",
+        "classroom",
+        "classroom-turn",
+        "topic-intake",
       ].map((op) => {
         const p = taskProfile(op, {});
         return [op, `${p.model}/${p.effort}`];
@@ -345,8 +348,20 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       "reconcile-roadmap": "opus/high",
       lesson: "opus/high",
       "lesson-chat": "haiku/high",
+      classroom: "opus/high",
+      "classroom-turn": "opus/low",
+      "topic-intake": "opus/medium",
     },
   );
+  assert.equal(taskProfile("topic-intake").timeoutMs, 120_000);
+  assert.deepEqual(taskProfile("topic-intake").stableKeys, ["intakePolicy"]);
+  assert.deepEqual(taskProfile("classroom-turn").stableKeys, [
+    "instruction",
+    "responseFormat",
+    "classroomPolicy",
+    "deck",
+    "learnerProfile",
+  ]);
   assert.deepEqual(taskProfile("generate").review, {
     model: "sonnet",
     effort: "high",
@@ -803,6 +818,53 @@ test("a caller leaving does not stop a call a reload rejoins within the grace pe
   children[0].finish('{"ok":1}');
   assert.deepEqual(await rejoined, { ok: 1 });
   assert.equal(children.length, 1);
+});
+
+test("busy counts running calls and answers a reloaded page has yet to collect", async () => {
+  const { spawn, children } = manualSpawn();
+  let clock = 1000;
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    abandonedGraceMs: 60_000,
+    now: () => clock,
+  });
+  assert.equal(g.busy(), 0);
+  const payload = { requestId: "owed" };
+  const left = new AbortController();
+  const running = g.run("review-environment", payload, {
+    signal: left.signal,
+  });
+  await tick();
+  assert.equal(g.busy(), 1, "a running call");
+  left.abort();
+  assert.equal(g.busy(), 1, "a call in its reload grace period");
+  children[0].init();
+  children[0].finish('{"ok":1}');
+  await running;
+  await tick();
+  assert.equal(g.busy(), 1, "an answer nobody has collected yet");
+  assert.deepEqual(await g.run("review-environment", payload), { ok: 1 });
+  assert.equal(g.busy(), 0, "collected by the resend");
+
+  // An answer nobody comes back for stops counting after the grace period.
+  const gone = new AbortController();
+  const second = g.run(
+    "review-environment",
+    { requestId: "never" },
+    { signal: gone.signal },
+  );
+  await tick();
+  gone.abort();
+  children[1].init();
+  children[1].finish('{"ok":2}');
+  await second;
+  await tick();
+  assert.equal(g.busy(), 1);
+  clock += 60_001;
+  assert.equal(g.busy(), 0);
 });
 
 test("a call nobody rejoins is stopped after the grace period and logged cancelled", async () => {

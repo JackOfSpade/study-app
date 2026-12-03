@@ -4,7 +4,8 @@ import {
   type FacetProof,
   type LearnerLedger,
 } from "./learning-model";
-import { isProvider, type Roadmap, type Track } from "./model";
+import { isProvider, type Roadmap } from "./model";
+import { roadmapTrack, type TrackId } from "./tracks";
 import {
   adoptedSourceText,
   observationInvalidated,
@@ -194,7 +195,7 @@ export function importedProofValid(
 /** The adopted source's progress block for a track, if a source was adopted. */
 export const adoptedTrackProgress = (
   l: LearnerLedger | undefined,
-  track: Track,
+  track: TrackId,
 ) => {
   const text = adoptedSourceText(l);
   return text === undefined ? undefined : blockText(text, `${track}_PROGRESS`);
@@ -203,8 +204,8 @@ export const adoptedTrackProgress = (
 export const trackProgressContext = (
   l: LearnerLedger | undefined,
   r: Roadmap,
-  track: Track,
-) => adoptedTrackProgress(l, track) ?? r.tracks[track].progress;
+  track: TrackId,
+) => adoptedTrackProgress(l, track) ?? roadmapTrack(r, track).progress;
 
 /**
  * The practical environment status restored by adopted roadmaps. Every

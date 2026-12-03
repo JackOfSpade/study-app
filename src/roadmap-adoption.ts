@@ -1,3 +1,4 @@
+import { BREADTH_TRACKS, roadmapTrack } from "./tracks";
 import { allEncounters, isProvider } from "./model";
 import {
   preserveLaterBaselineEvidence,
@@ -17,7 +18,7 @@ import {
   independentProofValid,
 } from "./historical-proof";
 import { importedMappingValid } from "./imported-proof";
-import { reconcileAttemptGates, settleGates } from "./learner";
+import { ensureTsState, reconcileAttemptGates, settleGates } from "./learner";
 import type {
   CellState,
   LearnerLedger,
@@ -30,7 +31,7 @@ import {
   scopeKey,
   trackOf,
 } from "./learning-model";
-import type { Provider, StudyRecord, Roadmap, Track } from "./model";
+import type { Provider, StudyRecord, Roadmap } from "./model";
 import {
   baselineCheckpointValid,
   observationInvalidated,
@@ -56,6 +57,7 @@ import type {
 import { normalizeAttemptUpdates } from "./roadmap-attempt-updates";
 import { normalizeBranchRecords } from "./roadmap-branch-records";
 import { parseRoadmapDocument } from "./roadmap-document";
+import { tsPartDigest, tsPartOf } from "./roadmap-ts";
 import {
   prepareRoadmapExport,
   roadmapSemanticFingerprint,
@@ -404,7 +406,7 @@ export async function compileRoadmapAdoption(
       return false;
     const progress = learningProgress(work, id);
     const baseline =
-      r.tracks[trackOf(id)].objectives.find((o) => o.id === id)?.cells[
+      roadmapTrack(r, trackOf(id)).objectives.find((o) => o.id === id)?.cells[
         depth - 1
       ] ?? finalRequirements(r, trackOf(id)).find((d) => d.id === id)?.status;
     const partial =
@@ -589,7 +591,7 @@ export async function compileRoadmapAdoption(
   );
   for (const d of Object.values(work.scopes)) {
     if (!withdrawnScopes.has(d.id) || !(d.objectiveId in work.cells)) continue;
-    const source = parsed.tracks[trackOf(d.objectiveId)].objectives.find(
+    const source = roadmapTrack(parsed, trackOf(d.objectiveId)).objectives.find(
       (o) => o.id === d.objectiveId,
     )!;
     if (
@@ -609,7 +611,7 @@ export async function compileRoadmapAdoption(
         "Invalidated sole-support observations require a source-backed unknown/partial checkpoint status",
       );
   }
-  for (const t of ["PY", "PE"] as Track[]) {
+  for (const t of BREADTH_TRACKS) {
     const oldDefs = finalRequirements(r, t),
       newDefs = finalRequirements(parsed, t);
     if (
@@ -761,7 +763,7 @@ export async function compileRoadmapAdoption(
     };
   }
   const sourceTracks = sourceLedgerProjection(r, l).tracks;
-  for (const t of ["PY", "PE"] as const) {
+  for (const t of BREADTH_TRACKS) {
     const previous = sourceTracks[t],
       next = work.tracks[t];
     const retained = [...previous.suspended];
@@ -791,7 +793,7 @@ export async function compileRoadmapAdoption(
   reconcileAttemptGates(work);
   // Every new complete pass needs reviewed semantic scope and independent source
   // evidence for all facets; source text or a high score alone is insufficient.
-  for (const t of ["PY", "PE"] as Track[])
+  for (const t of BREADTH_TRACKS)
     for (const o of parsed.tracks[t].objectives)
       for (let i = 0; i < o.target; i++)
         if (o.cells[i] === "P" && l.cells[o.id].states[i] !== "P") {
@@ -816,7 +818,7 @@ export async function compileRoadmapAdoption(
               "A newly imported pass needs exact saved retention metadata",
             );
         }
-  for (const t of ["PY", "PE"] as Track[])
+  for (const t of BREADTH_TRACKS)
     for (const o of parsed.tracks[t].objectives)
       for (let i = 0; i < o.target; i++)
         if (o.cells[i] === "P" && work.scopes[scopeKey(o.id, i + 1)])
@@ -831,7 +833,7 @@ export async function compileRoadmapAdoption(
                 .flatMap(([, proof]) => proof.evidenceIds),
             ),
           ];
-  for (const t of ["PY", "PE"] as Track[])
+  for (const t of BREADTH_TRACKS)
     for (const d of finalRequirements(r, t).filter(
       (d) => d.kind !== "environment" && d.selected,
     ))
@@ -918,7 +920,9 @@ export async function compileRoadmapAdoption(
     const checkpoint = /^([TX]\d{2}\.\d+) \/ D([1-4])$/.exec(c[1]);
     const final = /^([TI]\d{2}) \/ Tier 4 final requirement$/.exec(c[1]);
     if (!checkpoint && !final) continue;
-    const track = key.startsWith("PY_PROGRESS/") ? "PY" : "PE";
+    // Sequential-track (TS) progress rows are not projected here.
+    const track = BREADTH_TRACKS.find((t) => key.startsWith(`${t}_PROGRESS/`));
+    if (!track) continue;
     const id = checkpoint
       ? `${track}:${checkpoint[1]}/D${checkpoint[2]}`
       : `${track}:${final![1]}/T4`;
@@ -953,6 +957,17 @@ export async function compileRoadmapAdoption(
   // Reuse the full export validator against an exact cache hit. This verifies
   // proof references without allocating a revision or changing the proposal.
   await prepareRoadmapExport(r, work, cache);
+  if (parsed.tracks.TS && !work.tracks.TS) {
+    // A revision that adds the TS part: initialise TS cells and state from it.
+    // PY and PE state is left exactly as reconciled above.
+    ensureTsState(parsed, work);
+    const tsPart = tsPartOf(p.canonical);
+    work.extensions = {
+      ...work.extensions,
+      TS: { part: tsPart, digest: tsPartDigest(tsPart) },
+    };
+    cache.fingerprint = await roadmapSemanticFingerprint(work, parsed);
+  }
   return { ledger: work, cache, parsed, receipt, review: comparison };
 }
 export function reconcileRoadmap(

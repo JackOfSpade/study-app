@@ -1,3 +1,4 @@
+import { roadmapTrack } from "./tracks";
 import { facetProofValid, scopeIndependentlyProven } from "./historical-proof";
 import { historicalScope } from "./historical-scope";
 import { reviewSignature, trackOf, type LearnerLedger } from "./learning-model";
@@ -190,7 +191,7 @@ export function preserveLaterBaselineEvidence(
       throw Error(
         "Baseline correction with unqualified later verified retention requires dedicated retention reassessment",
       );
-    const next = parsed.tracks[trackOf(d.objectiveId)].objectives.find(
+    const next = roadmapTrack(parsed, trackOf(d.objectiveId)).objectives.find(
       (o) => o.id === d.objectiveId,
     )!.cells[d.depth - 1];
     if (

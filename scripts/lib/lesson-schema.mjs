@@ -424,6 +424,19 @@ const BLOCKS = {
   predict,
   recall,
 };
+/** Normalizes ONE block of any known kind, with the same rules a lesson
+ * section applies, and throws the same message when the block is unusable. */
+export function normalizeLessonBlock(raw) {
+  if (!plain(raw)) throw bad("not a block");
+  const kind = own(raw, "kind");
+  if (typeof kind !== "string" || !Object.hasOwn(BLOCKS, kind))
+    throw bad("unknown block kind");
+  return BLOCKS[kind](raw);
+}
+/** One checked plain-text string, exactly as a lesson field is checked. */
+export function lessonText(value, label, min, max, mode = "line") {
+  return text(value, label, min, max, mode);
+}
 /** Names a block's kind for a dropped-block note without echoing the model. */
 const kindLabel = (kind) =>
   typeof kind === "string"
@@ -600,6 +613,11 @@ function blockText(block) {
     default:
       return "";
   }
+}
+
+/** One block as plain text, as lessonPlainText writes it. */
+export function lessonBlockText(block) {
+  return blockText(block);
 }
 
 export function lessonPlainText(lesson, maxChars = 24_000) {

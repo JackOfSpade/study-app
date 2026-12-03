@@ -1,5 +1,6 @@
+import { BREADTH_TRACKS, type BreadthTrack } from "./tracks";
 import { sha256 } from "./digest";
-import type { Roadmap, Track } from "./model";
+import type { Roadmap } from "./model";
 import { parseRoadmapDocument } from "./roadmap-document";
 import {
   inspectMergedDocument,
@@ -10,7 +11,7 @@ export interface RoadmapReview {
   resume?: {
     ratioPosition?: number;
     tracks: Record<
-      Track,
+      BreadthTrack,
       {
         tier: number;
         phase: string;
@@ -66,7 +67,7 @@ export async function reviewRoadmap(
     report.candidateRevision = incoming.revision;
     const saved = await parseRoadmapDocument(candidate, r);
     // parseRoadmapDocument always sets lap and cleared.
-    const summary = (t: Track) => {
+    const summary = (t: BreadthTrack) => {
       const s = saved.tracks[t];
       return {
         tier: s.tier,
@@ -80,7 +81,7 @@ export async function reviewRoadmap(
       ratioPosition: saved.resume?.ratioPosition,
       tracks: { PY: summary("PY"), PE: summary("PE") },
       retentionRecords: Object.keys(saved.resume?.reviews ?? {}).length,
-      suspendedQueues: (["PY", "PE"] as const).reduce(
+      suspendedQueues: BREADTH_TRACKS.reduce(
         (n, t) => n + (saved.tracks[t].suspended?.length ?? 0),
         0,
       ),

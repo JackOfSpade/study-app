@@ -28,6 +28,7 @@ import type {
 import type { RoadmapExport } from "./roadmap-export";
 import type { IdentifierCounters } from "./roadmap-identifiers";
 import type { TopicAssessmentRecord } from "./topic-assessment";
+/** The breadth tracks. TS (sequential) is `TrackId` in ./tracks. */
 export type Track = "PY" | "PE";
 /** Every connected AI provider; development practice has no provider. */
 export const PROVIDERS = [
@@ -54,6 +55,29 @@ export interface Objective {
   reviewDue: string | null;
   scope: string;
 }
+/** One track of a parsed roadmap. A sequential (teach-first) track sets
+ * `mode` and `order` and has no breadth tiers. */
+export interface RoadmapTrack {
+  tier: number;
+  lap?: number;
+  cleared?: number;
+  suspended?: {
+    tier: number;
+    phase: string;
+    lap?: number;
+    queue: string[];
+  }[];
+  phase: string;
+  remaining: string[];
+  rotation: string[];
+  objectives: Objective[];
+  topics: Record<string, string>;
+  progress: string;
+  curriculum: string;
+  mode?: "sequential";
+  /** Sequential tracks: topic ids in curriculum order. */
+  order?: string[];
+}
 export interface Roadmap {
   resume?: {
     ratioPosition?: number;
@@ -66,31 +90,14 @@ export interface Roadmap {
   sourceHash: string;
   raw: string;
   sharedProgress: string;
-  tracks: Record<
-    Track,
-    {
-      tier: number;
-      lap?: number;
-      cleared?: number;
-      suspended?: {
-        tier: number;
-        phase: string;
-        lap?: number;
-        queue: string[];
-      }[];
-      phase: string;
-      remaining: string[];
-      rotation: string[];
-      objectives: Objective[];
-      topics: Record<string, string>;
-      progress: string;
-      curriculum: string;
-    }
-  >;
+  /** TS is present only when the roadmap declares the TypeScript track. */
+  tracks: { PY: RoadmapTrack; PE: RoadmapTrack; TS?: RoadmapTrack };
 }
 export interface Contract {
   kind?: "checkpoint" | "transfer" | "integration";
   id: string;
+  /** "PY" or "PE"; "TS" for TypeScript-track tasks (read it with contractTrack
+   * from ./tracks, which types it as a TrackId). */
   track: Track;
   /** Legacy objectiveIds also carries track-qualified topic/integration IDs for final work. */
   objectiveIds: string[];
@@ -101,6 +108,9 @@ export interface Contract {
   ledgerVersion: number;
   priorEvidence: string[];
   scheduleNote?: string;
+  /** Instruction for the question generator about the code to supply (PE tasks
+   * waiting on TypeScript topics); sent with the generate payload. */
+  codeNote?: string;
   /** A variety question: probes and records knowledge, never the formal visit. */
   practice?: boolean;
   missingFacets?: string[];
@@ -142,8 +152,8 @@ export interface StudyState {
   cycleOffset?: number;
   /** Completed human questions drive track balance separately from academic visits. */
   studyTurnPosition?: number;
-  queues: Record<Track, string[]>;
-  phases: Record<Track, string>;
+  queues: { PY: string[]; PE: string[]; TS?: string[] };
+  phases: { PY: string; PE: string; TS?: string };
   reviewsServed: string[];
   visits: { id: string; contract: Contract; encounter: string; at: string }[];
   pending?: { contract: Contract; encounter: string };

@@ -28,11 +28,13 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const STARTUP_TIMEOUT_MS = 60_000;
 const SERVICE_LOG_LIMIT = 5 * 1024 * 1024;
 class BridgeTransportError extends Error {}
-const unavailable = (method) =>
+const unavailable = (method, path) =>
   new BridgeTransportError(
-    method === "POST"
-      ? "Bridge shutdown request was not acknowledged; shutdown may still be in progress. No unrelated process was signalled"
-      : "Bridge service did not respond; no process was stopped or replaced",
+    path === "/_bridge-service/refresh"
+      ? "Bridge did not answer its code check; nothing was restarted"
+      : method === "POST"
+        ? "Bridge shutdown request was not acknowledged; shutdown may still be in progress. No unrelated process was signalled"
+        : "Bridge service did not respond; no process was stopped or replaced",
   );
 function readPrivate(path) {
   const s = lstatSync(path);
@@ -59,10 +61,16 @@ function optionsFor(options) {
     throw Error("Invalid bridge port");
   return o;
 }
-async function request(o, owner, method = "GET", retry = true) {
+async function request(
+  o,
+  owner,
+  method = "GET",
+  retry = true,
+  path = "/_bridge-service",
+) {
   let response;
   try {
-    response = await fetch(`http://127.0.0.1:${o.port}/_bridge-service`, {
+    response = await fetch(`http://127.0.0.1:${o.port}${path}`, {
       method,
       headers: owner ? { "X-Bridge-Control": owner.token } : {},
       signal: AbortSignal.timeout(1000),
@@ -75,10 +83,13 @@ async function request(o, owner, method = "GET", retry = true) {
       ["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"].includes(error.cause?.code)
     ) {
       await pause(25);
-      return request(o, owner, method, false);
+      return request(o, owner, method, false, path);
     }
-    throw unavailable(method);
+    throw unavailable(method, path);
   }
+  // A relay started before page-load refresh existed has no such route.
+  if (owner && path === "/_bridge-service/refresh" && response.status === 404)
+    return { unsupported: true };
   if (!owner || !response.ok)
     throw Error(
       "Bridge port belongs to an unverified listener; refusing to replace it",
@@ -89,7 +100,7 @@ async function request(o, owner, method = "GET", retry = true) {
   } catch (error) {
     // A timeout or disconnected socket can also interrupt the response body.
     // Malformed JSON is an identity failure, never transient silence.
-    if (!(error instanceof SyntaxError)) throw unavailable(method);
+    if (!(error instanceof SyntaxError)) throw unavailable(method, path);
     throw error;
   }
   if (
@@ -322,6 +333,97 @@ async function stopVerified(o, owner) {
     "Bridge shutdown was acknowledged but exit is still pending; no unrelated process was signalled",
   );
 }
+/**
+ * Restart the relay if its code on disk has changed since it started, once its
+ * work in progress has finished. The relay decides both: it compares the files
+ * with what it loaded, and exits only when idle. This waits for that exit and
+ * starts the new code. Returns `refreshed: false` with a `reason` when nothing
+ * needed doing.
+ */
+export async function refreshBridge(options = {}) {
+  const o = optionsFor(options),
+    owner = record(o);
+  if (!owner || movedRecord(o, owner))
+    return { refreshed: false, reason: "not-running" };
+  verifyRecord(o, owner);
+  const reply = await request(
+    o,
+    owner,
+    "POST",
+    true,
+    "/_bridge-service/refresh",
+  );
+  if (!reply) return { refreshed: false, reason: "not-running" };
+  if (reply.unsupported) return { refreshed: false, reason: "unsupported" };
+  if (reply.stale !== true) return { refreshed: false, reason: "current" };
+  options.onStale?.({ busy: reply.busy === true });
+  const deadline = Date.now() + (options.retireTimeoutMs ?? 60 * 60_000);
+  while (Date.now() < deadline) {
+    await pause(options.pollMs ?? 250);
+    try {
+      if (!(await request(o, owner, "GET", false))) {
+        const started = await ensureBridge(options);
+        return { ...started, refreshed: true };
+      }
+    } catch (error) {
+      if (!(error instanceof BridgeTransportError)) throw error;
+    }
+  }
+  throw Error(
+    "Bridge code changed, but its work in progress did not finish within the hour; it keeps running the old code",
+  );
+}
+
+/**
+ * For a launcher (the dev server or the app server): call on each page load.
+ * One refresh runs at a time; a page load waits for it at most `waitMs`, then
+ * the page is served anyway and the restart finishes in the background.
+ */
+export function pageLoadRefresher(
+  options = {},
+  {
+    waitMs = 15_000,
+    log = (message) => console.log(message),
+    warn = (message) => console.error(message),
+  } = {},
+) {
+  let running,
+    told = false;
+  return () => {
+    running ??= refreshBridge({
+      ...options,
+      onStale: ({ busy }) =>
+        log(
+          busy
+            ? "Study bridge code changed; restarting it once its work in progress finishes"
+            : "Study bridge code changed; restarting it",
+        ),
+    })
+      .then((result) => {
+        if (result.refreshed)
+          log("Study bridge restarted with the changed code");
+        else if (result.reason === "unsupported" && !told) {
+          told = true;
+          warn(
+            "The running study bridge predates automatic restarts; restart it once with npm run bridge:stop, then npm run bridge:start",
+          );
+        }
+      })
+      .catch((error) =>
+        warn(`Study bridge could not be refreshed: ${error.message}`),
+      )
+      .finally(() => (running = undefined));
+    let timer;
+    return Promise.race([
+      running,
+      new Promise((done) => {
+        timer = setTimeout(done, waitMs);
+        timer.unref?.();
+      }),
+    ]).finally(() => clearTimeout(timer));
+  };
+}
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href

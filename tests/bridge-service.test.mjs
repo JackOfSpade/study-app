@@ -18,6 +18,8 @@ import test from "node:test";
 import {
   bridgeStatus,
   ensureBridge,
+  pageLoadRefresher,
+  refreshBridge,
   stopBridge,
 } from "../scripts/bridge-service.mjs";
 import { sha256 } from "../scripts/lib/digest.mjs";
@@ -443,5 +445,174 @@ test("failed and interrupted startup leave the next launcher able to recover", a
     assert.equal((await ensureBridge(f.options)).running, true);
   } finally {
     await f.close();
+  }
+});
+
+/** A fixture whose relay hashes its own small code folder, so a test can
+ * "edit the bridge's code" without touching scripts/. `claude` is module
+ * source for a fake gateway, evaluated in the relay process. */
+async function codeFixture(claude) {
+  const f = await fixture();
+  const code = join(f.root, "code");
+  mkdirSync(code);
+  writeFileSync(join(code, "prompt.mjs"), "export const v = 1;\n");
+  writeFileSync(
+    f.options.entry,
+    `import {bootstrapBridge} from ${JSON.stringify(serverModule)};` +
+      (claude ? `const claude = ${claude};` : "") +
+      `bootstrapBridge({codeDirectory: ${JSON.stringify(code)}${claude ? ", claude" : ""}});`,
+  );
+  return {
+    ...f,
+    edit: (text) => writeFileSync(join(code, "prompt.mjs"), text),
+  };
+}
+
+test("a page load restarts a relay whose code changed and leaves current code running", async () => {
+  const f = await codeFixture();
+  try {
+    const first = await ensureBridge(f.options);
+    assert.deepEqual(await refreshBridge(f.options), {
+      refreshed: false,
+      reason: "current",
+    });
+    assert.equal((await bridgeStatus(f.options)).pid, first.pid);
+
+    f.edit("export const v = 2;\n");
+    const logs = [];
+    const refresh = pageLoadRefresher(f.options, {
+      log: (m) => logs.push(m),
+      warn: (m) => logs.push(`warn: ${m}`),
+    });
+    await refresh();
+    const second = await bridgeStatus(f.options);
+    assert.notEqual(second.pid, first.pid);
+    assert.deepEqual(logs, [
+      "Study bridge code changed; restarting it",
+      "Study bridge restarted with the changed code",
+    ]);
+    // The new process loaded the edited code, so it is current again.
+    assert.equal((await refreshBridge(f.options)).reason, "current");
+    assert.equal((await bridgeStatus(f.options)).pid, second.pid);
+  } finally {
+    await f.close();
+  }
+});
+
+test("changed code waits for work in progress, which finishes undisturbed", async () => {
+  const f = await codeFixture(
+    `{enabled: () => true, busy: () => 0, run: () => new Promise((r) => setTimeout(() => r({ok: true}), 1200))}`,
+  );
+  try {
+    const first = await ensureBridge(f.options);
+    const order = [];
+    const work = f
+      .api("/api/bridge", { operation: "lesson-chat", payload: {} })
+      .then((reply) => (order.push("work"), reply));
+    await wait(200);
+    f.edit("export const v = 2;\n");
+    let stale;
+    const refreshed = refreshBridge({
+      ...f.options,
+      onStale: (s) => (stale = s),
+    }).then((r) => (order.push("restart"), r));
+    const [reply, result] = await Promise.all([work, refreshed]);
+    assert.deepEqual(reply, { status: 200, data: { ok: true } });
+    assert.deepEqual(stale, { busy: true });
+    assert.equal(result.refreshed, true);
+    assert.notEqual(result.pid, first.pid);
+    assert.deepEqual(order, ["work", "restart"]);
+  } finally {
+    await f.close();
+  }
+});
+
+test("calls a reloaded page will come back for hold the restart", async () => {
+  // The gateway reports one call owed for 900 ms after the relay starts.
+  const f = await codeFixture(
+    `(() => { const t = Date.now(); return {enabled: () => true, run: async () => ({}), busy: () => (Date.now() - t < 900 ? 1 : 0)}; })()`,
+  );
+  try {
+    const first = await ensureBridge(f.options);
+    f.edit("export const v = 2;\n");
+    const before = Date.now();
+    const result = await refreshBridge(f.options);
+    assert.equal(result.refreshed, true);
+    assert.notEqual(result.pid, first.pid);
+    assert.ok(Date.now() - before >= 400, "waited for the owed call");
+  } finally {
+    await f.close();
+  }
+});
+
+test("the refresh check needs the owner's token and never accepts a browser", async () => {
+  const f = await codeFixture();
+  try {
+    await ensureBridge(f.options);
+    assert.equal((await f.api("/_bridge-service/refresh", {})).status, 403);
+    const owner = JSON.parse(
+      readFileSync(join(f.options.directory, "service.json"), "utf8"),
+    );
+    assert.equal(
+      (
+        await f.api(
+          "/_bridge-service/refresh",
+          {},
+          { "X-Bridge-Control": owner.token, Origin: "http://127.0.0.1:5173" },
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await f.api("/_bridge-service/refresh", undefined, {
+          "X-Bridge-Control": owner.token,
+        })
+      ).status,
+      405,
+    );
+    assert.equal((await refreshBridge(f.options)).reason, "current");
+  } finally {
+    await f.close();
+  }
+});
+
+test("refreshing with no relay running starts nothing", async () => {
+  const f = await codeFixture();
+  try {
+    assert.deepEqual(await refreshBridge(f.options), {
+      refreshed: false,
+      reason: "not-running",
+    });
+    assert.equal((await bridgeStatus(f.options)).running, false);
+  } finally {
+    await f.close();
+  }
+});
+
+test("a relay from before page-load refresh gets a one-time hint, not a restart", async () => {
+  const f = await controlledService((req, res, identity) => {
+    if (req.url === "/_bridge-service/refresh") {
+      res.writeHead(404, { "Content-Type": "application/json" });
+      return res.end('{"error":"Not found"}');
+    }
+    identity();
+  });
+  try {
+    assert.deepEqual(await refreshBridge(f.options), {
+      refreshed: false,
+      reason: "unsupported",
+    });
+    const warnings = [];
+    const refresh = pageLoadRefresher(f.options, {
+      log: () => {},
+      warn: (m) => warnings.push(m),
+    });
+    await refresh();
+    await refresh();
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /bridge:stop/);
+  } finally {
+    await f.cleanup();
   }
 });

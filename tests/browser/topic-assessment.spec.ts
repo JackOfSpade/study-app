@@ -19,6 +19,10 @@ test("the skill map has one tab stop, arrow navigation and keyboard disclosures"
   );
   await page.locator("#study-menu").focus();
   await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Review the TypeScript track" }),
+  ).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(page.locator('.study-topic-toggle[tabindex="0"]')).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.locator("#study-next")).toBeFocused();
@@ -55,6 +59,15 @@ test("the skill map has one tab stop, arrow navigation and keyboard disclosures"
   await expect(page.locator(".study-map-root")).toContainText("8 of 131");
   await expect(last).toBeFocused();
   await expect(last).toHaveAttribute("aria-expanded", "true");
+  // An open panel's own controls (the "What you know" box and its Save button,
+  // then Take the class) come next in tab order, then the start button.
+  const panel = page.locator(".study-map-topic").last();
+  await page.keyboard.press("Tab");
+  await expect(panel.locator("textarea.know-text")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(panel.getByRole("button", { name: "Save" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(panel.locator("[data-class-topic]")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(page.locator("#study-next")).toBeFocused();
 });

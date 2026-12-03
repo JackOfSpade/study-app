@@ -1,15 +1,16 @@
+import { BREADTH_TRACKS, roadmapTrack, type TrackId } from "./tracks";
 import { environmentStatus } from "./environment-status";
 import { scopeIndependentlyProven } from "./historical-proof";
 import { importedEnvironmentEvidence } from "./imported-proof";
 import { scopeKey, type CellState, type LearnerLedger } from "./learning-model";
-import type { Roadmap, Track } from "./model";
+import type { Roadmap, RoadmapTrack } from "./model";
 import { baselineCheckpointValid } from "./observation-validity";
 import { gapRows, sectionBody } from "./roadmap-structure";
 import { tableCells } from "./table-row";
 
 export interface FinalRequirement {
   id: string;
-  track: Track;
+  track: TrackId;
   kind: "transfer" | "integration" | "environment";
   name: string;
   selected: boolean;
@@ -39,7 +40,7 @@ function state(value: string): CellState {
 }
 
 // Roadmaps are never changed after parsing, so each track is read once.
-type TrackSource = Roadmap["tracks"][Track];
+type TrackSource = RoadmapTrack;
 const definitionCache = new WeakMap<
   TrackSource,
   {
@@ -52,10 +53,12 @@ const definitionCache = new WeakMap<
  * Callers get their own copies; the cached definitions are never handed out. */
 export function finalRequirements(
   r: Roadmap,
-  track: Track,
+  track: TrackId,
 ): FinalRequirement[] {
-  const t = r.tracks[track],
-    inputs = [t.progress, t.curriculum, t.objectives, t.topics];
+  const t = roadmapTrack(r, track);
+  // A sequential track has no transfer or integration requirements.
+  if (t.mode === "sequential") return [];
+  const inputs = [t.progress, t.curriculum, t.objectives, t.topics];
   let cached = definitionCache.get(t);
   if (!cached || cached.inputs.some((v, i) => v !== inputs[i])) {
     cached = { inputs, definitions: readFinalRequirements(r, track) };
@@ -64,8 +67,8 @@ export function finalRequirements(
   return cached.definitions.map((d) => ({ ...d }));
 }
 
-function readFinalRequirements(r: Roadmap, track: Track): FinalRequirement[] {
-  const { progress, curriculum, objectives } = r.tracks[track];
+function readFinalRequirements(r: Roadmap, track: TrackId): FinalRequirement[] {
+  const { progress, curriculum, objectives } = roadmapTrack(r, track);
   const definitions: FinalRequirement[] = [];
   for (const c of rows(
     section(progress, "0.7 Topic transfer and retention"),
@@ -86,7 +89,7 @@ function readFinalRequirements(r: Roadmap, track: Track): FinalRequirement[] {
       selected: true,
       status: state(c[1]),
       sourceRefs: c[2],
-      scope: `Independent meaningfully changed-context transfer of ${r.tracks[track].topics[c[0]] ?? c[0]}. Test the topic's central reasoning, changed assumptions and validity boundaries. Existing objective targets: ${members.map((o) => `${o.id}: ${o.scope}`).join(" ")}`,
+      scope: `Independent meaningfully changed-context transfer of ${roadmapTrack(r, track).topics[c[0]] ?? c[0]}. Test the topic's central reasoning, changed assumptions and validity boundaries. Existing objective targets: ${members.map((o) => `${o.id}: ${o.scope}`).join(" ")}`,
       remaining:
         c[1] === "P"
           ? "See qualifying source evidence; retention remains separate"
@@ -151,8 +154,8 @@ const count = (statuses: CellState[]) => ({
   total: statuses.length,
 });
 
-export function learningTarget(r: Roadmap, track: Track, id: string) {
-  const objective = r.tracks[track].objectives.find((o) => o.id === id);
+export function learningTarget(r: Roadmap, track: TrackId, id: string) {
+  const objective = roadmapTrack(r, track).objectives.find((o) => o.id === id);
   if (objective) return { ...objective, kind: "checkpoint" as const };
   const d = finalRequirements(r, track).find(
     (d) => d.id === id && d.selected && d.kind !== "environment",
@@ -170,7 +173,7 @@ export function learningTarget(r: Roadmap, track: Track, id: string) {
 
 export function ensureFinalProgress(r: Roadmap, l: LearnerLedger) {
   l.finalProgress ??= {};
-  for (const track of ["PY", "PE"] as const)
+  for (const track of BREADTH_TRACKS)
     for (const d of finalRequirements(r, track))
       if (d.selected && d.kind !== "environment")
         l.finalProgress[d.id] ??= {
@@ -207,12 +210,12 @@ export function finalRequirementStatus(
 function supportedCheckpoint(
   r: Roadmap,
   l: LearnerLedger,
-  track: Track,
+  track: TrackId,
   id: string,
   depth: number,
   requireNewProof = false,
 ) {
-  const o = r.tracks[track].objectives.find((o) => o.id === id),
+  const o = roadmapTrack(r, track).objectives.find((o) => o.id === id),
     cell = l.cells[id];
   if (!o || !cell || cell.states[depth - 1] !== "P") return false;
   if (!requireNewProof && baselineCheckpointValid(r, l, id, depth)) return true;
@@ -231,7 +234,7 @@ function supportedCheckpoint(
 export function curriculumReadiness(
   r: Roadmap,
   l: LearnerLedger,
-  track: Track,
+  track: TrackId,
 ) {
   if (l.sourceHash !== r.sourceHash)
     throw Error("Readiness source mismatch; explicit migration required");
@@ -269,7 +272,7 @@ export function curriculumReadiness(
               : d.remaining,
     };
   });
-  const objectives = r.tracks[track].objectives;
+  const objectives = roadmapTrack(r, track).objectives;
   const checkpoints = count(
     objectives.flatMap((o) =>
       Array.from({ length: o.target }, (_, i) =>
@@ -286,7 +289,7 @@ export function curriculumReadiness(
   const transfers = category("transfer"),
     integrations = category("integration"),
     environment = category("environment");
-  const gaps = gapRows(r.tracks[track].progress);
+  const gaps = gapRows(roadmapTrack(r, track).progress);
   if (!gaps) throw missingSection("0.6 Facet gaps, unknowns, and dependencies");
   const unresolvedMaterialGaps = gaps
     .map(tableCells)

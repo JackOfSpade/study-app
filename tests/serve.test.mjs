@@ -41,11 +41,15 @@ async function fixture(t) {
   });
   const bridgePort = await listen(bridge);
   let restarts = 0;
+  const refreshes = [];
   const server = await createAppServer({
     directory: root,
     bridgePort,
     restartBridge: async () => {
       restarts++;
+    },
+    refreshBridge: async () => {
+      refreshes.push(Date.now());
     },
   });
   const port = await listen(server);
@@ -55,6 +59,7 @@ async function fixture(t) {
     await rm(directory, { recursive: true, force: true });
   });
   return {
+    refreshes,
     server,
     bridge,
     port,
@@ -214,4 +219,17 @@ test("startup waits for a bridge that cannot be started, saying each reason once
     "Study bridge could not be started: Bridge ownership record belongs to another service; trying again every 15 s",
     "Study bridge could not be started: Bridge service did not respond; trying again every 15 s",
   ]);
+});
+
+test("only a page load asks the bridge whether its code changed", async (t) => {
+  const f = await fixture(t);
+  const get = async (path) =>
+    (await fetch(`http://127.0.0.1:${f.port}${path}`)).status;
+  assert.equal(await get("/assets/main-abcdefgh.js"), 200);
+  assert.equal(await get("/curriculum.json"), 200);
+  assert.equal(await get("/api/status"), 200);
+  assert.equal(f.refreshes.length, 0);
+  assert.equal(await get("/"), 200);
+  assert.equal(await get("/index.html?x=1"), 200);
+  assert.equal(f.refreshes.length, 2);
 });
