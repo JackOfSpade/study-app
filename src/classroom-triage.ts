@@ -114,9 +114,9 @@ export function contractTopic(
     );
     return topic ? buildTsTopic(roadmap, topic, contract.depth) : undefined;
   }
-  const progress = studyTrackProgress(roadmap, study, track);
+  const progress = studyTrackProgress(roadmap, study, track, contract.depth);
   const topic = progress.topics.find((t) => t.id === topicId);
-  return topic ? buildTopic(roadmap, track, topic, progress.tier) : undefined;
+  return topic ? buildTopic(roadmap, track, topic, contract.depth) : undefined;
 }
 
 /** Whether a topic is taught before it is tested: a TypeScript topic that is

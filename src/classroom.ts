@@ -13,9 +13,11 @@ import {
   CLASSROOM_TURN_POLICY,
 } from "../scripts/lib/classroom-policy.mjs";
 import {
+  CLASSROOM_METHODS,
   normalizeDeck,
   normalizeTeacherReply,
 } from "../scripts/lib/classroom-schema.mjs";
+import type { AttemptRecord } from "./attempt-record";
 import type {
   ClassroomDeck,
   TeacherReply,
@@ -56,6 +58,9 @@ export interface ClassroomHost {
   onClose(): void;
   onFinished?(topic: ClassroomTopic): void;
   takeQuestion?(topic: ClassroomTopic): string | undefined;
+  /** What the learner has tried on the topic; a failure later than the stored
+   * class makes the next open write a new class instead of reusing it. */
+  attemptRecord?: (topic: ClassroomTopic) => AttemptRecord | undefined;
 }
 
 export const NO_CAPABILITY = "Connect Claude to take a class.";
@@ -67,11 +72,34 @@ const SAVE_DELAY_MS = 400;
 /** The validator the host gives the store. */
 export const validateDeck = (value: unknown): ClassroomDeck | undefined => {
   try {
+    // A class saved before methods existed has none: it still loads, with [].
+    if (
+      isRecord(value) &&
+      (!Object.hasOwn(value, "methods") ||
+        (Array.isArray(value.methods) && value.methods.length === 0))
+    )
+      return {
+        ...normalizeDeck({ ...value, methods: [CLASSROOM_METHODS[0]] }).deck,
+        methods: [],
+      };
     return normalizeDeck(value).deck;
   } catch {
     return undefined;
   }
 };
+
+/** True when the learner failed on the topic after the stored class was
+ * finished (or, if unfinished, created): the class did not work, so a new one
+ * is written instead of replaying it. */
+export function failedSinceClass(
+  attempts: AttemptRecord | undefined,
+  stored: Pick<DeckRecord, "createdAt" | "finishedAt">,
+): boolean {
+  const failedAt = attempts?.lastFailureAt;
+  const taughtAt = stored.finishedAt ?? stored.createdAt;
+  if (failedAt === undefined) return false;
+  return Date.parse(failedAt) > Date.parse(taughtAt);
+}
 
 /** The `classroom` request, as docs/CLASSROOM.md gives it. The learner's own
  * words and the tutor's profile are optional; the legacy rating is sent only
@@ -83,9 +111,25 @@ export function classroomPayload(
   curriculum: string,
   previousTitle?: string,
   learner: { words?: string; profile?: TopicProfile } = {},
+  followUp: { attemptRecord?: AttemptRecord; methodsTried?: string[] } = {},
 ) {
+  const { attemptRecord, methodsTried } = followUp;
   return {
     requestId,
+    ...(attemptRecord
+      ? {
+          attemptRecord: {
+            ...attemptRecord,
+            solid: attemptRecord.solid.slice(0, 8),
+            improving: attemptRecord.improving.slice(0, 8),
+            stuck: attemptRecord.stuck.slice(0, 8),
+          },
+        }
+      : {}),
+    ...(methodsTried?.length ? { methodsTried } : {}),
+    ...(topic.track === "TS" && /^T0[1-5]$/.test(topic.id)
+      ? { contrastWith: "python" }
+      : {}),
     topic: {
       track: topic.track,
       id: topic.id,
@@ -460,7 +504,23 @@ export function createClassroom(host: ClassroomHost) {
       slide: 0,
       checks: {},
     };
+    // The ready class this request replaces: kept if the request fails.
+    let replaced: DeckRecord | undefined;
+    try {
+      const stored = await host.store.deck(base.key);
+      if (stored?.state === "ready" && stored.deck) replaced = stored;
+    } catch (error) {
+      host.log("classroom-read-failed", String(error));
+    }
+    if (mine !== seq) return;
     await save(base);
+    if (mine !== seq) return;
+    let methodsTried: string[] = [];
+    try {
+      methodsTried = (await host.store.methodsTried?.(topicKey(t))) ?? [];
+    } catch (error) {
+      host.log("classroom-methods-read-failed", String(error));
+    }
     if (mine !== seq) return;
     let deck: ClassroomDeck;
     try {
@@ -473,6 +533,10 @@ export function createClassroom(host: ClassroomHost) {
           host.curriculum(t.track),
           previousTitle,
           learner,
+          {
+            attemptRecord: host.attemptRecord?.(t),
+            methodsTried: methodsTried.slice(-4),
+          },
         ),
       );
       if (mine !== seq) return;
@@ -483,7 +547,7 @@ export function createClassroom(host: ClassroomHost) {
         error instanceof Error && error.message
           ? error.message.slice(0, 300)
           : "Something went wrong.";
-      void save({ ...base, state: "failed", error: text });
+      void save(replaced ?? { ...base, state: "failed", error: text });
       message(`The class could not be prepared. ${text}`, [
         {
           label: "Retry",
@@ -496,7 +560,18 @@ export function createClassroom(host: ClassroomHost) {
       ]);
       return;
     }
-    const ready: DeckRecord = { ...base, state: "ready", deck };
+    const methods = deck.methods ?? [];
+    const ready: DeckRecord = { ...base, state: "ready", deck, methods };
+    try {
+      // A follow-up class records only the methods aimed at the stuck
+      // points; a first class records every method it used.
+      await host.store.addMethodsTried?.(
+        topicKey(t),
+        deck.reteach?.length ? deck.reteach : methods,
+      );
+    } catch (error) {
+      host.log("classroom-methods-save-failed", String(error));
+    }
     await save(ready);
     if (mine !== seq) return;
     await launch(ready, 0, {}, false, mine);
@@ -639,6 +714,16 @@ export function createClassroom(host: ClassroomHost) {
       host.log("classroom-read-failed", String(error));
     }
     if (mine !== seq) return;
+    // A failure newer than the stored class means it did not work: write a
+    // new class (with a different title) instead of replaying it.
+    if (
+      existing?.state === "ready" &&
+      existing.deck &&
+      failedSinceClass(host.attemptRecord?.(t), existing)
+    ) {
+      await generate(t, rating, existing.deck.title, mine);
+      return;
+    }
     if (existing?.state === "ready" && existing.deck) {
       const last = existing.deck.slides.length - 1;
       const slide = existing.finishedAt

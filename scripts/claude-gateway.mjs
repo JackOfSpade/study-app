@@ -22,6 +22,8 @@ import { applyReview, reviewPrompt } from "./lib/question-review.mjs";
 import { sumKnown } from "./lib/measure.mjs";
 import { FINDING_STATUSES, OUTCOMES } from "./lib/probe-reply.mjs";
 import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
+import { SLIDE_BLOCK_KINDS } from "./lib/classroom-schema.mjs";
+import { LESSON_BLOCK_KINDS } from "./lib/lesson-schema.mjs";
 
 /** Every AI task's model and effort: the measured quality knee from the
  * 2026-11-11 and 2026-11-12 ladders (docs/AI_MODEL_SELECTION.md, "Measured
@@ -120,6 +122,12 @@ const TASK_PROFILES = Object.freeze({
   "topic-intake": {
     ...live(120_000, "opus", "medium"),
     stableKeys: ["intakePolicy"],
+  },
+  // Cheat sheets (docs/LEARNING_PATH.md). Sonnet medium, adopted by analogy
+  // with topic-intake; not yet measured (docs/AI_MODEL_SELECTION.md).
+  "cheat-sheet": {
+    ...live(120_000, "sonnet", "medium"),
+    stableKeys: ["curriculum", "cheatSheetPolicy"],
   },
   "lesson-chat": {
     ...live(120_000, "haiku", "high"),
@@ -366,6 +374,62 @@ export function claudeArgs({ model, effort, system, stream }) {
   ];
 }
 /** The reply may carry stray text around its object, so scan for a balanced one. */
+/** `text` with every raw line break, carriage return and tab inside a JSON
+ * string written as its escape. Characters outside strings are unchanged. */
+export function escapeRawControls(text) {
+  let out = "",
+    quoted = false,
+    escaped = false;
+  for (const c of String(text ?? "")) {
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') quoted = false;
+      else if (c === "\n") {
+        out += "\\n";
+        continue;
+      } else if (c === "\r") {
+        out += "\\r";
+        continue;
+      } else if (c === "\t") {
+        out += "\\t";
+        continue;
+      }
+    } else if (c === '"') quoted = true;
+    out += c;
+  }
+  return out;
+}
+const BARE_KIND_NAMES = new Set([...SLIDE_BLOCK_KINDS, ...LESSON_BLOCK_KINDS]);
+/** `text` with `{"callout",` (an object whose first member is a bare string
+ * naming a known block kind, followed by a comma) written as
+ * `{"kind":"callout",`: the model dropped the `"kind":` key, and the kind is
+ * the only reading. Text inside JSON strings and any other bare string are
+ * unchanged. */
+export function restoreBareKinds(text) {
+  const source = String(text ?? "");
+  let out = "",
+    quoted = false,
+    escaped = false;
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') quoted = false;
+    } else if (c === '"') quoted = true;
+    else if (c === "{") {
+      const bare = /^\{(\s*)"([^"\\]*)"(\s*),/.exec(source.slice(i));
+      if (bare && BARE_KIND_NAMES.has(bare[2])) {
+        out += `{${bare[1]}"kind":"${bare[2]}"${bare[3]},`;
+        i += bare[0].length - 1;
+        continue;
+      }
+    }
+    out += c;
+  }
+  return out;
+}
 export function firstJsonObject(text) {
   const source = String(text ?? "");
   const first = source.indexOf("{");
@@ -387,10 +451,24 @@ export function firstJsonObject(text) {
         // last brace is a fragment of a malformed answer (its help or
         // knowledge field), never the answer itself.
         if (start !== first && i !== last) break;
+        const candidate = source.slice(start, i + 1);
         try {
-          return JSON.parse(source.slice(start, i + 1));
+          return JSON.parse(candidate);
         } catch {
-          break;
+          // A raw line break or tab inside a string (common in code) is the
+          // one fault that can be repaired without guessing: escaping it
+          // keeps its meaning. The other is a block written as
+          // `{"callout",...}` with its `"kind":` key dropped, which
+          // restoreBareKinds reads as the known kind.
+          try {
+            return JSON.parse(escapeRawControls(candidate));
+          } catch {
+            try {
+              return JSON.parse(restoreBareKinds(escapeRawControls(candidate)));
+            } catch {
+              break;
+            }
+          }
         }
       }
     }

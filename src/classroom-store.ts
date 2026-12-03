@@ -10,12 +10,15 @@ import {
   type CheckVerdict,
   type ClassroomTopic,
   type DeckRecord,
+  type MethodsRecord,
   type NoteRecord,
   type NoteTurn,
   type Rating,
   type RatingRecord,
+  type SheetRecord,
   type TopicProfile,
 } from "./classroom-types";
+import { normalizeSheet } from "../scripts/lib/cheat-sheet-schema.mjs";
 import { cleanProfile } from "./classroom-intake";
 import { isRecord } from "./records";
 import { ALL_TRACKS } from "./tracks";
@@ -23,7 +26,9 @@ import { ALL_TRACKS } from "./tracks";
 export const CLASSROOM_DB = "study-classroom";
 const DECKS = "decks",
   RATINGS = "ratings",
-  NOTES = "notes";
+  NOTES = "notes",
+  METHODS = "methods",
+  SHEETS = "sheets";
 
 type ValidateDeck = (deck: unknown) => ClassroomDeck | undefined;
 
@@ -101,11 +106,14 @@ export function validDeckRecord(
     slide,
     checks,
     finishedAt,
+    methods,
   } = value;
+  const cleanMethods = methods === undefined ? undefined : methodList(methods);
   if (
     !str(key, LIMITS.key, 1) ||
     typeof state !== "string" ||
     !(STATES as readonly string[]).includes(state) ||
+    cleanMethods === null ||
     !str(requestId, 300) ||
     (rating !== undefined && !isRating(rating)) ||
     (error !== undefined && !str(error, 1000)) ||
@@ -151,7 +159,43 @@ export function validDeckRecord(
     slide,
     checks: cleanChecks,
     ...(finishedAt !== undefined ? { finishedAt } : {}),
+    ...(cleanMethods ? { methods: cleanMethods } : {}),
   };
+}
+
+/** A list of short method names, or null when it is not one. */
+function methodList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || value.length > 20) return null;
+  const out: string[] = [];
+  for (const entry of value) {
+    if (!str(entry, 40, 1)) return null;
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
+}
+
+/** A clean copy of a stored method history, or undefined when it is not one. */
+export function validMethodsRecord(value: unknown): MethodsRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, methods, at } = value;
+  const clean = methodList(methods);
+  if (!str(key, LIMITS.key, 1) || !clean || !str(at, 64, 1)) return undefined;
+  return { key, methods: clean, at };
+}
+
+/** A clean copy of a stored cheat sheet, or undefined when it is not one. The
+ * sheet is rebuilt by the sheet schema, so a row it rejects reads as missing. */
+export function validSheetRecord(value: unknown): SheetRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, topic, sheet, at } = value;
+  if (!str(key, LIMITS.key, 1) || !str(at, 64, 1)) return undefined;
+  const cleanTopic = validTopic(topic);
+  if (!cleanTopic) return undefined;
+  try {
+    return { key, topic: cleanTopic, sheet: normalizeSheet(sheet), at };
+  } catch {
+    return undefined;
+  }
 }
 
 /** A clean copy of a stored rating, or undefined when it is not one. */
@@ -206,11 +250,12 @@ export function validNoteRecord(value: unknown): NoteRecord | undefined {
   };
 }
 
-/** The current database: decks and ratings (version 1) and notes (version 2).
- * An upgrade only creates the stores that are missing. */
+/** The current database: decks and ratings (version 1), notes (version 2),
+ * and the method history and cheat sheets (version 3). An upgrade only
+ * creates the stores that are missing, so every earlier row is kept. */
 function openDb(idb: Pick<IDBFactory, "open">) {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = idb.open(CLASSROOM_DB, 2);
+    const req = idb.open(CLASSROOM_DB, 3);
     let failed = false;
     const fail = (error: unknown) => {
       failed = true;
@@ -218,7 +263,7 @@ function openDb(idb: Pick<IDBFactory, "open">) {
     };
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of [DECKS, RATINGS, NOTES])
+      for (const name of [DECKS, RATINGS, NOTES, METHODS, SHEETS])
         if (!db.objectStoreNames.contains(name))
           db.createObjectStore(name, { keyPath: "key" });
     };
@@ -390,6 +435,35 @@ export function createClassroomStore(
     },
     async removeDeck(key: string): Promise<void> {
       await deleteRow(DECKS, key);
+    },
+    /** Every teaching method used in decks generated for a topic, oldest
+     * first. Empty when none is recorded. */
+    async methodsTried(key: string): Promise<string[]> {
+      return validMethodsRecord(await getRow(METHODS, key))?.methods ?? [];
+    },
+    /** Adds the methods of a newly generated deck to the topic's history. */
+    async addMethodsTried(key: string, methods: string[]): Promise<string[]> {
+      // Recency order: methods used again move behind the ones not used this
+      // time, new methods follow them, and nothing repeats.
+      const previous = await this.methodsTried(key);
+      const used = new Set(methods);
+      const merged = [
+        ...previous.filter((m) => !used.has(m)),
+        ...previous.filter((m) => used.has(m)),
+        ...methods.filter(
+          (m, i) => !previous.includes(m) && methods.indexOf(m) === i,
+        ),
+      ];
+      const record: MethodsRecord = { key, methods: merged, at: now() };
+      await putRow(METHODS, key, { ...record });
+      return merged;
+    },
+    async sheet(key: string): Promise<SheetRecord | undefined> {
+      return validSheetRecord(await getRow(SHEETS, key));
+    },
+    async putSheet(record: SheetRecord): Promise<void> {
+      const value = structuredClone(record);
+      await putRow(SHEETS, record.key, value);
     },
   };
 }

@@ -20,15 +20,13 @@
 <section id="study-workspace" aria-label="Learning workspace" hidden>
   <div class="study-workspace-inner">
     <div class="study-workspace-toolbar">
-      <button id="study-map-peek" class="quiet" hidden>Skill map</button>
+      <button id="study-map-peek" class="quiet" hidden>Home</button>
       <button class="quiet" data-bug-report>Report a bug</button>
       <button id="study-menu" class="quiet">Menu · Esc</button>
     </div>
     <div id="study-progress" class="study-progress"></div>
-    <section class="study-session" aria-labelledby="study-session-title">
-      <h2 id="study-session-title" tabindex="-1">Continue learning</h2>
+    <section class="study-session" aria-label="Study session">
       <div class="study-actions">
-        <button id="study-next">Start next question</button>
         <button id="study-regenerate" class="quiet" hidden>
           Regenerate question
         </button>
@@ -40,33 +38,11 @@
           Retry question
         </button>
       </div>
-      <div class="study-rate-row">
-        <button id="study-rate-topics" class="quiet" type="button">
-          Tell the tutor what you know
-        </button>
-      </div>
       <details id="study-gaps" hidden>
         <summary id="study-gaps-summary"></summary>
         <ul id="study-gaps-list"></ul>
       </details>
       <p id="study-message" role="status" aria-live="polite"></p>
-      <section
-        id="study-learn-first"
-        class="study-learn-first"
-        aria-labelledby="study-learn-first-title"
-        hidden
-      >
-        <h3 id="study-learn-first-title">Learn it first</h3>
-        <p id="study-learn-first-text"></p>
-        <div class="study-actions">
-          <button id="study-learn-first-class" type="button">
-            Take the class
-          </button>
-          <button id="study-learn-first-skip" type="button" class="quiet">
-            Answer the question now
-          </button>
-        </div>
-      </section>
       <p id="study-save-status" role="status" aria-live="polite"></p>
       <div id="study-load-notice" role="alert" hidden>
         <p>
@@ -355,6 +331,15 @@
     <div id="rate-topics-list"></div>
     <div class="rate-topics-actions">
       <button id="rate-topics-close" type="button">Close</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="cheat-sheet-dialog" class="rate-topics" aria-label="Cheat sheet">
+  <div class="rate-topics-card">
+    <div id="cheat-sheet-body"></div>
+    <div class="rate-topics-actions">
+      <button id="cheat-sheet-close" type="button">Close</button>
     </div>
   </div>
 </dialog>

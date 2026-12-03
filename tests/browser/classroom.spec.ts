@@ -25,27 +25,40 @@ const savedRecord = async (page: Page) => {
   });
 };
 
-/** Tell the tutor about every topic of the current tier through the dialog,
- * then close it. */
-async function writeNotes(page: Page, words: string) {
-  await page.locator("#study-rate-topics").click();
+/** The fixture's ledger has a due review, and reviews go straight to their
+ * question; clear them so Start next reaches a new topic. */
+async function clearDueReviews(page: Page) {
+  await page.evaluate(() => {
+    (window as any).__studyApp.record.study.learner.reviews = {};
+  });
+}
+
+/** Start next on a topic with no note opens the intake dialog for that one
+ * topic and returns it, with the know block ready to write in. */
+async function startNextIntake(page: Page) {
+  await clearDueReviews(page);
+  await page.locator("#study-next").click();
   const dialog = page.locator("#rate-topics");
   await expect(dialog).toBeVisible();
+  await expect(page.locator("#rate-topics-title")).toContainText(
+    "Tell the tutor what you know about ",
+  );
   await expect(dialog).toContainText(
     "Notes are only for planning and never count as evidence.",
   );
-  const count = await dialog.locator("textarea.know-text").count();
-  expect(count).toBeGreaterThan(0);
-  for (let i = 0; i < count; i++) {
-    // Each saved note replaces its textarea, so the first one is always next.
-    await dialog.locator("textarea.know-text").first().fill(words);
-    await dialog.getByRole("button", { name: "Save" }).first().click();
-  }
-  await expect(dialog.locator(".know-summary")).toHaveCount(count);
-  await expect(dialog.locator(".know-summary").first()).toHaveText(
-    "You know the basics and want to learn the rest.",
+  await expect(dialog.locator("textarea.know-text")).toHaveCount(1);
+  await expect(page.locator("#rate-topics-new")).toHaveText(
+    "Or say you're new to it",
   );
-  await page.locator("#rate-topics-close").click();
+  return dialog;
+}
+
+/** Tell the tutor about the next topic in the intake dialog. Saving the note
+ * closes the dialog and Start next carries on into the class. */
+async function writeNote(page: Page, words: string) {
+  const dialog = await startNextIntake(page);
+  await dialog.locator("textarea.know-text").fill(words);
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden();
 }
 
@@ -56,25 +69,17 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
   const study = await mockClaudeStudy(page);
   await page.goto("/");
   await waitForStudyApp(page);
-  await writeNotes(page, "I have heard of it but I am not sure what it is.");
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
   expect(study.intakeCalls().length).toBeGreaterThan(0);
-  const before = await savedRecord(page);
 
-  await page.locator("#study-next").click();
-  const card = page.locator("#study-learn-first");
-  await expect(card).toBeVisible();
-  await expect(card).toContainText(
-    /is worth a class first\. Take the class first, then answer its question\./,
-  );
+  // Read as new, the topic opens its class directly: no question yet.
+  await expect(page.locator("#study-classroom-slot")).toBeVisible();
   await expect(page.locator("#terminal")).toBeHidden();
   expect(study.generateCalls()).toHaveLength(0);
-
-  await page.locator("#study-learn-first-class").click();
-  await expect(page.locator("#study-classroom-slot")).toBeVisible();
-  await expect(card).toBeHidden();
   await expect(page.locator(".classroom-slide-title")).toHaveText(
     "Why queues matter",
   );
+  const before = await savedRecord(page);
   await expect(page.locator(".classroom-notice")).toHaveText(
     "Voice off: captions only",
   );
@@ -150,23 +155,13 @@ test("a topic with no note shows no card and starts the question directly", asyn
   const study = await mockClaudeStudy(page);
   await page.goto("/");
   await waitForStudyApp(page);
-  await page.locator("#study-next").click();
-  await expect(page.locator("#terminal")).toBeVisible();
-  await expect(page.locator("#study-learn-first")).toBeHidden();
+  await startNextIntake(page);
+  // Nothing is started until the learner has said what they know.
+  await expect(page.locator("#terminal")).toBeHidden();
   await expect(page.locator("#study-classroom-slot")).toBeHidden();
-  expect(study.generateCalls()).toHaveLength(1);
+  expect(study.generateCalls()).toHaveLength(0);
   expect(study.classroomCalls()).toHaveLength(0);
 });
-
-/** Opens the first topic of the skill map and returns its panel. */
-async function openFirstTopic(page: Page) {
-  const toggle = page.locator(".study-topic-toggle").first();
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  const panel = page.locator(".study-map-topic").first();
-  await expect(panel.locator("textarea.know-text")).toBeVisible();
-  return panel;
-}
 
 const PROFILE = {
   summary: "You know the basics and want to learn the rest.",
@@ -183,7 +178,7 @@ test("the tutor's follow-up question is answered in order and then the summary s
   const study = await mockClaudeStudy(page);
   await page.goto("/");
   await waitForStudyApp(page);
-  const panel = await openFirstTopic(page);
+  const panel = await startNextIntake(page);
 
   await panel
     .getByLabel(
@@ -192,18 +187,21 @@ test("the tutor's follow-up question is answered in order and then the summary s
     .fill("My idea of this is vague.");
   await panel.getByRole("button", { name: "Save", exact: true }).click();
 
+  // The dialog stays open while the tutor asks its follow-up question.
   const question = panel.locator(".know-question");
   await expect(question).toHaveText("Which part feels least clear?");
   const answer = panel.getByLabel("Your answer");
   await expect(answer).toBeVisible();
+  await expect(panel).toBeVisible();
   expect(study.intakeCalls()).toHaveLength(1);
+  await expect(page.locator("#study-classroom-slot")).toBeHidden();
 
   await answer.fill("The sorting part.");
   await panel.getByRole("button", { name: "Answer", exact: true }).click();
 
-  await expect(panel.locator(".know-summary")).toHaveText(PROFILE.summary);
-  await expect(panel.locator(".know-question")).toHaveCount(0);
-  await expect(panel.getByLabel("Your answer")).toHaveCount(0);
+  // With no question left the dialog closes and Start next carries on.
+  await expect(panel).toBeHidden();
+  await expect(page.locator("#study-classroom-slot")).toBeVisible();
   expect(study.intakeCalls()).toHaveLength(2);
   expect(study.intakeCalls()[1].payload.conversation).toEqual([
     { role: "learner", text: "My idea of this is vague." },
@@ -219,18 +217,11 @@ test("after a class the tutor reads the result with the earlier profile", async 
   const study = await mockClaudeStudy(page);
   await page.goto("/");
   await waitForStudyApp(page);
-  const panel = await openFirstTopic(page);
-  await panel
-    .getByLabel(
-      "Tell the tutor what you already know about this topic, and what you don't",
-    )
-    .fill("I know some of it.");
-  await panel.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(panel.locator(".know-summary")).toHaveText(PROFILE.summary);
+  await writeNote(page, "I know some of it.");
   expect(study.intakeCalls()).toHaveLength(1);
   expect(study.intakeCalls()[0].payload.classResult).toBeUndefined();
 
-  await panel.locator("[data-class-topic]").click();
+  // Read as new or fuzzy, the topic opens its class directly.
   await expect(page.locator(".classroom-slide-title")).toHaveText(
     "Why queues matter",
   );
@@ -271,35 +262,29 @@ test("after a class the tutor reads the result with the earlier profile", async 
   expect(study.intakeCalls()).toHaveLength(2);
 });
 
-test("a half-typed note and its focus survive a map update", async ({
+test("a half-typed note and its focus survive a home re-render", async ({
   page,
 }) => {
   const study = await mockClaudeStudy(page);
   await page.goto("/");
   await waitForStudyApp(page);
-  const panel = await openFirstTopic(page);
+  const panel = await startNextIntake(page);
   const box = panel.locator("textarea.know-text");
   await box.fill("I know arrays but not");
   await expect(box).toBeFocused();
-  const before = await box.elementHandle();
 
-  // A real map update: the record changes and the map redraws.
+  // A real update: the record changes and the home redraws.
   await page.evaluate(() => {
     const d = (window as any).__studyApp;
     const o = d.roadmap.tracks.PY.objectives.find(
-      (o: any) => d.record.study.learner.cells[o.id].states[0] !== "P",
+      (o: { id: string }) =>
+        d.record.study.learner.cells[o.id].states[0] !== "P",
     );
     d.record.study.learner.cells[o.id].states[0] = "P";
   });
-  // The old box is gone from the page: the text below is a fresh element.
-  await expect
-    .poll(() => before!.evaluate((node) => node.isConnected))
-    .toBe(false);
 
-  const again = page
-    .locator(".study-map-topic")
-    .first()
-    .locator("textarea.know-text");
+  const again = page.locator("#rate-topics textarea.know-text");
+  await expect(again).toHaveCount(1);
   await expect(again).toHaveValue("I know arrays but not");
   await expect(again).toBeFocused();
   expect(study.intakeCalls()).toHaveLength(0);

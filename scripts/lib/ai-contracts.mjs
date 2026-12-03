@@ -42,6 +42,10 @@ import {
 import { normalizeDeck, normalizeTeacherReply } from "./classroom-schema.mjs";
 import { normalizeIntakeAnswer } from "./topic-intake.mjs";
 import {
+  CHEAT_SHEET_POLICY,
+  normalizeCheatSheet,
+} from "./cheat-sheet-schema.mjs";
+import {
   TOPIC_ASSESSMENT_INSTRUCTION,
   validateTopicAssessments,
 } from "./topic-assessment.mjs";
@@ -56,11 +60,13 @@ export const AI_OPERATIONS = Object.freeze([
   "classroom",
   "classroom-turn",
   "topic-intake",
+  "cheat-sheet",
 ]);
 const contracts = {
   "topic-intake":
     "Turn a learner's free-text notes on one roadmap topic into a profile the class is tailored to. payload.topic is {track,id,name,depth,objectives:[{id,description}]}; payload.conversation is [{role:'learner'|'tutor',text}] oldest first (the learner's notes and at most one earlier tutor follow-up question); payload.classResult, when present, is {title,checks:[{prompt,verdict}],questions} from a class already taught; payload.previous, when present, is the earlier profile to update. Follow payload.intakePolicy. Return {requestId,profile}: copy requestId exactly; profile is {summary,level,knows,gaps,misconceptions,focus,followUp?} where summary is 1-400 characters addressed to the learner, level is 0|1|2|3, knows and gaps are at most 6 strings and misconceptions at most 4 (each 1-200 characters), focus is 1-600 characters of instructions to the class writer, and followUp (1-300 characters, one short question) is allowed only on a first note with no payload.classResult and no earlier tutor entry in payload.conversation. No other key. The profile records nothing: it is never evidence of mastery, credit or a visit.",
   classroom: CLASSROOM_POLICY,
+  "cheat-sheet": CHEAT_SHEET_POLICY,
   "classroom-turn": CLASSROOM_TURN_POLICY,
   lesson: LESSON_POLICY,
   "lesson-chat": LESSON_CHAT_POLICY,
@@ -113,6 +119,8 @@ const OPENINGS = {
     "Answer a learner's question about the lesson they are reading, following the operation contract below. ",
   classroom:
     "Write one narrated class on a single roadmap topic for a learner preparing for software engineering interviews, following the operation contract below. ",
+  "cheat-sheet":
+    "Write a short reference sheet for a learner preparing for software engineering interviews, following the operation contract below. This is a reference, not a tutoring turn: never claim mastery. ",
   "topic-intake":
     "Read a learner's own notes on what they know and don't know about one roadmap topic, and write the profile their class will be tailored to, following the operation contract below. ",
   "classroom-turn":
@@ -485,12 +493,51 @@ export function validateAnswer(job, answer, { final = false } = {}) {
         fail("Return requestId and deck");
       if (answer.requestId !== p.requestId)
         fail("Copy requestId exactly from the request");
+      let deck;
       try {
-        normalizeDeck(answer.deck);
+        deck = normalizeDeck(answer.deck).deck;
       } catch (error) {
         fail(
           `The class cannot be used: ${error instanceof Error ? error.message : String(error)}`,
         );
+      }
+      // The teaching-method rotation is checked here, not trusted: a stuck
+      // point is retaught with methods the topic has not tried yet.
+      const stuck = p.attemptRecord?.stuck;
+      const tried = Array.isArray(p.methodsTried) ? [...p.methodsTried] : [];
+      // Following a trace is one method under either name.
+      const TRACE = ["predict-trace", "trace-table"];
+      if (tried.some((m) => TRACE.includes(m))) tried.push(...TRACE);
+      if (Array.isArray(stuck) && stuck.length > 0) {
+        if (!deck.reteach)
+          fail(
+            "A class with stuck points in payload.attemptRecord must name in deck.reteach the 1-3 methods its slides on those points use",
+          );
+        const repeated = deck.reteach.filter((m) => tried.includes(m));
+        if (repeated.length)
+          fail(
+            `deck.reteach repeats ${repeated.join(", ")}, already in payload.methodsTried: teach the stuck points with other methods`,
+          );
+      } else if (deck.reteach)
+        fail(
+          "Write deck.reteach only when payload.attemptRecord has stuck points",
+        );
+      // Every slide but the first and the last names its method.
+      deck.slides.forEach((entry, at) => {
+        if (at === 0 || at === deck.slides.length - 1) return;
+        if (entry.method === undefined)
+          fail(
+            `slide ${entry.id} needs a method: the one teaching method it is built around`,
+          );
+      });
+      if (deck.reteach) {
+        const used = deck.slides.map((entry) => entry.method);
+        if (used.some((m) => TRACE.includes(m))) used.push(...TRACE);
+        const unused = deck.reteach.find((m) => !used.includes(m));
+        if (unused !== undefined)
+          fail(
+            `deck.reteach names ${unused}, but no slide has it as its method: reteach only methods that slides use`,
+          );
       }
       break;
     }
@@ -505,6 +552,16 @@ export function validateAnswer(job, answer, { final = false } = {}) {
       } catch (error) {
         fail(
           `The reply cannot be used: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      break;
+    }
+    case "cheat-sheet": {
+      try {
+        normalizeCheatSheet(answer, job.payload ?? {});
+      } catch (error) {
+        fail(
+          `The sheet cannot be used: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
       break;

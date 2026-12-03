@@ -3,6 +3,7 @@
  * docs/CLASSROOM.md. Only types are taken from the deck schema.
  */
 import type { ClassroomDeck } from "../scripts/lib/classroom-schema.mjs";
+import type { CheatSheet } from "../scripts/lib/cheat-sheet-schema.mjs";
 import type { TrackId } from "./tracks";
 
 /** How well the learner says they know a topic. */
@@ -57,6 +58,25 @@ export interface DeckRecord {
   slide: number;
   checks: Record<string, CheckVerdict>;
   finishedAt?: string;
+  /** The teaching methods the deck declared; a deck saved before methods
+   * existed has none. */
+  methods?: string[];
+}
+
+/** Every teaching method used in decks generated for one topic, oldest first
+ * and without repeats (the `methodsTried` of a follow-up class). */
+export interface MethodsRecord {
+  key: string;
+  methods: string[];
+  at: string;
+}
+
+/** A stored cheat sheet (src/cheat-sheet.ts). */
+export interface SheetRecord {
+  key: string;
+  topic: ClassroomTopic;
+  sheet: CheatSheet;
+  at: string;
 }
 
 export interface RatingRecord {

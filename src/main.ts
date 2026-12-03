@@ -48,6 +48,7 @@ import { moveToLiveStudy } from "./live-study";
 import { nextPartReady, openPart, questionHtml } from "./question-parts";
 import {
   allEncounters,
+  type Contract,
   type Encounter,
   type StudyRecord,
   type Roadmap,
@@ -78,16 +79,17 @@ import "./lesson.css";
 import "./classroom.css";
 import { createClassroom, validateDeck } from "./classroom";
 import { createClassroomStore } from "./classroom-store";
-import {
-  classroomTopics,
-  contractTopic,
-  isTeachFirst,
-  needsClassFirst,
-} from "./classroom-triage";
+import { classroomTopics, contractTopic } from "./classroom-triage";
+import { buildAttemptRecord } from "./attempt-record";
+import { createCheatSheets } from "./cheat-sheet";
+import { cheatSheetHtml } from "./cheat-sheet-view";
+import "./cheat-sheet.css";
+import { contractTopicKey, nextLessonDecision } from "./learning-flow";
+import { enableLearningPath } from "./learning-path";
 import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
 import { createIntake } from "./classroom-intake";
 import { createKnowBlocks } from "./classroom-intake-view";
-import { RATING_LABELS, topicKey } from "./classroom-types";
+import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
 import { eligible as eligibleContract } from "./curriculum";
 import "./board.css";
@@ -633,12 +635,24 @@ async function restoreBackup(file: File) {
 // ---- The workspace ---------------------------------------------------------
 
 const classroomStore = createClassroomStore({ validateDeck });
+// ---- Cheat sheets (docs/LEARNING_PATH.md, "Cheat sheets") -------------------
+const cheatSheets = createCheatSheets({
+  request: bridgeRequest,
+  store: classroomStore,
+  capabilities: () => status().capabilities,
+  log: logEvent,
+  curriculum: (track) => roadmapTrack(roadmap, track as TrackId).curriculum,
+});
 let classRatings: Record<string, RatingRecord> = {};
 try {
   classRatings = await classroomStore.ratings();
 } catch {
   classRatings = {}; // A failed read means no ratings, never a blocked app.
 }
+/** The topic whose intake dialog is open; once its note is saved the dialog
+ * closes and Start next continues. */
+let pendingIntake: string | undefined;
+let pendingIntakeTopic: ClassroomTopic | undefined;
 const intake = createIntake({
   request: bridgeRequest,
   capabilities: () => status().capabilities,
@@ -646,11 +660,59 @@ const intake = createIntake({
   log: logEvent,
   onChange: () => refreshKnow(),
 });
+/** A classroom topic for a path key ("PY:T05") at `depth`, built from its
+ * first objective; undefined when the roadmap has no such topic. */
+function pathTopic(key: string, depth = 1): ClassroomTopic | undefined {
+  const [track, topic] = key.split(":");
+  if (!roadmapTracks(roadmap).includes(track as TrackId)) return undefined;
+  const first = roadmapTrack(roadmap, track as TrackId).objectives.find((o) =>
+    o.id.startsWith(`${key}.`),
+  );
+  if (!first || !topic) return undefined;
+  return contractTopic(roadmap, studyRecord.study, {
+    track: track as Contract["track"],
+    objectiveIds: [first.id],
+    depth,
+  } as Contract);
+}
 const topicByKey = (key: string) =>
-  classroomTopics(roadmap, studyRecord.study).find((t) => topicKey(t) === key);
+  (pendingIntakeTopic && topicKey(pendingIntakeTopic) === key
+    ? pendingIntakeTopic
+    : undefined) ??
+  classroomTopics(roadmap, studyRecord.study).find(
+    (t) => topicKey(t) === key,
+  ) ??
+  pathTopic(key);
 function refreshKnow() {
   studySession.render();
-  renderRateDialog();
+  if (pendingIntake) {
+    const note = intake.note(pendingIntake);
+    // Stay open while the note is read, failed, or the tutor asks a follow-up;
+    // without the reading capability a saved note is enough.
+    const settled =
+      !!note &&
+      (!intake.canRead() ||
+        (note.state === "ready" && !!note.profile && !note.profile.followUp));
+    if (!settled) {
+      // Keep the know block current while the learner writes.
+      const list = document.querySelector<HTMLElement>("#rate-topics-list");
+      const topic = topicByKey(pendingIntake);
+      const control = list?.querySelector<HTMLElement>(
+        ".rate-topics-row > div",
+      );
+      if (list && topic && control) {
+        const focus = know.capture(list);
+        control.innerHTML = know.html(pendingIntake, "dialog");
+        know.restore(list, focus);
+      }
+      return;
+    }
+    // Cleared before the dialog's asynchronous close event can fire.
+    pendingIntake = undefined;
+    pendingIntakeTopic = undefined;
+    document.querySelector<HTMLDialogElement>("#rate-topics")?.close();
+    studySession.requestNext();
+  }
 }
 const know = createKnowBlocks(
   {
@@ -674,7 +736,11 @@ const studySession = installStudySession({
   get roadmap() {
     return roadmap;
   },
-  persist,
+  persist: async () => {
+    const saved = await persist();
+    prefetchCheatSheets();
+    return saved;
+  },
   saveError: () => saveError,
   terminalOpen: () => !!active,
   displayedQuestion,
@@ -687,13 +753,8 @@ const studySession = installStudySession({
   resumeQuestions,
   log: logEvent,
   beforeNewQuestion: learnFirstCheck,
-  know,
-  onTakeClass: (key) => {
-    const topic = classroomTopics(roadmap, studyRecord.study).find(
-      (t) => topicKey(t) === key,
-    );
-    if (topic) void openClass(topic, classRatings[key]?.rating);
-  },
+  onQuizTopic: (key) => quizTopic(key),
+  onCheatSheet: (key) => void openCheatSheet(key),
   onAddTsTrack: roadmap.tracks.TS
     ? undefined
     : () => {
@@ -706,11 +767,6 @@ const studySession = installStudySession({
 
 await intake.load();
 const classroomSlot = $("#study-classroom-slot");
-const learnFirstCard = $("#study-learn-first");
-let skipLearnFirst = false;
-const hideLearnFirst = () => {
-  learnFirstCard.hidden = true;
-};
 const classroom = createClassroom({
   container: classroomSlot,
   request: bridgeRequest,
@@ -718,6 +774,7 @@ const classroom = createClassroom({
   curriculum: (track) => roadmapTrack(roadmap, track as TrackId).curriculum,
   store: classroomStore,
   intake,
+  attemptRecord: (t) => attemptRecordFor(topicKey(t)),
   reducedMotion: () =>
     window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   log: logEvent,
@@ -736,7 +793,6 @@ const classroom = createClassroom({
 // opening (which closes the lesson surface) closes the classroom too.
 const closeLesson = lessonSurface.close.bind(lessonSurface);
 lessonSurface.close = () => {
-  hideLearnFirst();
   if (classroom.isOpen()) classroom.close();
   closeLesson();
 };
@@ -749,98 +805,85 @@ async function openClass(topic: ClassroomTopic, rating?: Rating) {
     return;
   }
   closeLesson();
-  hideLearnFirst();
   $<HTMLDialogElement>("#rate-topics").close();
   classroomSlot.hidden = false;
   $("#study-workspace").dataset.lesson = "open";
   await classroom.open(topic, rating);
 }
-function renderRateDialog() {
-  const list = $("#rate-topics-list");
-  const knowFocus = know.capture(list);
-  list.replaceChildren();
-  const tracks = {
-    PY: "Python",
-    PE: "Product engineering",
-    TS: "TypeScript",
-  } as const;
-  for (const track of roadmapTracks(roadmap)) {
-    const topics = classroomTopics(roadmap, studyRecord.study).filter(
-      (t) => t.track === track,
-    );
-    if (!topics.length) continue;
-    const group = document.createElement("section");
-    const heading = document.createElement("h3");
-    heading.textContent = tracks[track];
-    group.append(heading);
-    for (const topic of topics) {
-      const row = document.createElement("div");
-      row.className = "rate-topics-row";
-      const name = document.createElement("span");
-      name.textContent = topic.name;
-      const control = document.createElement("div");
-      control.innerHTML = know.html(topicKey(topic), "dialog");
-      row.append(name, control);
-      group.append(row);
-    }
-    list.append(group);
-  }
-  know.restore(list, knowFocus);
-}
 know.bind($("#rate-topics-list"));
-$("#study-rate-topics").onclick = () => {
-  renderRateDialog();
-  $<HTMLDialogElement>("#rate-topics").showModal();
-};
 $("#rate-topics-close").onclick = () =>
   $<HTMLDialogElement>("#rate-topics").close();
-/** Asked before a new question starts: a topic rated new or fuzzy, with no
- * finished class, is offered its class first. */
+$<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
+  // The event is asynchronous: a newer intake may have reopened the dialog.
+  if ($<HTMLDialogElement>("#rate-topics").open) return;
+  pendingIntake = undefined;
+  pendingIntakeTopic = undefined;
+});
+const NEW_TO_TOPIC = "I'm new to this topic.";
+function openIntakeDialog(topic: ClassroomTopic) {
+  const key = topicKey(topic);
+  pendingIntake = key;
+  pendingIntakeTopic = topic;
+  setText(
+    "#rate-topics-title",
+    `Tell the tutor what you know about ${topic.name}`,
+  );
+  const list = $("#rate-topics-list");
+  list.replaceChildren();
+  const block = document.createElement("div");
+  block.className = "rate-topics-row";
+  const control = document.createElement("div");
+  control.innerHTML = know.html(key, "dialog");
+  const newButton = document.createElement("button");
+  newButton.type = "button";
+  newButton.id = "rate-topics-new";
+  newButton.textContent = "Or say you're new to it";
+  newButton.onclick = () => {
+    void intake.submit(topic, NEW_TO_TOPIC);
+  };
+  block.append(control, newButton);
+  list.append(block);
+  const dialog = $<HTMLDialogElement>("#rate-topics");
+  if (!dialog.open) dialog.showModal();
+}
+/** Asked before a new question starts: with the path on, the next contract
+ * is met by intake, a class, or straight by its question. */
 async function learnFirstCheck(): Promise<boolean> {
-  if (skipLearnFirst) {
-    skipLearnFirst = false;
-    return false;
-  }
-  let topic: ClassroomTopic | undefined;
+  let contract;
   try {
-    const contract = eligibleContract(roadmap, studyRecord.study);
-    topic = contractTopic(roadmap, studyRecord.study, contract);
+    contract = eligibleContract(roadmap, studyRecord.study);
   } catch {
     return false;
   }
+  const learner = studyRecord.study.learner;
+  if (!learner) return false;
+  const key = contractTopicKey(contract);
+  const topic =
+    contractTopic(roadmap, studyRecord.study, contract) ?? topicByKey(key);
   if (!topic) return false;
-  const key = topicKey(topic);
-  const rating = classRatings[key];
   let deck;
   try {
     deck = await classroomStore.deck(key);
   } catch {
     deck = undefined;
   }
-  const profile = intake.note(key)?.profile;
-  const teachFirst = isTeachFirst(roadmap, studyRecord.study, topic);
-  if (
-    !needsClassFirst(rating, deck, profile, teachFirst) ||
-    (!rating && !profile && !teachFirst)
-  )
-    return false;
-  const chosen = topic;
-  setText(
-    "#study-learn-first-text",
-    teachFirst && profile?.level !== 3
-      ? `The class is recommended for ${chosen.name} because TypeScript is taught before it is tested. Take the class first, then answer its question.`
-      : profile
-        ? `From what you told the tutor, ${chosen.name} is worth a class first. Take the class first, then answer its question.`
-        : `You rated ${chosen.name} as ${RATING_LABELS[rating?.rating ?? 0]}. Take the class first, then answer its question.`,
+  const note = intake.note(key);
+  const decision = nextLessonDecision(
+    roadmap,
+    learner,
+    contract,
+    deck,
+    note?.profile,
+    !!note,
   );
-  learnFirstCard.hidden = false;
-  $("#study-learn-first-class").onclick = () =>
-    void openClass(chosen, rating?.rating);
-  $("#study-learn-first-skip").onclick = () => {
-    hideLearnFirst();
-    skipLearnFirst = true;
-    $("#study-next").click();
-  };
+  if (decision === "test") return false;
+  if (decision === "intake") {
+    openIntakeDialog(topic);
+    return true;
+  }
+  // Without the classroom a class only shows "Connect Claude…" forever.
+  if (!status().capabilities.includes("classroom")) return false;
+  void openClass(topic, classRatings[key]?.rating);
   return true;
 }
 /** Show the workspace for the current record, or the recovery card while a
@@ -853,6 +896,10 @@ function showStudy() {
   }
   closeTerminal();
   enterStudyWorkspace(studyRecord);
+  // The learning path starts once TypeScript is adopted; this is idempotent.
+  const learner = studyRecord.study.learner;
+  if (roadmap.tracks.TS && studyRecord.study.profile === "live" && learner)
+    enableLearningPath(roadmap, learner, new Date().toISOString());
   const current = workspaceQuestion(studyRecord);
   if (current) {
     studyRecord.studyWorkspace!.encounter = encounterKey(current);
@@ -862,9 +909,7 @@ function showStudy() {
   $("#study-workspace").hidden = false;
   if (current) openStudyTerminal(current);
   studySession.render();
-  $(
-    workspaceQuestion(studyRecord) ? "#study-session-title" : "#study-next",
-  ).focus({
+  document.querySelector<HTMLElement>("#study-next")?.focus({
     preventScroll: true,
   });
   void persist();
@@ -1027,6 +1072,72 @@ function startGapTest(gap: KnowledgeGapRecord): string | undefined {
   });
   return undefined;
 }
+/** "Quiz me" on a done topic: a practice question seeded from the topic's most
+ * recent saved question, the way "Test me on this" seeds one for a gap. */
+function quizTopic(key: string) {
+  const message = (text: string) => setText("#study-message", text);
+  const sources = allEncounters(studyRecord).filter(
+    (x) => x.problem?.contract && contractTopicKey(x.problem.contract) === key,
+  );
+  const source = sources.at(-1);
+  if (!source) {
+    message("Nothing to quiz on yet for this topic.");
+    return;
+  }
+  const gap = { encounter: encounterKey(source) } as KnowledgeGapRecord;
+  const refused = canTestGap(gap);
+  if (refused) {
+    message(refused);
+    return;
+  }
+  message(startGapTest(gap) ?? "");
+}
+/** What the learner has tried on a path topic; never evidence. */
+function attemptRecordFor(key: string) {
+  const learner = studyRecord.study.learner;
+  return learner ? buildAttemptRecord(roadmap, learner, key) : undefined;
+}
+/** Writes the sheet of every topic completed since the path started; a topic
+ * already done when the path was switched on is written when first opened. */
+const prefetchedCheatSheets = new Set<string>();
+function prefetchCheatSheets() {
+  const path = studyRecord.study.learner?.learningPath;
+  if (!path) return;
+  for (const [key, at] of Object.entries(path.completed))
+    if (
+      key.includes(":") &&
+      !prefetchedCheatSheets.has(key) &&
+      Date.parse(at) > Date.parse(path.startedAt)
+    ) {
+      const topic = pathTopic(key, 2);
+      if (!topic) continue;
+      prefetchedCheatSheets.add(key);
+      void cheatSheets.ensure(topic, attemptRecordFor(key));
+    }
+}
+/** The newest "Read the cheat sheet" request; older answers are dropped. */
+let cheatSheetRequest = 0;
+async function openCheatSheet(key: string) {
+  const topic = pathTopic(key, 2);
+  const dialog = $<HTMLDialogElement>("#cheat-sheet-dialog");
+  const body = $("#cheat-sheet-body");
+  if (!topic) {
+    setText("#study-message", "This topic's cheat sheet is not available.");
+    return;
+  }
+  const mine = ++cheatSheetRequest;
+  body.textContent = "Writing your cheat sheet…";
+  if (!dialog.open) dialog.showModal();
+  const sheet = await cheatSheets.ensure(topic, attemptRecordFor(key));
+  if (mine !== cheatSheetRequest || !dialog.open) return;
+  if (sheet) body.innerHTML = cheatSheetHtml(sheet);
+  else
+    body.textContent = status().capabilities.includes("cheat-sheet")
+      ? "The cheat sheet could not be written. Try again later."
+      : "Connect Claude to write this cheat sheet.";
+}
+$("#cheat-sheet-close").onclick = () =>
+  $<HTMLDialogElement>("#cheat-sheet-dialog").close();
 /** Without Claude a terminal cannot be used, only explain how to enable it. */
 const connectionLocked = (e: Encounter) =>
   status().mode !== "claude-cli" && e.state !== "consumed";

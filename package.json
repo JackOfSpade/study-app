@@ -22,10 +22,12 @@
     "ai:usage": "node scripts/ai-usage-report.mjs",
     "ai:ladder": "node scripts/ai-ladder.mjs",
     "ai:judge": "node scripts/ai-judge.mjs",
+    "ai:judge-classroom": "node scripts/ai-capture/judge-classroom.mjs",
     "bridge:status": "node scripts/bridge-service.mjs status",
     "bridge:stop": "node scripts/bridge-service.mjs stop"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.16.0",
     "@playwright/test": "^1.56.0",
     "@types/node": "^24.0.0",
     "prettier": "^3.9.10",

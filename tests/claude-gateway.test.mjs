@@ -17,6 +17,8 @@ import {
   claudeChildEnv,
   correctionPrompt,
   createClaudeGateway,
+  escapeRawControls,
+  restoreBareKinds,
   firstJsonObject,
   textFieldReader,
   taskProfile,
@@ -405,6 +407,48 @@ test("a reply with stray text still yields its JSON object", () => {
   });
   assert.equal(firstJsonObject("no object"), undefined);
   assert.deepEqual(firstJsonObject('Set {x} then {"a":1} ok'), { a: 1 });
+});
+
+test("raw line breaks and tabs inside a string are repaired, nothing else", () => {
+  // The literal holds a real line break and tab inside the "code" string.
+  assert.deepEqual(firstJsonObject('{"code":"def f():\n\treturn 1","n":2}'), {
+    code: "def f():\n\treturn 1",
+    n: 2,
+  });
+  // Line breaks between tokens stay as they are.
+  assert.equal(escapeRawControls('{\n "a": "x"\n}'), '{\n "a": "x"\n}');
+  // After an escaped quote the string is still open.
+  assert.equal(escapeRawControls('"a\\"\nb"'), '"a\\"\\nb"');
+  // An unescaped quote is still a broken reply: no guessing.
+  assert.equal(firstJsonObject('{"a":"say "hi"","b":1}'), undefined);
+});
+
+test("a block whose kind key was dropped is restored for a known kind only", () => {
+  const reply =
+    'Here: {"blocks":[{"prose","text":"a"},{"callout","tone":"misconception","text":"x"}]}';
+  assert.deepEqual(firstJsonObject(reply), {
+    blocks: [
+      { kind: "prose", text: "a" },
+      { kind: "callout", tone: "misconception", text: "x" },
+    ],
+  });
+  // An unknown bare string is not guessed at.
+  assert.equal(firstJsonObject('{"blocks":[{"banana","x":1}]}'), undefined);
+  assert.equal(restoreBareKinds('{"banana","x":1}'), '{"banana","x":1}');
+  // Text inside a string value is never touched.
+  const inString = '{"a":"{\\"callout\\",\\"tone\\":1}"}';
+  assert.equal(restoreBareKinds(inString), inString);
+  assert.deepEqual(firstJsonObject(inString), { a: '{"callout","tone":1}' });
+  // Whitespace is kept around the restored key.
+  assert.equal(
+    restoreBareKinds('{ "code" ,"text":"x"}'),
+    '{ "kind":"code" ,"text":"x"}',
+  );
+  // Both repairs together.
+  assert.deepEqual(
+    firstJsonObject('{"blocks":[{"code","text":"a\nb"}],"n":1}'),
+    { blocks: [{ kind: "code", text: "a\nb" }], n: 1 },
+  );
 });
 
 test("a malformed answer is never mistaken for one of its own fields", async () => {

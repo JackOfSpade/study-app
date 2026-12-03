@@ -348,14 +348,11 @@ test("skill map stays stable across an unissued question and escapes learner-fac
   enterStudyWorkspace(g);
   nextWorkspaceQuestion(g, r);
   assert.equal(workspaceProgressHtml(g, r), before);
-  const clone = structuredClone(r);
-  const c = eligible(clone, g.study);
-  const topic = c.objectiveIds[0].split(":")[1].split(".")[0];
-  clone.tracks[c.track].topics[topic] = '<script>alert("x")</script>';
-  const html = workspaceProgressHtml(g, clone);
-  assert.ok(!html.includes("<script>"));
-  assert.match(html, /&lt;script&gt;/);
-  assert.doesNotMatch(html, /study-current-topic|study-review-notes/);
+  // Escaping of topic and scope text is covered by tests/learning-home.test.ts.
+  assert.doesNotMatch(
+    workspaceProgressHtml(g, r),
+    /study-current-topic|study-review-notes/,
+  );
 });
 
 test("regenerating a workspace question keeps its topic and leaves progress untouched", () => {

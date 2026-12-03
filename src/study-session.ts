@@ -5,7 +5,6 @@
  * this reaches through a small host.
  */
 import { assess, canRegenerate, checkBridge, regenerateQuestion } from "./ai";
-import type { KnowBlocks } from "./classroom-intake-view";
 import { $, setText } from "./dom";
 import { encounterKey } from "./learner";
 import type { Encounter, StudyRecord, Roadmap } from "./model";
@@ -41,11 +40,12 @@ interface StudySessionHost {
   /** Asked before a new question starts; true means the host took over (it
    * shows its own card) and no question should start now. */
   beforeNewQuestion?(): Promise<boolean>;
-  /** The "What you know" blocks shown on the skill map. */
-  know?: KnowBlocks;
-  onTakeClass?(key: string): void;
-  /** Opens the roadmap review for the TypeScript track (the map's Add card). */
+  /** Opens the roadmap review for the TypeScript track (the home's Add card). */
   onAddTsTrack?(): void;
+  /** "Quiz me" on a done topic ("PY:T05"). */
+  onQuizTopic?(key: string): void;
+  /** "Read the cheat sheet" on a done topic; absent until cheat sheets exist. */
+  onCheatSheet?(key: string): void;
 }
 
 export function installStudySession(host: StudySessionHost) {
@@ -55,6 +55,8 @@ export function installStudySession(host: StudySessionHost) {
     checking = false,
     saving = false,
     saveGeneration = 0,
+    /** Start next was asked while a save ran; it runs when the save ends. */
+    nextRequested = false,
     /** The status line only clears a message it wrote itself. */
     statusShown = false;
 
@@ -68,15 +70,14 @@ export function installStudySession(host: StudySessionHost) {
       saveError: host.saveError(),
       terminalOpen: host.terminalOpen(),
     }),
-    host.know
-      ? {
-          know: host.know,
-          onTakeClass: (key) => host.onTakeClass?.(key),
-          onAddTsTrack: host.onAddTsTrack
-            ? () => host.onAddTsTrack?.()
-            : undefined,
-        }
-      : undefined,
+    {
+      onAddTsTrack: host.onAddTsTrack ? () => host.onAddTsTrack?.() : undefined,
+      onQuizTopic: (key) => host.onQuizTopic?.(key),
+      onCheatSheet: (key) => {
+        if (host.onCheatSheet) host.onCheatSheet(key);
+        else setText("#study-message", "Cheat sheets are being added.");
+      },
+    },
   );
 
   function renderWorkspace() {
@@ -136,6 +137,10 @@ export function installStudySession(host: StudySessionHost) {
     if (generation !== saveGeneration) return;
     saving = false;
     if (host.studyRecord().studyWorkspace?.enabled) renderWorkspace();
+    if (nextRequested) {
+      nextRequested = false;
+      void onNext();
+    }
   }
 
   /** A question's preparation moved on: show it and keep it. */
@@ -153,7 +158,8 @@ export function installStudySession(host: StudySessionHost) {
     });
   };
   $("#study-save-retry").onclick = () => void save();
-  $("#study-next").onclick = async () => {
+  // The button lives inside the re-rendered home, so it is reached by delegation.
+  const onNext = async () => {
     if (starting || checking) return;
     const studyRecord = host.studyRecord();
     // Reopen an unfinished question rather than starting another.
@@ -177,6 +183,22 @@ export function installStudySession(host: StudySessionHost) {
     }
     await startQuestion();
   };
+  $("#study-progress").addEventListener("click", (event) => {
+    const button = (event.target as Element | null)?.closest<HTMLButtonElement>(
+      "#study-next",
+    );
+    if (button && !button.disabled) void onNext();
+  });
+  /** Runs Start next now, or once the save in flight finishes (the button is
+   * disabled while saving, so a click would be dropped). */
+  function requestNext() {
+    if (starting || checking) return;
+    if (saving) {
+      nextRequested = true;
+      return;
+    }
+    void onNext();
+  }
   /** Starts the next question as the start button does, without the
    * learn-first hook. Returns a reason when no question can start. */
   function begin(): string | undefined {
@@ -263,5 +285,6 @@ export function installStudySession(host: StudySessionHost) {
     save,
     questionChanged,
     startQuestion: begin,
+    requestNext,
   };
 }

@@ -153,7 +153,7 @@ parser, so the app work comes **before** the upload. In order:
    and `roadmap.tracks.TS` / `ledger.tracks.TS` are optional. TS gives a due review first. Otherwise it serves the first
    topic in order with an objective whose D1 is not passed, then D2, and D3 in order once every D1 and D2 has passed.
    It is exempt from the tier-lead limit both ways. A saved ledger without TS state gains it only when the roadmap
-   has TS. Every TS topic is taught first: the "Learn it first" card always offers its class, unless the tutor read
+   has TS. Every TS topic is taught first: Start next opens its class first (docs/LEARNING_PATH.md §2), unless the tutor read
    the learner's note as interview-ready.
 4. **Ratio: done 2026-12-03.** The saved PY → PE → PE position keeps its meaning. TS has its own optional counters:
    - while teaching, TS, PE, TS, PY (the breadth turns alternate without moving the PY → PE → PE position);
@@ -169,7 +169,7 @@ parser, so the app work comes **before** the upload. In order:
    for, using the scheduler's own rule.
 6. **Skill map and classroom: done 2026-12-03.** The map gains a TypeScript path: the 14 topics in order, marked as
    taught, current (up next), in progress or not started, with D3 progress after teaching. The classroom, the
-   learn-first card and the "Tell the tutor what you know" dialog include the next three untaught TS topics.
+   classroom topic list includes the next three untaught TS topics (the learn-first card and the "Tell the tutor" button were later replaced by the learning path, docs/LEARNING_PATH.md).
 7. **Adding the track from the app: done 2026-12-03.** While the roadmap has no TS part, the skill map offers "Add
    the TypeScript track". Its button builds the next revision from the learner's current roadmap export
    (`src/ts-track-candidate.ts`):

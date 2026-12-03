@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   CLASSROOM_FORMAT,
   CLASSROOM_LIMITS,
+  CLASSROOM_METHODS,
   SLIDE_BLOCK_KINDS,
   normalizeDeck,
   normalizeTeacherReply,
@@ -22,6 +23,7 @@ const deck = (): J => ({
   title: "How a queue works",
   summary: "First in, first out.",
   minutes: 8,
+  methods: ["worked-example", "predict-trace"],
   slides: [
     {
       id: "intro",
@@ -183,8 +185,48 @@ test("normalizeDeck accepts a valid deck and rebuilds it", () => {
     "summary",
     "minutes",
     "slides",
+    "methods",
   ]);
+  assert.deepEqual(out.methods, ["worked-example", "predict-trace"]);
   assert.equal(out.slides[2].check?.kind, "choice");
+});
+
+test("normalizeDeck requires 1-6 distinct known methods", () => {
+  refuses((d) => {
+    delete d.methods;
+  }, /methods must be a list of 1-6/);
+  refuses((d) => {
+    d.methods = [];
+  }, /methods must be a list of 1-6/);
+  refuses((d) => {
+    d.methods = [
+      "worked-example",
+      "predict-trace",
+      "faded-example",
+      "parsons",
+      "write-it",
+      "trace-table",
+      "whiteboard",
+    ];
+  }, /methods must be a list of 1-6/);
+  refuses((d) => {
+    d.methods = ["worked-example", "worked-example"];
+  }, /methods repeats worked-example/);
+  refuses((d) => {
+    d.methods = ["lecture"];
+  }, /methods must each be one of/);
+  refuses((d) => {
+    d.methods = "worked-example";
+  }, /methods must be a list of 1-6/);
+  const input = deck();
+  input.methods = [...CLASSROOM_METHODS];
+  input.methods.length = 6;
+  assert.equal(normalizeDeck(input).deck.methods?.length, 6);
+  assert.ok(
+    CLASSROOM_FORMAT.includes('"methods":[1-6 distinct teaching methods'),
+  );
+  for (const method of CLASSROOM_METHODS)
+    assert.ok(CLASSROOM_FORMAT.includes(method), method);
 });
 
 test("normalizeDeck drops unknown slide keys and carries no stray fields", () => {
@@ -252,7 +294,7 @@ test("normalizeDeck enforces the check rules", () => {
   }, /option id must be lowercase/);
   refuses((d) => {
     d.slides[1].check.answer = "";
-  }, /answer must be 1-800 characters/);
+  }, /answer must be 1-1500 characters/);
   refuses((d) => {
     d.slides[1].check.kind = "essay";
   }, /short or choice/);
@@ -497,4 +539,83 @@ test("slidePlainText gives the spoken words and the shown text", () => {
   const clipped = slidePlainText(long);
   assert.equal(clipped.shown.length, 4000);
   assert.ok(clipped.shown.endsWith("…"));
+});
+
+test("a slide method is kept, and a slide without one has no method key", () => {
+  const input = deck();
+  input.slides[1].method = "analogy";
+  const { deck: out } = normalizeDeck(input);
+  assert.equal(out.slides[1].method, "analogy");
+  assert.deepEqual(Object.keys(out.slides[1]), [
+    "id",
+    "title",
+    "blocks",
+    "script",
+    "method",
+    "check",
+  ]);
+  assert.ok(!("method" in out.slides[0]));
+});
+
+test("an invalid slide method is refused and a null one is dropped", () => {
+  refuses((d) => {
+    d.slides[1].method = "lecture";
+  }, /slide idea method must be one of worked-example/);
+  refuses((d) => {
+    d.slides[1].method = 3;
+  }, /slide idea method must be one of/);
+  const input = deck();
+  input.slides[1].method = null;
+  const { deck: out } = normalizeDeck(input);
+  assert.ok(!("method" in out.slides[1]));
+  assert.deepEqual(out.methods, ["worked-example", "predict-trace"]);
+});
+
+test("deck.methods is the declared list then each new slide method, once, in slide order", () => {
+  const input = deck();
+  input.slides[0].method = "whiteboard";
+  input.slides[1].method = "predict-trace";
+  input.slides[2].method = "analogy";
+  input.slides[3].method = "whiteboard";
+  assert.deepEqual(normalizeDeck(input).deck.methods, [
+    "worked-example",
+    "predict-trace",
+    "whiteboard",
+    "analogy",
+  ]);
+  // The declared list is still limited to 1-6, but the result may hold all 10.
+  const full = deck();
+  full.methods = CLASSROOM_METHODS.slice(0, 6);
+  full.slides[0].method = CLASSROOM_METHODS[9];
+  full.slides[1].method = CLASSROOM_METHODS[8];
+  full.slides[2].method = CLASSROOM_METHODS[7];
+  full.slides[3].method = CLASSROOM_METHODS[6];
+  assert.deepEqual(normalizeDeck(full).deck.methods, [
+    ...CLASSROOM_METHODS.slice(0, 6),
+    "smaller-steps",
+    "analogy",
+    "contrast-case",
+    "whiteboard",
+  ]);
+  assert.equal(normalizeDeck(full).deck.methods?.length, 10);
+  refuses((d) => {
+    d.methods = [...CLASSROOM_METHODS].slice(0, 7);
+  }, /methods must be a list of 1-6/);
+});
+
+test("a deck without slide methods keeps its declared methods unchanged", () => {
+  const input = deck();
+  input.methods = ["parsons", "write-it"];
+  const { deck: out } = normalizeDeck(input);
+  assert.deepEqual(out.methods, ["parsons", "write-it"]);
+  assert.ok(out.slides.every((entry) => !("method" in entry)));
+});
+
+test("the format documents the slide method and that the app adds it to deck.methods", () => {
+  assert.ok(
+    CLASSROOM_FORMAT.includes(
+      '"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last',
+    ),
+  );
+  assert.ok(CLASSROOM_FORMAT.includes("the app adds every slide method to it"));
 });

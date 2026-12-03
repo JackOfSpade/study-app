@@ -1,6 +1,6 @@
-import { studyMapHtml } from "./study-map";
+import { learningHomeHtml } from "./learning-home";
 import { eligible, syncLearningView } from "./curriculum";
-import { encounterKey, interruptLearningAttempt } from "./learner";
+import { encounterKey, interruptLearningAttempt, localDate } from "./learner";
 import {
   allEncounters,
   type Assessment,
@@ -187,11 +187,11 @@ export function workspaceSelectedQuestion(g: StudyRecord) {
   );
 }
 
-/** Counts come from the learner ledger; observations are separate. */
+/** The home screen's markup; counts come from the learner ledger. */
 export function workspaceProgressHtml(
   g: StudyRecord,
   roadmap: Roadmap,
-  open = workspaceQuestion(g),
+  offerTsTrack = false,
 ): string {
-  return studyMapHtml(g, roadmap, open?.problem?.contract);
+  return learningHomeHtml(g, roadmap, "home", localDate(), { offerTsTrack });
 }

@@ -44,11 +44,12 @@ Self-assessment is free text, as with a real tutor, instead of a four-level rati
 - **The profile learns from the class.** When a class finishes, `topic-intake` runs again with the class result:
   each check's prompt and verdict, plus the questions the learner asked. The updated profile shapes the next class
   ("New class") and the teacher's answers.
-- **TypeScript is taught first.** Every untaught topic of the TypeScript track gets the "Learn it first" card, unless
-  the tutor read the learner's note on it as interview-ready (level 3). See [the TypeScript track](TYPESCRIPT_TRACK.md).
-- **Learn it first.** A topic whose profile is at level 0 or 1 and whose class is not finished gets the "Learn it
-  first" card before its scheduled question. With no profile, a legacy rating of 0 or 1 does the same. Other topics
-  go straight to the question as before.
+- **What Start next does (docs/LEARNING_PATH.md §2).** With no note on the next topic, Start next first opens the
+  "Tell the tutor what you know about <topic>" dialog, and carries on once the note is read. Then it opens the class
+  directly, or goes straight to the question when the tutor read the note as interview-ready (level 3, a test-out),
+  for a review, or when the topic's class was finished after its latest failed attempt. A failed attempt after the
+  class brings a new class back. A milestone problem never asks for a note and starts as a test. Without the
+  classroom capability the question starts directly. The "Learn it first" card is gone.
 - **Legacy ratings.** Ratings saved by the earlier four-button control are still read: they are shown on the topic
   as "Earlier you rated this", used for triage when there is no profile, and sent as `rating` only when there is no
   profile.
@@ -95,6 +96,18 @@ keep their order.
 hand lets the current word finish, then opens a box where the learner types or records a question. The microphone
 records in the browser and is transcribed by the relay; the text can be edited before sending. A hand can also
 interrupt the teacher's reply.
+
+## Follow-up classes
+
+A class is written once per topic and replayed, unless the learner has since failed on the topic. The host may pass `attemptRecord(topic)` (built by `buildAttemptRecord` in `src/attempt-record.ts` from the saved ledger, read-only). When its `lastFailureAt` is later than the stored class's `finishedAt` (or its `createdAt` if the class was never finished), `open` does not reuse the stored class: it asks for a new one and passes the old title as `previousTitle` so the new class differs.
+
+The `classroom` request then also carries:
+
+- `attemptRecord`: `{ topic, updatedAt, solid, improving, stuck, lastFailureAt? }`, each list capped at 8 points `{ objectiveId, depth, facet, text, seen, latestRationale? }`. The class skips `solid` points, reinforces `improving` ones briefly and spends most slides on `stuck` ones, teaching to the likely cause. It never mentions attempts, records, scores or failure counts.
+- `methodsTried`: the 4 most recent methods the topic's history holds. A stuck point is retaught with methods not in it: a class with stuck points must name in `deck.reteach` the 1-3 methods its slides on those points use, and the relay rejects a `reteach` that is missing, repeats a tried method, or appears on a class without stuck points (`predict-trace` and `trace-table` count as one).
+- `contrastWith: "python"` for TypeScript topics T01-T05, so the class shows the Python version beside the JavaScript one.
+
+Every class declares `methods` (1-6 distinct values of `worked-example, predict-trace, faded-example, parsons, write-it, trace-table, whiteboard, contrast-case, analogy, smaller-steps`). Each slide except the first and the last also names its own `method`, the one teaching method the slide is built around (optional in the schema, so a class saved before slide methods existed still loads); the relay requires it on every middle slide of a new class and refuses the reply, naming the slide, when one is missing. The app builds the deck's `methods` from the slides: it is the declared list (still 1-6) followed by every slide method not already in it, in slide order, without repeats, so it may hold up to all 10 methods. A `reteach` method must be the `method` of at least one slide (`predict-trace` and `trace-table` count as one), so the reteach list names methods the slides really use. The deck record keeps `methods`, and the store keeps a per-topic history in the `methods` object store: a first class adds every method it used, a follow-up only its `reteach` methods, since only those were aimed at the stuck points. A class saved before methods existed still loads, with none. The classroom database is at version 3: the upgrade adds the `methods` and `sheets` (cheat sheets) stores and keeps decks, ratings and notes.
 
 ## Wire formats
 

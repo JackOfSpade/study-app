@@ -165,6 +165,9 @@ export interface LearnerLedger {
   /** Completed human questions; scheduling only, never proof or a served visit. */
   studyTurnPosition?: number;
   careerFocus?: CareerFocus;
+  /** The learning path overlay: when it started and the completion mark (ISO
+   * time) of each step key. Scheduling only, never evidence. */
+  learningPath?: { startedAt: string; completed: Record<string, string> };
   /** The full-profile PE cursor saved while a role focus is active. */
   careerFullTrack?: TrackState;
   /** A formal contract issued before a focus switch, valid at this ledger version. */

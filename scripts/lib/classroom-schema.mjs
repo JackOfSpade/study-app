@@ -28,6 +28,20 @@ export const CLASSROOM_LIMITS = Object.freeze({
   history: 6,
 });
 
+/** The teaching methods a class may declare in `deck.methods`. */
+export const CLASSROOM_METHODS = Object.freeze([
+  "worked-example",
+  "predict-trace",
+  "faded-example",
+  "parsons",
+  "write-it",
+  "trace-table",
+  "whiteboard",
+  "contrast-case",
+  "analogy",
+  "smaller-steps",
+]);
+
 /** The lesson block kinds a slide may show, in the order the model is told. */
 export const SLIDE_BLOCK_KINDS = Object.freeze([
   "prose",
@@ -58,17 +72,25 @@ function blockLines() {
 /** The schema as the model is told it. Numbers come from the limits above so
  * the prompt and the validator cannot drift apart. */
 export const CLASSROOM_FORMAT = [
-  `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
-  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks],"script":string,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide may have no blocks (a title slide).`,
+  `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"methods":[1-6 distinct teaching methods you used, each one of ${CLASSROOM_METHODS.join(", ")}; the app adds every slide method to it],"reteach"?:[1-3 distinct methods from the same list: the methods the slides that explain the stuck points use; required exactly when payload.attemptRecord has stuck points, and never a method in payload.methodsTried],"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
+  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide may have no blocks (a title slide).`,
   `The script is what the teacher says aloud over the slide, in plain speech: ${CLASSROOM_LIMITS.script[0]}-${CLASSROOM_LIMITS.script[1]} characters once the marks are removed. It is spoken, so write no markdown, no lists, no emoji, and never read code or symbols one by one: say what the code does. Say what is on screen rather than "as you can see". The mark [[show N]] makes block N (0-based index into the slide's blocks) appear at that point in the narration. Put a mark between words, never inside one. Every block index appears exactly once, in increasing order, so a slide with 3 blocks has [[show 0]], [[show 1]] and [[show 2]] once each, in that order. Words before the first mark are spoken over the slide title alone. Never write any other double-bracket sequence.`,
-  `A check is a question the teacher asks after the slide's narration. Two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-800} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a slide id, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-800}. The answer is what a good answer says, in your own words; the learner sees it only after they answer or skip.`,
+  `A check is a question the teacher asks after the slide's narration. Two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a slide id, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is what a good answer says, in your own words; the learner sees it only after they answer or skip.`,
   `Write at least ${CLASSROOM_LIMITS.checks[0]} and at most ${CLASSROOM_LIMITS.checks[1]} checks in the whole class, at most one per slide. The first slide has no check.`,
   `A block is an object with a "kind". The kinds a slide may use, with every key and limit (never write diagram, predict or recall blocks here):`,
   ...blockLines(),
   `Every string is plain text: no control characters other than newline and tab, no bidirectional override characters, no HTML. An optional block that breaks a rule is dropped from its slide, and its mark with it; a core field, a script, a mark or a check that breaks a rule makes the whole class unusable. The whole class is at most ${CLASSROOM_LIMITS.bytes} bytes of JSON and a slide holds at most ${CLASSROOM_LIMITS.blocksPerSlide} blocks.`,
 ].join("\n");
 
-const TOPLEVEL = ["v", "title", "summary", "minutes", "slides"];
+const TOPLEVEL = [
+  "v",
+  "title",
+  "summary",
+  "minutes",
+  "methods",
+  "reteach",
+  "slides",
+];
 const FORBIDDEN = [
   "knowledge",
   "complete",
@@ -170,7 +192,7 @@ function check(raw, where) {
     own(raw, "answer"),
     `${where} answer`,
     1,
-    800,
+    1500,
     "block",
   );
   if (kind === "short") return { kind, prompt, answer };
@@ -285,9 +307,31 @@ function slide(raw, index, dropped, seen) {
     blocks,
     script: rewriteScript(script, renumber),
   };
+  const method = own(raw, "method");
+  if (method !== undefined && method !== null) {
+    if (typeof method !== "string" || !CLASSROOM_METHODS.includes(method))
+      throw bad(
+        `slide ${id} method must be one of ${CLASSROOM_METHODS.join(", ")}`,
+      );
+    out.method = method;
+  }
   const rawCheck = own(raw, "check");
   if (rawCheck !== undefined && rawCheck !== null)
     out.check = check(rawCheck, `slide ${id}`);
+  return out;
+}
+
+/** The declared teaching methods: 1-6 distinct values of CLASSROOM_METHODS. */
+function methodsOf(value, name = "methods", most = 6) {
+  if (!Array.isArray(value) || value.length < 1 || value.length > most)
+    throw bad(`${name} must be a list of 1-${most} teaching methods`);
+  const out = [];
+  for (const method of value) {
+    if (typeof method !== "string" || !CLASSROOM_METHODS.includes(method))
+      throw bad(`${name} must each be one of ${CLASSROOM_METHODS.join(", ")}`);
+    if (out.includes(method)) throw bad(`${name} repeats ${method}`);
+    out.push(method);
+  }
   return out;
 }
 
@@ -316,11 +360,17 @@ export function normalizeDeck(value) {
     CLASSROOM_LIMITS.slides[0],
     CLASSROOM_LIMITS.slides[1],
   );
+  const declared = methodsOf(own(value, "methods"));
   const dropped = [];
   const seen = new Set();
   const slides = rawSlides.map((raw, index) =>
     slide(raw, index, dropped, seen),
   );
+  // The app builds the list: the declared methods, then each new slide method.
+  const methods = [...declared];
+  for (const entry of slides)
+    if (entry.method !== undefined && !methods.includes(entry.method))
+      methods.push(entry.method);
   if (slides[0].check !== undefined)
     throw bad("The first slide must have no check");
   const checks = slides.filter((entry) => entry.check !== undefined).length;
@@ -331,7 +381,20 @@ export function normalizeDeck(value) {
     throw bad(
       `The class needs ${CLASSROOM_LIMITS.checks[0]}-${CLASSROOM_LIMITS.checks[1]} checks (it has ${checks})`,
     );
-  const deck = { v: 1, title, summary, minutes, slides };
+  const rawReteach = own(value, "reteach");
+  const reteach =
+    rawReteach === undefined || rawReteach === null
+      ? undefined
+      : methodsOf(rawReteach, "reteach", 3);
+  const deck = {
+    v: 1,
+    title,
+    summary,
+    minutes,
+    slides,
+    methods,
+    ...(reteach ? { reteach } : {}),
+  };
   if (
     new TextEncoder().encode(JSON.stringify(deck)).length >
     CLASSROOM_LIMITS.bytes

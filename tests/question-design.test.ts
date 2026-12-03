@@ -864,3 +864,55 @@ test("minimum evidence leads generation and tutoring, and the shape rules come l
     /never lower an outcome because a correct answer was short/,
   );
 });
+
+test("a generation request carries previousQuestions for the same first objective and depth, and the policy forbids repeating them", async () => {
+  const original = globalThis.fetch;
+  const sent: any[] = [];
+  globalThis.fetch = fixtureFetch(sent);
+  try {
+    await checkBridge();
+    const g: any = createRecord(r, initialStudy(r, "live"));
+    const e = g.encounters["question-0"];
+    for (let i = 1; i <= 7; i++) issue(g, `question-${i}`, 9 + i);
+    // Same first objective but another depth, and another first objective.
+    issue(g, "question-8", 99, {}, undefined).problem.contract.depth += 1;
+    const other = issue(g, "question-9", 98, {}, ["OTHER:X"]);
+    assert.notEqual(
+      other.problem.contract.objectiveIds[0],
+      e.problem?.contract?.objectiveIds?.[0],
+    );
+    await ensureProblem(g, e, r);
+    assert.equal(sent.length, 1);
+    const previous = sent[0].previousQuestions;
+    assert.deepEqual(
+      previous.map((x: any) => x.title),
+      [7, 6, 5, 4, 3, 2].map((i) => `Title question-${i}`),
+    );
+    for (const x of previous) {
+      assert.deepEqual(Object.keys(x).sort(), ["prompt", "title"]);
+      assert.equal(x.prompt.length, 600);
+    }
+    assert.match(
+      sent[0].generationPolicy,
+      /When payload\.previousQuestions is present, write a question that differs from every one of them in scenario, data and wording, while testing the same objective at the same depth\./,
+    );
+  } finally {
+    globalThis.fetch = original;
+    await checkBridge();
+  }
+});
+
+test("a first question's request has no previousQuestions", async () => {
+  const original = globalThis.fetch;
+  const sent: any[] = [];
+  globalThis.fetch = fixtureFetch(sent);
+  try {
+    await checkBridge();
+    const g = createRecord(r, initialStudy(r, "live"));
+    await ensureProblem(g, g.encounters["question-0"], r);
+    assert.equal("previousQuestions" in sent[0], false);
+  } finally {
+    globalThis.fetch = original;
+    await checkBridge();
+  }
+});

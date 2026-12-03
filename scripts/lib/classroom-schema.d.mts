@@ -37,6 +37,8 @@ export interface Slide {
   /** Spoken narration with `[[show N]]` marks, each block index exactly once,
    * in increasing order. */
   script: string;
+  /** The one teaching method the slide is built around; absent when none is named. */
+  method?: ClassroomMethod;
   check?: SlideCheck;
 }
 
@@ -46,7 +48,27 @@ export interface ClassroomDeck {
   summary: string;
   minutes: number;
   slides: Slide[];
+  /** The teaching methods used. Always present on a new class; a class saved
+   * before methods existed has none. */
+  methods?: ClassroomMethod[];
+  /** The methods the slides on the stuck points use; only on a follow-up
+   * class with stuck points, and never one already tried. */
+  reteach?: ClassroomMethod[];
 }
+
+export type ClassroomMethod =
+  | "worked-example"
+  | "predict-trace"
+  | "faded-example"
+  | "parsons"
+  | "write-it"
+  | "trace-table"
+  | "whiteboard"
+  | "contrast-case"
+  | "analogy"
+  | "smaller-steps";
+/** The teaching methods a class may declare, in the order the model is told. */
+export declare const CLASSROOM_METHODS: readonly ClassroomMethod[];
 
 export declare const CLASSROOM_LIMITS: Readonly<{
   bytes: number;

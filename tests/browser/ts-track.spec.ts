@@ -13,17 +13,16 @@ test("the skill map offers the TypeScript track and reviews it locally as revisi
   await page.goto("/");
   await waitForStudyApp(page);
 
-  // The pinned roadmap has no TypeScript part: the card is on the map and the
-  // map has the two usual columns only.
-  const map = page.locator(".study-skill-map");
-  const card = map.locator(".study-add-track");
+  // The pinned roadmap has no TypeScript part: only the add-track card shows
+  // on the home, with no learning home or TypeScript step.
+  const home = page.locator("#study-progress");
+  const card = home.locator(".study-add-track");
   await expect(card).toBeVisible();
   await expect(
     card.getByRole("heading", { name: "Add the TypeScript track" }),
   ).toBeVisible();
   await expect(card).toContainText("Nothing changes until you review");
-  await expect(map.locator(".study-map-track")).toHaveCount(2);
-  await expect(map.locator('.study-map-track[data-track="TS"]')).toHaveCount(0);
+  await expect(home.locator('[data-track="TS"]')).toHaveCount(0);
   const before = study.calls.length;
   const seen = apiRequests.length;
 

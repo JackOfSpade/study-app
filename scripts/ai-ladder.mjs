@@ -250,6 +250,7 @@ export async function runLadder({
   gatewayFactory = createClaudeGateway,
   only,
   ephemeral = false,
+  transport = "cli",
   name,
   runId,
   now = Date.now,
@@ -308,6 +309,7 @@ export async function runLadder({
       setting: setting.setting,
       rep,
       outcome,
+      ...(transport === "cli" ? {} : { transport }),
       answers,
       attempts: usageRows.length,
       corrections: usageRows.filter((row) => row.attempt === 1).length,
@@ -483,6 +485,24 @@ export function parseArgs(argv) {
   return args;
 }
 
+/** `--transport api` sends each call to the Messages API with the key in
+ * STUDY_LADDER_API_KEY instead of the signed-in CLI. It checks prompt
+ * quality only; never use its rows to choose a setting. */
+async function transportOptions(transport = "cli") {
+  if (transport === "cli") return {};
+  if (transport !== "api")
+    throw Error(`Invalid --transport "${transport}": expected cli or api`);
+  const { createApiSpawn } = await import("./lib/api-transport.mjs");
+  const spawn = createApiSpawn({
+    apiKey: process.env.STUDY_LADDER_API_KEY,
+    rawDir: process.env.STUDY_LADDER_RAW_DIR,
+  });
+  return {
+    transport: "api",
+    gatewayFactory: (options) => createClaudeGateway({ ...options, spawn }),
+  };
+}
+
 async function main(argv) {
   const [command, ...rest] = argv;
   const args = parseArgs(rest);
@@ -500,6 +520,7 @@ async function main(argv) {
       parallel: args.parallel === undefined ? 2 : Number(args.parallel),
       only: args.only,
       ephemeral: !!args.ephemeral,
+      ...(await transportOptions(args.transport)),
     });
     console.log(formatSummary(summarizeLadder(readLadderRows(result.out))));
     console.log(`\n${result.rows.length} new row(s) in ${result.resultsFile}`);

@@ -9,7 +9,8 @@ test("the app opens straight into the learning workspace with its own menu and s
   page.on("pageerror", (error) => errors.push(error.message));
   await page.goto("/");
   await expect(page.locator("#study-workspace")).toBeVisible();
-  await expect(page.locator(".study-skill-map")).toBeVisible();
+  await expect(page.locator(".learning-home")).toBeVisible();
+  await expect(page.locator("#study-next")).toBeVisible();
   await expect(page.locator("#study-next")).toBeVisible();
   await expect(page.locator("#save-recovery")).toBeHidden();
   // Nothing of the removed escape-game build is in the page.
@@ -162,6 +163,7 @@ test("an unreadable save shows the recovery card and a restored backup opens the
   });
   await expect(page.locator("#study-workspace")).toBeVisible();
   await expect(page.locator("#save-recovery")).toBeHidden();
-  await expect(page.locator(".study-skill-map")).toBeVisible();
+  await expect(page.locator(".learning-home")).toBeVisible();
+  await expect(page.locator("#study-next")).toBeVisible();
   await context.close();
 });

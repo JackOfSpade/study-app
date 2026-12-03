@@ -11,8 +11,11 @@ import {
   checkTally,
   classroomPayload,
   classroomTurnPayload,
+  createClassroom,
+  failedSinceClass,
   validateDeck,
 } from "../src/classroom";
+import type { AttemptRecord } from "../src/attempt-record";
 import type { TurnRequest } from "../src/classroom-player";
 import type { ClassroomTopic } from "../src/classroom-types";
 
@@ -37,6 +40,7 @@ const deck = () => ({
   title: "How a queue works",
   summary: "First in, first out.",
   minutes: 8,
+  methods: ["worked-example", "predict-trace"],
   slides: [
     {
       id: "intro",
@@ -209,4 +213,254 @@ test("the tally counts verdicts of the slides that have checks", () => {
     "not-yet": 0,
     skipped: 0,
   });
+});
+
+const point = (i: number) => ({
+  objectiveId: "q1",
+  depth: 1,
+  facet: `f${i}`,
+  text: "t",
+  seen: 1,
+});
+const attempts = (over: Partial<AttemptRecord> = {}): AttemptRecord => ({
+  topic: "dsa:queues",
+  updatedAt: "2026-12-02T10:00:00.000Z",
+  solid: [],
+  improving: [],
+  stuck: [point(1)],
+  ...over,
+});
+
+test("follow-up fields are sent only when given, with each list capped at 8", () => {
+  const plain = classroomPayload(topic, undefined, "r1", "C");
+  assert.equal("attemptRecord" in plain, false);
+  assert.equal("methodsTried" in plain, false);
+  assert.equal("contrastWith" in plain, false);
+  const many = Array.from({ length: 12 }, (_, i) => point(i));
+  const sent = classroomPayload(
+    topic,
+    undefined,
+    "r1",
+    "C",
+    "Old",
+    {},
+    {
+      attemptRecord: attempts({ solid: many, improving: many, stuck: many }),
+      methodsTried: ["parsons"],
+    },
+  );
+  assert.equal(sent.attemptRecord?.solid.length, 8);
+  assert.equal(sent.attemptRecord?.improving.length, 8);
+  assert.equal(sent.attemptRecord?.stuck.length, 8);
+  assert.deepEqual(sent.methodsTried, ["parsons"]);
+});
+
+test("contrastWith python is sent for TS topics T01-T05 only", () => {
+  const as = (track: string, id: string) =>
+    ({ ...topic, track, id }) as unknown as ClassroomTopic;
+  for (const id of ["T01", "T03", "T05"])
+    assert.equal(
+      (classroomPayload(as("TS", id), undefined, "r", "C") as any).contrastWith,
+      "python",
+    );
+  for (const [track, id] of [
+    ["TS", "T06"],
+    ["TS", "T10"],
+    ["PY", "T01"],
+  ])
+    assert.equal(
+      "contrastWith" in classroomPayload(as(track, id), undefined, "r", "C"),
+      false,
+    );
+});
+
+test("a stored class is replaced only by a failure after it finished (or was created)", () => {
+  const finished = {
+    createdAt: "2026-12-01T09:00:00.000Z",
+    finishedAt: "2026-12-02T09:00:00.000Z",
+  };
+  const unfinished = { createdAt: "2026-12-02T09:00:00.000Z" };
+  const later = attempts({ lastFailureAt: "2026-12-02T10:00:00.000Z" });
+  const earlier = attempts({ lastFailureAt: "2026-12-01T12:00:00.000Z" });
+  assert.equal(failedSinceClass(later, finished), true);
+  assert.equal(failedSinceClass(earlier, finished), false);
+  assert.equal(failedSinceClass(earlier, unfinished), false);
+  assert.equal(failedSinceClass(later, unfinished), true);
+  assert.equal(failedSinceClass(attempts(), finished), false);
+  assert.equal(failedSinceClass(undefined, finished), false);
+});
+
+test("a deck saved without methods still validates, with none", () => {
+  const old: any = deck();
+  delete old.methods;
+  assert.deepEqual(validateDeck(old)?.methods, []);
+  assert.deepEqual(validateDeck(deck())?.methods, [
+    "worked-example",
+    "predict-trace",
+  ]);
+  assert.throws(
+    () => acceptDeck({ requestId: "r", deck: old }, "r"),
+    /methods/,
+  );
+});
+
+test("a legacy deck with an empty methods list survives validateDeck twice", () => {
+  const old: any = deck();
+  old.methods = [];
+  const once = validateDeck(old);
+  assert.ok(once);
+  assert.equal(Object.hasOwn(once, "methods"), true);
+  assert.deepEqual(once.methods, []);
+  const twice = validateDeck(JSON.parse(JSON.stringify(once)));
+  assert.ok(twice);
+  assert.equal(twice.title, "How a queue works");
+  assert.deepEqual(twice.methods, []);
+  assert.equal(twice.slides.length, 4);
+});
+
+test("failedSinceClass compares parsed times, not strings", () => {
+  const stored = {
+    createdAt: "2026-12-01T09:00:00.000Z",
+    finishedAt: "2026-12-02T09:00:00.000Z",
+  };
+  // 10:00+02:00 is 08:00Z: earlier than the class finished, though it sorts later.
+  const earlier = attempts({ lastFailureAt: "2026-12-02T10:00:00+02:00" });
+  assert.equal(failedSinceClass(earlier, stored), false);
+  // 08:00-02:00 is 10:00Z: later, though it sorts earlier.
+  const later = attempts({ lastFailureAt: "2026-12-02T08:00:00-02:00" });
+  assert.equal(failedSinceClass(later, stored), true);
+});
+
+class FakeEl {
+  children: any[] = [];
+  className = "";
+  textContent = "";
+  hidden = false;
+  listeners: Record<string, () => void> = {};
+  append(...c: any[]) {
+    this.children.push(...c);
+  }
+  appendChild(c: any) {
+    this.children.push(c);
+    return c;
+  }
+  replaceChildren(...c: any[]) {
+    this.children = c;
+  }
+  setAttribute() {}
+  addEventListener(type: string, run: () => void) {
+    this.listeners[type] = run;
+  }
+}
+const walk = (el: FakeEl, out: FakeEl[] = []): FakeEl[] => {
+  out.push(el);
+  for (const c of el.children) walk(c, out);
+  return out;
+};
+
+async function failingGeneration(
+  methods: string[],
+  reply?: (payload: any) => unknown,
+  added: string[][] = [],
+) {
+  const rows = new Map<string, any>();
+  const ready = {
+    key: "dsa:queues",
+    topic,
+    requestId: "old",
+    state: "ready",
+    deck: validateDeck(deck()),
+    createdAt: "2026-12-01T09:00:00.000Z",
+    finishedAt: "2026-12-02T09:00:00.000Z",
+    slide: 0,
+    checks: {},
+  };
+  rows.set(ready.key, ready);
+  const requests: any[] = [];
+  const container = new FakeEl();
+  const saved: any[] = [];
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  try {
+    const classroom = createClassroom({
+      container: container as any,
+      request: (async (op: string, payload: any) => {
+        requests.push({ op, payload });
+        if (reply) return reply(payload);
+        throw new Error("The bridge is down.");
+      }) as any,
+      capabilities: () => ["classroom"],
+      curriculum: () => "CURRICULUM",
+      store: {
+        deck: async (key: string) => rows.get(key),
+        putDeck: async (record: any) => {
+          saved.push(record);
+          rows.set(record.key, record);
+        },
+        methodsTried: async () => methods,
+        addMethodsTried: async (_key: string, list: string[]) => {
+          added.push(list);
+          return list;
+        },
+      } as any,
+      intake: { note: () => undefined } as any,
+      reducedMotion: () => true,
+      log: () => {},
+      onClose: () => {},
+      attemptRecord: () =>
+        attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+    } as any);
+    await classroom.open(topic);
+    return { rows, ready, requests, saved, container };
+  } finally {
+    (globalThis as any).document = previous;
+  }
+}
+
+test("a failed regeneration puts the previous ready class back, with the error and Retry", async () => {
+  const run = await failingGeneration([]);
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.requests[0].op, "classroom");
+  // The pending record replaced the class first, then the ready one came back.
+  assert.equal(run.saved[0].state, "pending");
+  assert.equal(run.saved[run.saved.length - 1], run.ready);
+  assert.equal(run.rows.get(run.ready.key), run.ready);
+  assert.equal(run.rows.get(run.ready.key).state, "ready");
+  const els = walk(run.container.children[0] as FakeEl);
+  assert.ok(
+    els.some(
+      (e) =>
+        e.className === "classroom-message-text" &&
+        e.textContent ===
+          "The class could not be prepared. The bridge is down.",
+    ),
+  );
+  assert.ok(els.some((e) => e.textContent === "Retry"));
+});
+
+test("the classroom sends only the 4 most recent methods tried", async () => {
+  const run = await failingGeneration(["a", "b", "c", "d", "e", "f"]);
+  assert.deepEqual(run.requests[0].payload.methodsTried, ["c", "d", "e", "f"]);
+  const few = await failingGeneration(["a", "b"]);
+  assert.deepEqual(few.requests[0].payload.methodsTried, ["a", "b"]);
+});
+
+test("a follow-up class records only its reteach methods in the topic's history", async () => {
+  const added: string[][] = [];
+  await failingGeneration(
+    ["worked-example"],
+    (payload) => ({
+      requestId: payload.requestId,
+      deck: { ...deck(), reteach: ["contrast-case"] },
+    }),
+    added,
+  ).catch(() => {});
+  assert.deepEqual(added, [["contrast-case"]]);
+  const first: string[][] = [];
+  await failingGeneration(
+    [],
+    (payload) => ({ requestId: payload.requestId, deck: deck() }),
+    first,
+  ).catch(() => {});
+  assert.deepEqual(first, [deck().methods]);
 });

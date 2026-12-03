@@ -95,8 +95,10 @@ test("ratings round trip and clear", async () => {
   assert.deepEqual(Object.keys(await h.store.ratings()), ["PE:b"]);
   assert.deepEqual(h.created().sort(), [
     `${CLASSROOM_DB}/decks`,
+    `${CLASSROOM_DB}/methods`,
     `${CLASSROOM_DB}/notes`,
     `${CLASSROOM_DB}/ratings`,
+    `${CLASSROOM_DB}/sheets`,
   ]);
 });
 
@@ -280,8 +282,69 @@ test("a version-1 database upgrades to add notes and keeps decks and ratings", a
     rating: 1,
     at: "then",
   });
-  assert.deepEqual(fake.log.created, [`${CLASSROOM_DB}/notes`]);
-  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@2`));
+  // The current version also adds the method history and cheat sheets.
+  assert.deepEqual(fake.log.created, [
+    `${CLASSROOM_DB}/notes`,
+    `${CLASSROOM_DB}/methods`,
+    `${CLASSROOM_DB}/sheets`,
+  ]);
+  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@3`));
+});
+
+test("a version-2 database upgrades to add methods and sheets and keeps decks, ratings and notes", async () => {
+  const fake = fakeLessonIdb();
+  const deck = record();
+  const rating = { key: "PY:windows", rating: 1, at: "then" };
+  const note = {
+    key: "PY:windows",
+    topic: deck.topic,
+    conversation: [],
+    state: "pending",
+  };
+  fake.seed(CLASSROOM_DB, {
+    decks: { [deck.key]: deck },
+    ratings: { "PY:windows": rating },
+    notes: { "PY:windows": note },
+  });
+  const store = createClassroomStore({ factory: () => fake.factory });
+  assert.deepEqual(await store.deck("PY:windows"), deck);
+  assert.deepEqual(await store.rating("PY:windows"), rating);
+  assert.deepEqual(await store.note("PY:windows"), note);
+  assert.deepEqual(fake.log.created, [
+    `${CLASSROOM_DB}/methods`,
+    `${CLASSROOM_DB}/sheets`,
+  ]);
+  assert.deepEqual(await store.methodsTried("PY:windows"), []);
+  assert.deepEqual(await store.addMethodsTried("PY:windows", ["parsons"]), [
+    "parsons",
+  ]);
+  assert.deepEqual(
+    await store.addMethodsTried("PY:windows", ["write-it", "parsons"]),
+    ["parsons", "write-it"],
+  );
+  assert.deepEqual(await store.methodsTried("PY:windows"), [
+    "parsons",
+    "write-it",
+  ]);
+  assert.equal(await store.sheet("PY:windows"), undefined);
+});
+
+test("a deck record keeps its methods, and an old one without methods still loads", async () => {
+  const fake = fakeLessonIdb();
+  const store = createClassroomStore({ factory: () => fake.factory });
+  const withMethods = record({ methods: ["worked-example", "parsons"] });
+  await store.putDeck(withMethods);
+  assert.deepEqual((await store.deck(withMethods.key))?.methods, [
+    "worked-example",
+    "parsons",
+  ]);
+  const old = record({ key: "PY:old" });
+  assert.equal("methods" in old, false);
+  await store.putDeck(old);
+  const loaded = await store.deck("PY:old");
+  assert.ok(loaded);
+  assert.equal(loaded.methods, undefined);
+  assert.equal(validDeckRecord({ ...old, methods: "x" }), undefined);
 });
 
 test("notes round trip, and malformed note rows are skipped but kept", async () => {
@@ -312,4 +375,35 @@ test("notes round trip, and malformed note rows are skipped but kept", async () 
   assert.deepEqual(await store.note("PY:windows"), note);
   assert.equal(await store.note("PY:bad"), undefined);
   assert.ok(fake.rows(CLASSROOM_DB, "notes")!.has("PY:bad"));
+});
+
+test("methods tried keep recency order: re-used methods move to the end, without duplicates", async () => {
+  const fake = fakeLessonIdb();
+  const store = createClassroomStore({ factory: () => fake.factory });
+  const key = "PY:recency";
+  await store.addMethodsTried(key, ["worked-example", "parsons"]);
+  await store.addMethodsTried(key, ["write-it"]);
+  assert.deepEqual(await store.methodsTried(key), [
+    "worked-example",
+    "parsons",
+    "write-it",
+  ]);
+  // worked-example is used again: it is now the most recent.
+  assert.deepEqual(await store.addMethodsTried(key, ["worked-example"]), [
+    "parsons",
+    "write-it",
+    "worked-example",
+  ]);
+  assert.deepEqual(
+    await store.addMethodsTried(key, ["write-it", "write-it", "trace-table"]),
+    ["parsons", "worked-example", "write-it", "trace-table"],
+  );
+  const stored = await store.methodsTried(key);
+  assert.equal(new Set(stored).size, stored.length);
+  assert.deepEqual(stored, [
+    "parsons",
+    "worked-example",
+    "write-it",
+    "trace-table",
+  ]);
 });

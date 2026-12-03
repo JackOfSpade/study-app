@@ -752,7 +752,7 @@ test("save and recovery status stay visible while a lesson is open", async ({
       save: visible("#study-save-status", "Saved."),
       message: visible("#study-message", "A note."),
       next: getComputedStyle(document.querySelector("#study-next")!).display,
-      heading: getComputedStyle(document.querySelector("#study-session-title")!)
+      home: getComputedStyle(document.querySelector("#study-progress")!)
         .display,
     };
   });
@@ -760,7 +760,7 @@ test("save and recovery status stay visible while a lesson is open", async ({
     save: true,
     message: true,
     next: "none",
-    heading: "none",
+    home: "none",
   });
   await expect(page.locator("#study-lesson-slot")).toBeVisible();
 });

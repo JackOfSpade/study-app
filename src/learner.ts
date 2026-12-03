@@ -17,6 +17,7 @@ import {
   tsTopics,
 } from "./roadmap-ts";
 import { isProvider } from "./model";
+import { markPathCompletions, pathTarget } from "./learning-path";
 import {
   curriculumReadiness,
   ensureFinalProgress,
@@ -407,7 +408,7 @@ export function restoreFullQueues(r: Roadmap, l: LearnerLedger) {
   s.queue.sort((a, b) => order.indexOf(a) - order.indexOf(b));
 }
 /** Under a role focus a due review is scheduled only inside the profile's targets. */
-function focusReviewEligible(
+export function focusReviewEligible(
   r: Roadmap,
   l: LearnerLedger,
   v: { objectiveId: string; depth: number },
@@ -532,6 +533,8 @@ export function settleGates(r: Roadmap, l: LearnerLedger, max = 4) {
 /** The deepest depth an attempt's track currently allows. TS has no tiers:
  * D1 and D2 are always open and D3 opens once every D1 and D2 is P. */
 function gateTier(l: LearnerLedger, a: Pick<LearningAttempt, "contract">) {
+  // On the learning path the path, not the tiers, decides depth.
+  if (l.learningPath) return 4;
   const t = contractTrack(a.contract);
   return t === "TS"
     ? tsPhase(l) === "teaching"
@@ -544,7 +547,8 @@ export function reconcileAttemptGates(l: LearnerLedger) {
   for (const a of l.attempts)
     if (a.status === "in-progress" && a.contract.depth > gateTier(l, a))
       a.status = "suspended";
-  if (!l.attempts.some((a) => a.status === "in-progress")) {
+  // On the learning path the path, not an old suspended attempt, decides the work.
+  if (!l.learningPath && !l.attempts.some((a) => a.status === "in-progress")) {
     const resume = l.attempts.find(
       (a) => a.status === "suspended" && a.contract.depth <= gateTier(l, a),
     );
@@ -757,6 +761,26 @@ export function eligibleLearning(
   checkSource(r, l);
   const pending = l.attempts.find((a) => a.status === "in-progress");
   if (pending) return structuredClone(pending.contract);
+  if (l.learningPath) {
+    const target = pathTarget(r, l, at, servedLearningAttempts(l));
+    if (!target)
+      throw Error(
+        "The learning path is complete; no due review. Do not generate filler.",
+      );
+    const track = target.id.split(":")[0] as TrackId,
+      { review } = target;
+    return learningContract(
+      r,
+      l,
+      track,
+      learningTarget(r, track, target.id)!,
+      target.depth,
+      review,
+      trackState(l, track).phase,
+      track,
+      track === "PE" && !review ? peCodeNote(r, l, target.id) : undefined,
+    );
+  }
   const focus = focusOf(l),
     focused = roleFocused(focus);
   const served = servedLearningAttempts(l),
@@ -1607,7 +1631,7 @@ export function applyLearningAssessment(
       const c = attempt.contract,
         s = trackState(work, c.track);
       // TS is sequential: its depths and topics follow the ledger cells.
-      if (!c.review && contractTrack(c) !== "TS") {
+      if (!work.learningPath && !c.review && contractTrack(c) !== "TS") {
         const visited = topic(c.objectiveIds[0]);
         if (roleFocused(focusOf(work)) && c.track === "PE") {
           // Focused breadth skips deferred topics without dropping them.
@@ -1664,6 +1688,7 @@ export function applyLearningAssessment(
   }
   work.version++;
   reconcileGates(r, work);
+  markPathCompletions(r, work, at);
   const result = { signature, version: work.version, evidenceIds: newEvidence };
   work.receipts[a.id] = result;
   Object.assign(l, work);

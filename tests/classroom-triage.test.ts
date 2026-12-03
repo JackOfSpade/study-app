@@ -134,7 +134,7 @@ test("contractTopic maps the first objective id to its topic", () => {
   assert.equal(topic.track, "PE");
   assert.equal(topic.id, "T05");
   assert.equal(topic.name, "Component model and local UI state");
-  assert.equal(topic.depth, roadmap.tracks.PE.tier);
+  assert.equal(topic.depth, 1);
   assert.ok(topic.objectives.length > 0);
   assert.ok(topic.objectives.every((o) => topicIdOf(o.id) === "T05"));
   assert.ok(topic.objectives.some((o) => o.id === "PE:T05.1"));
@@ -142,7 +142,12 @@ test("contractTopic maps the first objective id to its topic", () => {
   const listed = classroomTopics(roadmap, study).find(
     (t) => t.track === "PE" && t.id === "T05",
   );
-  assert.deepEqual(topic, listed);
+  assert.deepEqual(topic, { ...listed, depth: 1 });
+  const deeper = contractTopic(roadmap, study, {
+    ...contractFor("PE", ["PE:T05.1"]),
+    depth: 3,
+  });
+  assert.equal(deeper?.depth, 3);
   const py = contractTopic(roadmap, study, contractFor("PY", ["PY:T02.1"]));
   assert.equal(py?.track, "PY");
   assert.equal(py?.id, "T02");
@@ -278,4 +283,32 @@ test("contractTopic resolves a TS contract", async () => {
   );
   // The pinned roadmap has no TS, so the same contract resolves to nothing.
   assert.equal(contractTopic(roadmap, initialStudy(roadmap), c), undefined);
+});
+
+test("contractTopic finds a topic the track tier has moved past", () => {
+  const study = initialStudy(roadmap, "live");
+  const peTargets = new Map<string, number>();
+  for (const o of roadmap.tracks.PE.objectives) {
+    const id = topicIdOf(o.id);
+    peTargets.set(id, Math.max(peTargets.get(id) ?? 0, o.target));
+  }
+  const shallow = [...peTargets].find(([, max]) => max >= 1 && max < 4);
+  assert.ok(shallow, "a PE topic whose objectives stop below D4");
+  study.learner!.tracks.PE.tier = 4;
+  // The listing at the track tier drops that topic ...
+  assert.equal(
+    classroomTopics(roadmap, study).some(
+      (t) => t.track === "PE" && t.id === shallow[0],
+    ),
+    false,
+  );
+  // ... but a D1 contract on it still resolves, built at the contract depth.
+  const id = roadmap.tracks.PE.objectives.find(
+    (o) => topicIdOf(o.id) === shallow[0],
+  )!.id;
+  const topic = contractTopic(roadmap, study, contractFor("PE", [id]));
+  assert.ok(topic);
+  assert.equal(topic.id, shallow[0]);
+  assert.equal(topic.depth, 1);
+  assert.ok(topic.objectives.some((o) => o.id === id));
 });

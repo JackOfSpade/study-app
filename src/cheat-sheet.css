@@ -1,0 +1,25 @@
+.cheat-sheet {
+  color: inherit;
+  max-width: 44rem;
+}
+.cheat-sheet h3 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+.cheat-sheet pre {
+  overflow-x: auto;
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  background: rgba(127, 127, 127, 0.15);
+}
+.cheat-sheet-was {
+  opacity: 0.8;
+}
+.cheat-sheet-rule {
+  font-weight: 600;
+}
+.cheat-sheet-compare td {
+  padding: 0.25rem 0.5rem;
+  vertical-align: top;
+  border-bottom: 1px solid rgba(127, 127, 127, 0.3);
+}

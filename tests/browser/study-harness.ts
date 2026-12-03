@@ -140,6 +140,7 @@ export function classroomFixture() {
     title: "How a queue works",
     summary: "First in, first out.",
     minutes: 5,
+    methods: ["worked-example", "predict-trace"],
     slides: [
       {
         id: "intro",
