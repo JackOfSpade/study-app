@@ -14,6 +14,7 @@ import {
   workspaceQuestion,
   workspaceSelectedQuestion,
 } from "./study-workspace";
+import type { PlanStatus } from "./learning-home";
 import { createStudyWorkspaceView } from "./study-workspace-view";
 
 interface StudySessionHost {
@@ -46,6 +47,10 @@ interface StudySessionHost {
   onQuizTopic?(key: string): void;
   /** "Read the cheat sheet" on a done topic; absent until cheat sheets exist. */
   onCheatSheet?(key: string): void;
+  /** "Tell the tutor what you know about it" on the current topic. */
+  onKnowTopic?(key: string): void;
+  /** What the route planner is doing, for the home's status line. */
+  planStatus?(): PlanStatus;
 }
 
 export function installStudySession(host: StudySessionHost) {
@@ -77,6 +82,8 @@ export function installStudySession(host: StudySessionHost) {
         if (host.onCheatSheet) host.onCheatSheet(key);
         else setText("#study-message", "Cheat sheets are being added.");
       },
+      onKnowTopic: (key) => host.onKnowTopic?.(key),
+      planStatus: () => host.planStatus?.() ?? "idle",
     },
   );
 

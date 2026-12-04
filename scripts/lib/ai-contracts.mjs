@@ -41,6 +41,7 @@ import {
 } from "./classroom-policy.mjs";
 import { normalizeDeck, normalizeTeacherReply } from "./classroom-schema.mjs";
 import { normalizeIntakeAnswer } from "./topic-intake.mjs";
+import { normalizePlanAnswer } from "./path-plan.mjs";
 import {
   CHEAT_SHEET_POLICY,
   normalizeCheatSheet,
@@ -61,12 +62,15 @@ export const AI_OPERATIONS = Object.freeze([
   "classroom-turn",
   "topic-intake",
   "cheat-sheet",
+  "plan-path",
 ]);
 const contracts = {
   "topic-intake":
     "Turn a learner's free-text notes on one roadmap topic into a profile the class is tailored to. payload.topic is {track,id,name,depth,objectives:[{id,description}]}; payload.conversation is [{role:'learner'|'tutor',text}] oldest first (the learner's notes and at most one earlier tutor follow-up question); payload.classResult, when present, is {title,checks:[{prompt,verdict}],questions} from a class already taught; payload.previous, when present, is the earlier profile to update. Follow payload.intakePolicy. Return {requestId,profile}: copy requestId exactly; profile is {summary,level,knows,gaps,misconceptions,focus,followUp?} where summary is 1-400 characters addressed to the learner, level is 0|1|2|3, knows and gaps are at most 6 strings and misconceptions at most 4 (each 1-200 characters), focus is 1-600 characters of instructions to the class writer, and followUp (1-300 characters, one short question) is allowed only on a first note with no payload.classResult and no earlier tutor entry in payload.conversation. No other key. The profile records nothing: it is never evidence of mastery, credit or a visit.",
   classroom: CLASSROOM_POLICY,
   "cheat-sheet": CHEAT_SHEET_POLICY,
+  "plan-path":
+    "Plan the learner's route through their remaining roadmap topics. payload.topics is [{key,name,track,done,needs,objectives,evidence}] in the current route order: needs lists topic keys that must come first, evidence summarises the learner's real results on that topic. payload.background is the learner's own note about their background (or absent), payload.previousLearner the earlier description of how they learn, payload.recentClasses the latest class check results, payload.trigger what prompted this plan, payload.pinned the topic in progress and payload.last the topic that must end the route. Follow payload.planPolicy exactly. The route is scheduling only, never evidence, credit or a visit.",
   "classroom-turn": CLASSROOM_TURN_POLICY,
   lesson: LESSON_POLICY,
   "lesson-chat": LESSON_CHAT_POLICY,
@@ -123,6 +127,8 @@ const OPENINGS = {
     "Write a short reference sheet for a learner preparing for software engineering interviews, following the operation contract below. This is a reference, not a tutoring turn: never claim mastery. ",
   "topic-intake":
     "Read a learner's own notes on what they know and don't know about one roadmap topic, and write the profile their class will be tailored to, following the operation contract below. ",
+  "plan-path":
+    "Plan one learner's route through an interview-preparation curriculum, following the operation contract below. This is a planning task, not a tutoring turn: never claim mastery. ",
   "classroom-turn":
     "Reply as the teacher of a class to a learner's raised hand or check answer, following the operation contract below. ",
 };
@@ -522,6 +528,25 @@ export function validateAnswer(job, answer, { final = false } = {}) {
         fail(
           "Write deck.reteach only when payload.attemptRecord has stuck points",
         );
+      // A detour names a real path topic other than the class's own.
+      if (deck.detours) {
+        const topics = Array.isArray(p.pathTopics)
+          ? p.pathTopics.map((t) => t?.key)
+          : [];
+        const own = p.topic ? `${p.topic.track}:${p.topic.id}` : "";
+        for (const d of deck.detours) {
+          if (!topics.length)
+            fail("Omit deck.detours: the request has no payload.pathTopics");
+          if (d.topic === own)
+            fail(
+              `deck.detours names ${d.topic}, the class's own topic: a detour is to an earlier skill from another topic`,
+            );
+          if (!topics.includes(d.topic))
+            fail(
+              `deck.detours names ${d.topic}, which is not in payload.pathTopics`,
+            );
+        }
+      }
       // Every slide but the first and the last names its method.
       deck.slides.forEach((entry, at) => {
         if (at === 0 || at === deck.slides.length - 1) return;
@@ -562,6 +587,16 @@ export function validateAnswer(job, answer, { final = false } = {}) {
       } catch (error) {
         fail(
           `The sheet cannot be used: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      break;
+    }
+    case "plan-path": {
+      try {
+        normalizePlanAnswer(answer, job.payload ?? {});
+      } catch (error) {
+        fail(
+          `The route cannot be used: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
       break;

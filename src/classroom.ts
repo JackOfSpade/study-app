@@ -42,6 +42,8 @@ import type { VoiceClient } from "./classroom-voice";
 import { mountClassroomView } from "./classroom-view";
 import type { ClassroomView } from "./classroom-view";
 import { isRecord } from "./records";
+import type { LearnerStyle } from "../scripts/lib/path-plan.mjs";
+import type { ClassDetour } from "../scripts/lib/classroom-schema.mjs";
 
 export interface ClassroomHost {
   container: HTMLElement;
@@ -61,6 +63,14 @@ export interface ClassroomHost {
   /** What the learner has tried on the topic; a failure later than the stored
    * class makes the next open write a new class instead of reusing it. */
   attemptRecord?: (topic: ClassroomTopic) => AttemptRecord | undefined;
+  /** How this learner learns, from the route planner (docs/LEARNING_PATH.md §9). */
+  learnerStyle?: () => LearnerStyle | undefined;
+  /** True when a class on a topic with no note starts without asking for one. */
+  skipIntake?: () => boolean;
+  /** Every topic on the learner's path, so a class can name its detours. */
+  pathTopics?: () => { key: string; name: string }[];
+  /** A class recorded detours into earlier topics. */
+  onDetours?: (from: string, detours: ClassDetour[]) => void;
 }
 
 export const NO_CAPABILITY = "Connect Claude to take a class.";
@@ -110,12 +120,21 @@ export function classroomPayload(
   requestId: string,
   curriculum: string,
   previousTitle?: string,
-  learner: { words?: string; profile?: TopicProfile } = {},
-  followUp: { attemptRecord?: AttemptRecord; methodsTried?: string[] } = {},
+  learner: {
+    words?: string;
+    profile?: TopicProfile;
+    style?: LearnerStyle;
+  } = {},
+  followUp: {
+    attemptRecord?: AttemptRecord;
+    methodsTried?: string[];
+    pathTopics?: { key: string; name: string }[];
+  } = {},
 ) {
-  const { attemptRecord, methodsTried } = followUp;
+  const { attemptRecord, methodsTried, pathTopics } = followUp;
   return {
     requestId,
+    ...(pathTopics?.length ? { pathTopics } : {}),
     ...(attemptRecord
       ? {
           attemptRecord: {
@@ -143,6 +162,7 @@ export function classroomPayload(
     ...(rating !== undefined && !learner.profile ? { rating } : {}),
     ...(learner.words ? { learnerWords: learner.words } : {}),
     ...(learner.profile ? { learnerProfile: learner.profile } : {}),
+    ...(learner.style ? { learnerStyle: learner.style } : {}),
     ...(previousTitle !== undefined ? { previousTitle } : {}),
     classroomPolicy: CLASSROOM_POLICY,
     curriculum,
@@ -154,11 +174,13 @@ export function classroomTurnPayload(
   request: TurnRequest,
   requestId: string,
   learnerProfile?: TopicProfile,
+  learnerStyle?: LearnerStyle,
 ) {
   return {
     requestId,
     ...request,
     ...(learnerProfile ? { learnerProfile } : {}),
+    ...(learnerStyle ? { learnerStyle } : {}),
     classroomPolicy: CLASSROOM_TURN_POLICY,
   };
 }
@@ -177,6 +199,19 @@ export function acceptDeck(reply: unknown, requestId: string): ClassroomDeck {
       }`.slice(0, 300),
     );
   }
+}
+
+/** The detours of a class that name a path topic other than its own; the
+ * relay checks the same, and the app does not trust it. */
+export function classDetours(
+  deck: ClassroomDeck,
+  own: string,
+  pathTopics: { key: string }[] | undefined,
+): ClassDetour[] {
+  const keys = new Set((pathTopics ?? []).map((t) => t.key));
+  return (deck.detours ?? []).filter(
+    (d) => d.topic !== own && keys.has(d.topic),
+  );
 }
 
 /** A `classroom-turn` reply, checked for the kind of turn asked. */
@@ -376,9 +411,11 @@ export function createClassroom(host: ClassroomHost) {
     const words = learnerWords(note);
     const profile =
       note?.state === "ready" && note.profile ? note.profile : undefined;
+    const style = host.learnerStyle?.();
     return {
       ...(words ? { words } : {}),
       ...(profile ? { profile } : {}),
+      ...(style ? { style } : {}),
     };
   }
 
@@ -459,6 +496,7 @@ export function createClassroom(host: ClassroomHost) {
             request,
             crypto.randomUUID(),
             note?.state === "ready" ? note.profile : undefined,
+            host.learnerStyle?.(),
           ),
         );
         return acceptTeacherReply(reply, request.kind);
@@ -536,6 +574,7 @@ export function createClassroom(host: ClassroomHost) {
           {
             attemptRecord: host.attemptRecord?.(t),
             methodsTried: methodsTried.slice(-4),
+            pathTopics: host.pathTopics?.(),
           },
         ),
       );
@@ -562,6 +601,14 @@ export function createClassroom(host: ClassroomHost) {
     }
     const methods = deck.methods ?? [];
     const ready: DeckRecord = { ...base, state: "ready", deck, methods };
+    const detours = classDetours(deck, topicKey(t), host.pathTopics?.());
+    if (detours.length)
+      try {
+        await host.store.addDetours?.(topicKey(t), detours);
+        host.onDetours?.(topicKey(t), detours);
+      } catch (error) {
+        host.log("classroom-detours-save-failed", String(error));
+      }
     try {
       // A follow-up class records only the methods aimed at the stuck
       // points; a first class records every method it used.
@@ -733,8 +780,14 @@ export function createClassroom(host: ClassroomHost) {
       return;
     }
     const note = host.intake.note(topicKey(t));
-    if (!note) {
+    // With a planned route the topic note is optional (docs/LEARNING_PATH.md
+    // §9): the class is built from the route's description of the learner.
+    if (!note && !host.skipIntake?.()) {
       showIntakeStep(t, mine);
+      return;
+    }
+    if (!note) {
+      await generate(t, rating, undefined, mine);
       return;
     }
     if (host.intake.canRead() && !(note.state === "ready" && note.profile)) {

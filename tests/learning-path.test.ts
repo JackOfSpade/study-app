@@ -15,6 +15,8 @@ import {
   pathOverview,
   pathSteps,
   pathTarget,
+  pendingRechecks,
+  requestRecheck,
   topicDone,
   type PathStep,
 } from "../src/learning-path";
@@ -473,4 +475,68 @@ test("a path ledger leaves an old suspended attempt suspended and serves the pat
   } as never);
   reconcileAttemptGates(old);
   assert.equal(old.attempts[0].status, "in-progress");
+});
+
+test("a faded finished topic gets its ordinary recheck early; the review record is never changed", async () => {
+  const r = await load(),
+    l = pathLedger(r);
+  markDone(r, l, "PY:T01");
+  l.learningPath!.completed["PY:T01"] = at;
+  // Not due until the end of the year.
+  l.reviews["PY:T01.1/D1"] = review("PY:T01.1", "2026-12-31");
+  const before = structuredClone(l.reviews);
+  assert.equal(pathTarget(r, l, at, [])?.review, false);
+
+  // Only a finished topic can be rechecked.
+  assert.equal(requestRecheck(l, "PY:T02", "detour", at), false);
+  assert.equal(
+    requestRecheck(l, "PY:T01", "A class had to reteach loops", at),
+    true,
+  );
+  // A request still waiting is kept, not renewed.
+  assert.equal(
+    requestRecheck(l, "PY:T01", "again", "2026-10-23T00:00:00Z"),
+    false,
+  );
+  assert.deepEqual(pendingRechecks(l), ["PY:T01"]);
+  assert.equal(l.learningPath!.rechecks!["PY:T01"].at, at);
+
+  assert.deepEqual(pathTarget(r, l, at, []), {
+    id: "PY:T01.1",
+    depth: 1,
+    review: true,
+  });
+  assert.equal((eligibleLearning(r, l, at) as Contract).review, true);
+  // Two reviews in a row still hand over to new work.
+  const served = Array.from({ length: 2 }, () => ({
+    contract: { review: true },
+  })) as never;
+  assert.equal(pathTarget(r, l, at, served)?.review, false);
+  // The Review screen shows it as a recheck due.
+  const overview = pathOverview(r, l, "2026-10-22");
+  assert.equal(overview.steps.find((x) => x.key === "PY:T01")?.reviewDue, true);
+  assert.deepEqual(l.reviews, before);
+
+  // Once a recheck on the topic is answered, the request is met.
+  l.attempts.push({
+    id: "a-recheck",
+    session: "s",
+    encounter: "e",
+    contract: {
+      track: "PY",
+      objectiveIds: ["PY:T01.1"],
+      depth: 1,
+      review: true,
+    } as Contract,
+    status: "served",
+    startedAt: "2026-10-22T17:00:00Z",
+    endedAt: "2026-10-22T17:10:00Z",
+  });
+  assert.deepEqual(pendingRechecks(l), []);
+  assert.equal(pathTarget(r, l, at, [])?.review, false);
+  // A later detour can ask again.
+  assert.equal(
+    requestRecheck(l, "PY:T01", "again", "2026-10-30T00:00:00Z"),
+    true,
+  );
 });

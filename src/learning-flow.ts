@@ -42,9 +42,11 @@ function latestFailure(l: LearnerLedger, key: string): number | undefined {
 }
 
 /**
- * "intake" when the topic has no intake note (and this is not a review);
- * "test" for reviews, for a topic the learner rated level 3 and has not failed,
- * and after a class finished since the latest failure; otherwise "lesson".
+ * "intake" when the topic has no intake note and there is no planned route
+ * yet (docs/LEARNING_PATH.md §9; with a route the note is optional);
+ * "test" for reviews, for a topic the route marks test-first or the learner
+ * rated level 3 and has not failed, and after a class finished since the
+ * latest failure; otherwise "lesson".
  */
 export function nextLessonDecision(
   _r: Roadmap,
@@ -65,8 +67,11 @@ export function nextLessonDecision(
       !(deck?.finishedAt && timeOf(deck.finishedAt) > failure);
     return reteach ? "lesson" : "test";
   }
-  if (!note) return "intake";
-  if (profile?.level === 3 && failure === undefined) return "test";
+  const route = l.learningPath?.route;
+  if (!note && !route) return "intake";
+  const testOut =
+    profile?.level === 3 || (route?.testFirst.includes(key) ?? false);
+  if (testOut && failure === undefined) return "test";
   if (
     deck?.finishedAt &&
     (failure === undefined || timeOf(deck.finishedAt) > failure)

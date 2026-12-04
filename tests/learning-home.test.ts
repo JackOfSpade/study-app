@@ -113,3 +113,37 @@ test("hostile topic and scope text is escaped", async () => {
   assert.ok(html.includes("&lt;img src=x onerror=alert(1)&gt;"));
   o.scope = original;
 });
+
+test("with a route the home follows it, says what changed, and offers the optional topic note", async () => {
+  const { r, l } = await setup();
+  const keys = pathSteps(r, "full")
+    .filter((s) => s.kind === "topic")
+    .map((s) => s.key);
+  const order = [
+    "PY:T01",
+    "TS:T01",
+    ...keys.filter((k) => k !== "PY:T01" && k !== "TS:T01"),
+  ];
+  l.learningPath!.completed["PY:T01"] = at;
+  l.learningPath!.route = {
+    order,
+    testFirst: ["TS:T01"],
+    at,
+    change: "TypeScript basics come next <because>.",
+  };
+  const html = learningHomeHtml(record(l), r, "home", today, opts);
+  assert.match(html, /Next: [^<]*Values[^<]* · a quick test first/);
+  assert.match(html, /TypeScript basics come next &lt;because&gt;\./);
+  assert.match(html, /data-know-topic="TS:T01"/);
+  const planning = learningHomeHtml(record(l), r, "home", today, {
+    ...opts,
+    plan: "planning",
+  });
+  assert.match(planning, /Updating your route from your latest results/);
+  // Without a route there is no optional note link: intake opens on its own.
+  delete l.learningPath!.route;
+  assert.doesNotMatch(
+    learningHomeHtml(record(l), r, "home", today, opts),
+    /data-know-topic/,
+  );
+});

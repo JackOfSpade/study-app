@@ -5,6 +5,7 @@ import {
   CLASSROOM_DB,
   createClassroomStore,
   validDeckRecord,
+  validDetourRecord,
   validRatingRecord,
 } from "../src/classroom-store";
 import {
@@ -95,6 +96,8 @@ test("ratings round trip and clear", async () => {
   assert.deepEqual(Object.keys(await h.store.ratings()), ["PE:b"]);
   assert.deepEqual(h.created().sort(), [
     `${CLASSROOM_DB}/decks`,
+    `${CLASSROOM_DB}/detours`,
+    `${CLASSROOM_DB}/learner`,
     `${CLASSROOM_DB}/methods`,
     `${CLASSROOM_DB}/notes`,
     `${CLASSROOM_DB}/ratings`,
@@ -282,13 +285,16 @@ test("a version-1 database upgrades to add notes and keeps decks and ratings", a
     rating: 1,
     at: "then",
   });
-  // The current version also adds the method history and cheat sheets.
+  // The current version also adds the method history, cheat sheets and the
+  // learner's background.
   assert.deepEqual(fake.log.created, [
     `${CLASSROOM_DB}/notes`,
     `${CLASSROOM_DB}/methods`,
     `${CLASSROOM_DB}/sheets`,
+    `${CLASSROOM_DB}/learner`,
+    `${CLASSROOM_DB}/detours`,
   ]);
-  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@3`));
+  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@5`));
 });
 
 test("a version-2 database upgrades to add methods and sheets and keeps decks, ratings and notes", async () => {
@@ -313,6 +319,8 @@ test("a version-2 database upgrades to add methods and sheets and keeps decks, r
   assert.deepEqual(fake.log.created, [
     `${CLASSROOM_DB}/methods`,
     `${CLASSROOM_DB}/sheets`,
+    `${CLASSROOM_DB}/learner`,
+    `${CLASSROOM_DB}/detours`,
   ]);
   assert.deepEqual(await store.methodsTried("PY:windows"), []);
   assert.deepEqual(await store.addMethodsTried("PY:windows", ["parsons"]), [
@@ -406,4 +414,28 @@ test("methods tried keep recency order: re-used methods move to the end, without
     "write-it",
     "trace-table",
   ]);
+});
+
+test("detours are appended, read back oldest first, and an invalid row reads as missing", async () => {
+  let clock = 0;
+  const { store } = setup({ now: () => `2026-12-04T10:00:0${clock++}Z` });
+  assert.deepEqual(await store.detours(), []);
+  await store.addDetours("PY:T05", [
+    { topic: "PY:T02", skill: "indexing a list" },
+  ]);
+  await store.addDetours("PY:T06", [
+    { topic: "PY:T02", skill: "slicing a list" },
+    { topic: "PY:T03", skill: "counting with a dict" },
+  ]);
+  const rows = await store.detours();
+  assert.deepEqual(
+    rows.map((r) => [r.from, r.to, r.skill]),
+    [
+      ["PY:T05", "PY:T02", "indexing a list"],
+      ["PY:T06", "PY:T02", "slicing a list"],
+      ["PY:T06", "PY:T03", "counting with a dict"],
+    ],
+  );
+  assert.equal(validDetourRecord({ ...rows[0], to: "nope" }), undefined);
+  assert.equal(validDetourRecord({ ...rows[0], skill: "" }), undefined);
 });

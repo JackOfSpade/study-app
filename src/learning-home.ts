@@ -67,18 +67,39 @@ const stepName = (r: Roadmap, step: PathOverviewStep) => {
 const badges = (step: PathOverviewStep) =>
   `${step.reviewDue ? `<span class="learning-badge is-review">Recheck due</span>` : ""}${step.gap ? `<span class="learning-badge is-gap">Gap reopened</span>` : ""}`;
 
-function homeHtml(r: Roadmap, l: LearnerLedger | undefined, today: string) {
+/** What the route planner is doing, for the home's status line. */
+export type PlanStatus = "idle" | "planning" | "failed";
+
+function homeHtml(
+  r: Roadmap,
+  l: LearnerLedger | undefined,
+  today: string,
+  plan: PlanStatus = "idle",
+) {
   if (!l)
     return `<section class="learning-home">${START_NEXT_BUTTON}</section>`;
   const overview = pathOverview(r, l, today);
   const current = overview.steps.find((s) => s.key === overview.current);
+  const route = l.learningPath?.route;
+  const testFirst =
+    current?.kind === "topic" && !!route?.testFirst.includes(current.key);
   const line = current
-    ? `Next: ${stepName(r, current)} · ${overview.remaining} of ${overview.total} steps left`
+    ? `Next: ${stepName(r, current)}${testFirst ? " · a quick test first, since you may already know it" : ""} · ${overview.remaining} of ${overview.total} steps left`
     : "Path complete · keep practising";
+  const change =
+    plan === "planning"
+      ? `<p class="learning-route-change" role="status">Updating your route from your latest results…</p>`
+      : route?.change
+        ? `<p class="learning-route-change" role="status">${esc(route.change)}</p>`
+        : "";
+  const know =
+    current?.kind === "topic" && route
+      ? `<button type="button" class="learning-know" data-know-topic="${esc(current.key)}">Tell the tutor what you know about it</button>`
+      : "";
   const attention = overview.steps.filter(
     (s) => s.kind === "topic" && s.status === "done" && (s.gap || s.reviewDue),
   ).length;
-  return `<section class="learning-home"><div class="learning-primary">${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p></div><div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
+  return `<section class="learning-home"><div class="learning-primary">${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p>${know}${change}</div><div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
 }
 
 function reviewHtml(r: Roadmap, l: LearnerLedger | undefined, today: string) {
@@ -131,7 +152,7 @@ function curriculumHtml(
   if (!l)
     return `<section class="learning-curriculum">${backButton}<h2>Full curriculum</h2><p class="learning-empty">The learning path is not available.</p></section>`;
   const overview = pathOverview(r, l, today);
-  const steps = pathSteps(r, focusOf(l));
+  const steps = pathSteps(r, focusOf(l), l.learningPath?.route);
   const blocks: string[][] = [[]];
   overview.steps.forEach((s, i) => {
     const status = `<span class="learning-status" data-status="${s.status}">${STATUS_ICONS[s.status]} ${STATUS_NAMES[s.status]}</span>${badges(s)}`;
@@ -157,7 +178,7 @@ function curriculumHtml(
     .filter((rows) => rows.length)
     .map(
       (rows, i) =>
-        `<section class="learning-block"><h3>${esc(BLOCKS[i] ?? `Block ${i + 1}`)}</h3><ul class="learning-steps">${rows.join("")}</ul></section>`,
+        `<section class="learning-block"><h3>${esc((l.learningPath?.route ? undefined : BLOCKS[i]) ?? `Block ${i + 1}`)}</h3><ul class="learning-steps">${rows.join("")}</ul></section>`,
     )
     .join("");
   return `<section class="learning-curriculum">${backButton}<h2>Full curriculum</h2>${sections}</section>`;
@@ -170,12 +191,12 @@ export function learningHomeHtml(
   r: Roadmap,
   view: HomeView,
   today: string,
-  options: { offerTsTrack: boolean },
+  options: { offerTsTrack: boolean; plan?: PlanStatus },
 ) {
   if (!r.tracks.TS) return options.offerTsTrack ? ADD_TS_TRACK_CARD : "";
   const l = g.study.learner;
   if (!l) return homeHtml(r, undefined, today);
   if (view === "review") return reviewHtml(r, l, today);
   if (view === "curriculum") return curriculumHtml(g, r, l, today);
-  return homeHtml(r, l, today);
+  return homeHtml(r, l, today, options.plan);
 }

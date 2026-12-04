@@ -54,7 +54,21 @@ export interface ClassroomDeck {
   /** The methods the slides on the stuck points use; only on a follow-up
    * class with stuck points, and never one already tried. */
   reteach?: ClassroomMethod[];
+  /** Earlier skills the class teaches as a short detour, by the path topic
+   * they belong to (docs/LEARNING_PATH.md §3). */
+  detours?: ClassDetour[];
 }
+
+export interface ClassDetour {
+  /** The path topic key the skill belongs to ("PY:T02"). */
+  topic: string;
+  skill: string;
+  /** The id of the slide that teaches it. */
+  slide: string;
+}
+
+/** A path topic key: "PY:T05". */
+export declare const TOPIC_KEY: RegExp;
 
 export type ClassroomMethod =
   | "worked-example"
@@ -71,6 +85,7 @@ export type ClassroomMethod =
 export declare const CLASSROOM_METHODS: readonly ClassroomMethod[];
 
 export declare const CLASSROOM_LIMITS: Readonly<{
+  detours: number;
   bytes: number;
   slides: readonly [number, number];
   blocksPerSlide: number;

@@ -115,6 +115,7 @@ const TASK_PROFILES = Object.freeze({
       "classroomPolicy",
       "deck",
       "learnerProfile",
+      "learnerStyle",
     ],
   },
   // The intake that tailors a class (docs/CLASSROOM.md). A placeholder: Opus
@@ -122,6 +123,14 @@ const TASK_PROFILES = Object.freeze({
   "topic-intake": {
     ...live(120_000, "opus", "medium"),
     stableKeys: ["intakePolicy"],
+  },
+  // The adaptive route (docs/LEARNING_PATH.md §9). Opus high, chosen by
+  // reasoning: one plan steers every lesson and test that follows, and after
+  // the first plan it runs in the background, so quality outweighs speed. Not
+  // yet measured (docs/AI_MODEL_SELECTION.md).
+  "plan-path": {
+    ...live(10 * 60_000, "opus", "high"),
+    stableKeys: ["planPolicy"],
   },
   // Cheat sheets (docs/LEARNING_PATH.md). Sonnet medium, adopted by analogy
   // with topic-intake; not yet measured (docs/AI_MODEL_SELECTION.md).

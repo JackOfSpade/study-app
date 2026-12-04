@@ -23,6 +23,7 @@ import { mountBugReport } from "./bug-report";
 import {
   activateCareerFocus,
   careerProfileSummary,
+  focusOf,
   savedCareerFocus,
   type CareerFocus,
 } from "./career-profile";
@@ -87,7 +88,13 @@ import { createCheatSheets } from "./cheat-sheet";
 import { cheatSheetHtml } from "./cheat-sheet-view";
 import "./cheat-sheet.css";
 import { contractTopicKey, nextLessonDecision } from "./learning-flow";
-import { enableLearningPath } from "./learning-path";
+import { createPathPlanner } from "./path-planner";
+import {
+  currentPathStep,
+  enableLearningPath,
+  pathSteps,
+  requestRecheck,
+} from "./learning-path";
 import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
 import { createIntake } from "./classroom-intake";
 import { createKnowBlocks } from "./classroom-intake-view";
@@ -660,8 +667,110 @@ const intake = createIntake({
   capabilities: () => status().capabilities,
   store: classroomStore,
   log: logEvent,
-  onChange: () => refreshKnow(),
+  onChange: () => {
+    refreshKnow();
+    replanAfterNote();
+  },
 });
+// ---- The adaptive route (docs/LEARNING_PATH.md §9) --------------------------
+const planner = createPathPlanner({
+  request: bridgeRequest,
+  capabilities: () => status().capabilities,
+  store: classroomStore,
+  roadmap: () => roadmap,
+  learner: () => studyRecord.study.learner,
+  notes: () => intake.notes(),
+  pinned: pinnedTopic,
+  save: () => persistOrThrow("Saving the new route failed"),
+  onChange: () => studySession.render(),
+  log: logEvent,
+});
+/** The topic in progress, which a new route keeps first: the topic of an
+ * unfinished question, else the current topic when its class has started. */
+async function pinnedTopic(): Promise<string | undefined> {
+  const learner = studyRecord.study.learner;
+  if (!learner) return undefined;
+  const pending = learner.attempts.find((a) => a.status === "in-progress");
+  if (pending) return contractTopicKey(pending.contract);
+  const step = currentPathStep(roadmap, learner);
+  if (step?.kind !== "topic") return undefined;
+  try {
+    return (await classroomStore.deck(step.key)) ? step.key : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** What the record looked like at the last plan request: a save that changes
+ * it (a test or recheck result) asks for a new plan. */
+let plannedSignature = "";
+function learnerSignature() {
+  const l = studyRecord.study.learner;
+  if (!l) return "";
+  const served = l.attempts.filter((a) => a.status === "served").length;
+  return `${l.version}:${l.evidence.length}:${served}:${Object.keys(l.learningPath?.completed ?? {}).length}`;
+}
+function replanAfterSave() {
+  const signature = learnerSignature();
+  if (signature === plannedSignature) return;
+  const first = plannedSignature === "";
+  plannedSignature = signature;
+  if (!first && studyRecord.study.learner?.learningPath?.route)
+    void planner.request("result");
+}
+/** Topic notes whose profile the planner has seen, by key: profileAt. */
+const plannedNotes = new Map<string, string>();
+function replanAfterNote() {
+  let changed = false;
+  for (const [key, note] of Object.entries(intake.notes())) {
+    if (note.state !== "ready" || !note.profileAt) continue;
+    if (plannedNotes.get(key) === note.profileAt) continue;
+    if (plannedNotes.has(key) || plannedNotesLoaded) changed = true;
+    plannedNotes.set(key, note.profileAt);
+  }
+  plannedNotesLoaded = true;
+  if (changed && studyRecord.study.learner?.learningPath?.route)
+    void planner.request("note");
+}
+let plannedNotesLoaded = false;
+/** A detour into a finished topic means it has faded (docs/LEARNING_PATH.md
+ * §3): ask for its recheck early, then save. The review records themselves
+ * are never changed; Start next serves the topic's ordinary recheck. */
+async function recheckFadedTopics(
+  from: string,
+  detours: { topic: string; skill: string }[],
+) {
+  const learner = studyRecord.study.learner;
+  if (!learner?.learningPath) return;
+  const at = new Date().toISOString();
+  let asked = false;
+  for (const d of detours)
+    asked =
+      requestRecheck(
+        learner,
+        d.topic,
+        `A class on ${from} had to reteach: ${d.skill}`,
+        at,
+      ) || asked;
+  if (!asked) return;
+  logEvent("path-recheck-requested", { from, detours });
+  if (await persist()) studySession.render();
+}
+/** A second detour into the same topic means the route is wrong there
+ * (docs/LEARNING_PATH.md §3): plan again now rather than after the class. */
+async function replanAfterDetours(detours: { topic: string }[]) {
+  if (!studyRecord.study.learner?.learningPath?.route) return;
+  let all: { to: string }[] = [];
+  try {
+    all = await classroomStore.detours();
+  } catch {
+    return;
+  }
+  const repeated = detours.some(
+    (d) => all.filter((x) => x.to === d.topic).length >= 2,
+  );
+  if (repeated) void planner.request("detour");
+}
+
 /** A classroom topic for a path key ("PY:T05") at `depth`, built from its
  * first objective; undefined when the roadmap has no such topic. */
 function pathTopic(key: string, depth = 1): ClassroomTopic | undefined {
@@ -713,9 +822,12 @@ function refreshKnow() {
     pendingIntake = undefined;
     pendingIntakeTopic = undefined;
     document.querySelector<HTMLDialogElement>("#rate-topics")?.close();
-    studySession.requestNext();
+    if (intakeContinues) studySession.requestNext();
   }
 }
+/** Whether a settled intake dialog goes on to Start next (it was opened by
+ * Start next) or only closes (opened from the home's "Tell the tutor"). */
+let intakeContinues = true;
 const know = createKnowBlocks(
   {
     notes: () => intake.notes(),
@@ -766,6 +878,7 @@ const studySession = installStudySession({
   persist: async () => {
     const saved = await persist();
     prefetchCheatSheets();
+    if (saved) replanAfterSave();
     return saved;
   },
   saveError: () => saveError,
@@ -783,11 +896,19 @@ const studySession = installStudySession({
   onQuizTopic: (key) => quizTopic(key),
   onCheatSheet: (key) => void openCheatSheet(key),
   onAddTsTrack: roadmap.tracks.TS ? undefined : () => void addTsTrackNow(),
+  onKnowTopic: (key) => {
+    const topic = topicByKey(key);
+    if (topic) openIntakeDialog(topic, false);
+  },
+  planStatus: () => planner.status(),
 });
 
 // ---- Classroom and self-rating -----------------------------------------------
 
 await intake.load();
+await planner.load();
+replanAfterNote();
+plannedSignature = learnerSignature();
 const classroomSlot = $("#study-classroom-slot");
 const classroom = createClassroom({
   container: classroomSlot,
@@ -797,6 +918,25 @@ const classroom = createClassroom({
   store: classroomStore,
   intake,
   attemptRecord: (t) => attemptRecordFor(topicKey(t)),
+  learnerStyle: () => planner.learnerStyle(),
+  skipIntake: () => !!studyRecord.study.learner?.learningPath?.route,
+  pathTopics: () => {
+    const learner = studyRecord.study.learner;
+    if (!learner?.learningPath) return [];
+    return pathSteps(roadmap, focusOf(learner), learner.learningPath.route)
+      .filter((s) => s.kind === "topic")
+      .map((s) => ({
+        key: s.key,
+        name:
+          roadmapTrack(roadmap, s.key.split(":")[0] as TrackId).topics[
+            s.key.split(":")[1]
+          ] ?? s.key,
+      }));
+  },
+  onDetours: (from, detours) => {
+    void recheckFadedTopics(from, detours);
+    void replanAfterDetours(detours);
+  },
   reducedMotion: () =>
     window.matchMedia("(prefers-reduced-motion: reduce)").matches,
   log: logEvent,
@@ -805,7 +945,11 @@ const classroom = createClassroom({
     delete $("#study-workspace").dataset.lesson;
     studySession.render();
   },
-  onFinished: () => studySession.render(),
+  onFinished: () => {
+    studySession.render();
+    if (studyRecord.study.learner?.learningPath?.route)
+      void planner.request("class");
+  },
   takeQuestion: (_topic) => {
     classroom.close();
     return studySession.startQuestion();
@@ -842,8 +986,9 @@ $<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
   pendingIntakeTopic = undefined;
 });
 const NEW_TO_TOPIC = "I'm new to this topic.";
-function openIntakeDialog(topic: ClassroomTopic) {
+function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const key = topicKey(topic);
+  intakeContinues = continues;
   pendingIntake = key;
   pendingIntakeTopic = topic;
   setText(
@@ -868,6 +1013,49 @@ function openIntakeDialog(topic: ClassroomTopic) {
   const dialog = $<HTMLDialogElement>("#rate-topics");
   if (!dialog.open) dialog.showModal();
 }
+const NEW_TO_ALL = "I'm new to all of this.";
+let backgroundSaving = false;
+function setBackgroundBusy(busy: boolean, message: string) {
+  backgroundSaving = busy;
+  for (const id of ["#background-save", "#background-new", "#background-text"])
+    $<HTMLButtonElement | HTMLTextAreaElement>(id).disabled = busy;
+  setText("#background-status", message);
+}
+function openBackgroundDialog() {
+  const dialog = $<HTMLDialogElement>("#background-dialog");
+  if (!backgroundSaving) setBackgroundBusy(false, "");
+  if (!dialog.open) dialog.showModal();
+}
+async function submitBackground(text: string) {
+  if (backgroundSaving || !text.trim()) return;
+  setBackgroundBusy(true, "Planning your route. This takes a minute or two…");
+  let planned = false;
+  try {
+    planned = await planner.submitBackground(text);
+  } catch (error) {
+    logEvent("background-save-failed", String(error));
+  }
+  if (planned) {
+    setBackgroundBusy(false, "");
+    $<HTMLDialogElement>("#background-dialog").close();
+    studySession.requestNext();
+    return;
+  }
+  setBackgroundBusy(
+    false,
+    "Your note is saved, but the route couldn't be planned right now. Close this to start anyway; the tutor will plan again later.",
+  );
+}
+$("#background-save").onclick = () =>
+  void submitBackground($<HTMLTextAreaElement>("#background-text").value);
+$("#background-new").onclick = () => void submitBackground(NEW_TO_ALL);
+$("#background-close").onclick = () =>
+  $<HTMLDialogElement>("#background-dialog").close();
+$<HTMLDialogElement>("#background-dialog").addEventListener("cancel", (e) => {
+  // Escape must not hide a plan that is still being written.
+  if (backgroundSaving) e.preventDefault();
+});
+
 /** Asked before a new question starts: with the path on, the next contract
  * is met by intake, a class, or straight by its question. */
 async function learnFirstCheck(): Promise<boolean> {
@@ -879,6 +1067,19 @@ async function learnFirstCheck(): Promise<boolean> {
   }
   const learner = studyRecord.study.learner;
   if (!learner) return false;
+  // The first route is planned from the learner's background (§9).
+  if (
+    learner.learningPath &&
+    !learner.learningPath.route &&
+    !contract.review &&
+    planner.canPlan()
+  ) {
+    if (!(await planner.background())) {
+      openBackgroundDialog();
+      return true;
+    }
+    if (planner.status() !== "planning") void planner.request("retry");
+  }
   const key = contractTopicKey(contract);
   const topic =
     contractTopic(roadmap, studyRecord.study, contract) ?? topicByKey(key);

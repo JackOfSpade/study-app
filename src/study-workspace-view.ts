@@ -4,6 +4,7 @@ import {
   START_NEXT_BUTTON,
   learningHomeHtml,
   type HomeView,
+  type PlanStatus,
 } from "./learning-home";
 import type { StudyRecord, Roadmap } from "./model";
 import {
@@ -29,6 +30,10 @@ export interface WorkspaceViewHost {
   onQuizTopic?(key: string): void;
   /** "Read the cheat sheet" on a done topic's key. */
   onCheatSheet?(key: string): void;
+  /** "Tell the tutor what you know about it" on the current topic's key. */
+  onKnowTopic?(key: string): void;
+  /** What the route planner is doing. */
+  planStatus?(): PlanStatus;
 }
 
 /** Study-only presentation and disclosure state; learning mutations stay in the model. */
@@ -61,7 +66,12 @@ export function createStudyWorkspaceView(
     if (!(node instanceof HTMLElement) || !progress.contains(node))
       return undefined;
     if (node.id) return `#${node.id}`;
-    for (const name of ["homeView", "cheatSheet", "quizTopic"] as const) {
+    for (const name of [
+      "homeView",
+      "cheatSheet",
+      "quizTopic",
+      "knowTopic",
+    ] as const) {
       const value = node.dataset[name];
       if (value === undefined) continue;
       const attribute = name.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
@@ -79,6 +89,11 @@ export function createStudyWorkspaceView(
     const cheat = event.target.closest<HTMLElement>("[data-cheat-sheet]");
     if (cheat && progress.contains(cheat)) {
       host?.onCheatSheet?.(cheat.dataset.cheatSheet ?? "");
+      return;
+    }
+    const know = event.target.closest<HTMLElement>("[data-know-topic]");
+    if (know && progress.contains(know)) {
+      host?.onKnowTopic?.(know.dataset.knowTopic ?? "");
       return;
     }
     const quiz = event.target.closest<HTMLElement>("[data-quiz-topic]");
@@ -103,6 +118,7 @@ export function createStudyWorkspaceView(
   function renderHome(studyRecord: StudyRecord) {
     let html = learningHomeHtml(studyRecord, roadmap, homeView, localDate(), {
       offerTsTrack: !!host?.onAddTsTrack,
+      plan: host?.planStatus?.() ?? "idle",
     });
     // Without the TypeScript track there is no path to start, yet the learner
     // still studies: the start button stays beside the "Add" card.

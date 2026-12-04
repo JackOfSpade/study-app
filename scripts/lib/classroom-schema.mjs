@@ -18,6 +18,7 @@ import {
 } from "./lesson-schema.mjs";
 
 export const CLASSROOM_LIMITS = Object.freeze({
+  detours: 3,
   bytes: 64_000,
   slides: Object.freeze([3, 14]),
   blocksPerSlide: 6,
@@ -72,7 +73,7 @@ function blockLines() {
 /** The schema as the model is told it. Numbers come from the limits above so
  * the prompt and the validator cannot drift apart. */
 export const CLASSROOM_FORMAT = [
-  `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"methods":[1-6 distinct teaching methods you used, each one of ${CLASSROOM_METHODS.join(", ")}; the app adds every slide method to it],"reteach"?:[1-3 distinct methods from the same list: the methods the slides that explain the stuck points use; required exactly when payload.attemptRecord has stuck points, and never a method in payload.methodsTried],"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
+  `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"methods":[1-6 distinct teaching methods you used, each one of ${CLASSROOM_METHODS.join(", ")}; the app adds every slide method to it],"reteach"?:[1-3 distinct methods from the same list: the methods the slides that explain the stuck points use; required exactly when payload.attemptRecord has stuck points, and never a method in payload.methodsTried],"detours"?:[at most ${CLASSROOM_LIMITS.detours} of {"topic":the key from payload.pathTopics of the earlier topic the skill belongs to,"skill":string 1-200 naming the skill,"slide":the id of the slide that teaches it}: every missing earlier skill the class teaches as a short detour, one entry per topic; never the class's own topic; omit it when there is no detour or no payload.pathTopics],"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
   `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide may have no blocks (a title slide).`,
   `The script is what the teacher says aloud over the slide, in plain speech: ${CLASSROOM_LIMITS.script[0]}-${CLASSROOM_LIMITS.script[1]} characters once the marks are removed. It is spoken, so write no markdown, no lists, no emoji, and never read code or symbols one by one: say what the code does. Say what is on screen rather than "as you can see". The mark [[show N]] makes block N (0-based index into the slide's blocks) appear at that point in the narration. Put a mark between words, never inside one. Every block index appears exactly once, in increasing order, so a slide with 3 blocks has [[show 0]], [[show 1]] and [[show 2]] once each, in that order. Words before the first mark are spoken over the slide title alone. Never write any other double-bracket sequence.`,
   `A check is a question the teacher asks after the slide's narration. Two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a slide id, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is what a good answer says, in your own words; the learner sees it only after they answer or skip.`,
@@ -89,6 +90,7 @@ const TOPLEVEL = [
   "minutes",
   "methods",
   "reteach",
+  "detours",
   "slides",
 ];
 const FORBIDDEN = [
@@ -335,6 +337,45 @@ function methodsOf(value, name = "methods", most = 6) {
   return out;
 }
 
+/** A path topic key: "PY:T05", "TS:T12", "PE:X07". */
+export const TOPIC_KEY = /^(PY|TS|PE):[TX]\d{2}$/;
+/** The earlier skills a class teaches as a short detour (docs/LEARNING_PATH.md
+ * §3): at most 3, each naming the path topic the skill belongs to, the skill
+ * itself and the slide that teaches it. Which topics exist is checked against
+ * the request by the relay and the app. */
+function detoursOf(value, slides) {
+  if (!Array.isArray(value) || value.length > CLASSROOM_LIMITS.detours)
+    throw bad(`detours must be a list of at most ${CLASSROOM_LIMITS.detours}`);
+  const ids = new Set(slides.map((entry) => entry.id));
+  const out = [];
+  value.forEach((raw, index) => {
+    if (!plain(raw)) throw bad(`detours[${index}] must be an object`);
+    const extra = Object.keys(raw).find(
+      (key) => !["topic", "skill", "slide"].includes(key),
+    );
+    if (extra !== undefined)
+      throw bad(`detours[${index}] has an unknown key "${extra.slice(0, 40)}"`);
+    const topic = own(raw, "topic");
+    if (typeof topic !== "string" || !TOPIC_KEY.test(topic))
+      throw bad(`detours[${index}].topic must be a topic key such as PY:T02`);
+    const skill = lessonText(
+      own(raw, "skill"),
+      `detours[${index}].skill`,
+      1,
+      200,
+    );
+    const at = own(raw, "slide");
+    if (typeof at !== "string" || !ids.has(at))
+      throw bad(
+        `detours[${index}].slide must be the id of the slide that teaches it`,
+      );
+    if (out.some((d) => d.topic === topic))
+      throw bad(`detours names ${topic} twice: one entry per earlier topic`);
+    out.push({ topic, skill, slide: at });
+  });
+  return out;
+}
+
 /** Rebuilds a deck field by field. Throws when a core field breaks a rule;
  * an invalid optional block is dropped with its mark and named in `dropped`. */
 export function normalizeDeck(value) {
@@ -386,6 +427,11 @@ export function normalizeDeck(value) {
     rawReteach === undefined || rawReteach === null
       ? undefined
       : methodsOf(rawReteach, "reteach", 3);
+  const rawDetours = own(value, "detours");
+  const detours =
+    rawDetours === undefined || rawDetours === null
+      ? undefined
+      : detoursOf(rawDetours, slides);
   const deck = {
     v: 1,
     title,
@@ -394,6 +440,7 @@ export function normalizeDeck(value) {
     slides,
     methods,
     ...(reteach ? { reteach } : {}),
+    ...(detours?.length ? { detours } : {}),
   };
   if (
     new TextEncoder().encode(JSON.stringify(deck)).length >

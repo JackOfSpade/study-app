@@ -140,6 +140,20 @@ export interface LearningAttempt {
   parentAttempt?: string;
 }
 export type CareerFocus = "product-feature-owner" | "full";
+/** Why and when an early recheck was asked for. */
+export interface RecheckRequest {
+  at: string;
+  reason: string;
+}
+/** The planner's route through the path: topic keys in order (finished ones
+ * first), the topics to test before teaching, when it was planned and the
+ * sentence that told the learner what changed. Never evidence. */
+export interface PathRoute {
+  order: string[];
+  testFirst: string[];
+  at: string;
+  change?: string;
+}
 export interface TrackState {
   tier: number;
   cleared: number;
@@ -167,7 +181,17 @@ export interface LearnerLedger {
   careerFocus?: CareerFocus;
   /** The learning path overlay: when it started and the completion mark (ISO
    * time) of each step key. Scheduling only, never evidence. */
-  learningPath?: { startedAt: string; completed: Record<string, string> };
+  learningPath?: {
+    startedAt: string;
+    completed: Record<string, string>;
+    /** The adaptive route (docs/LEARNING_PATH.md §9); scheduling only. */
+    route?: PathRoute;
+    /** Early rechecks asked for a finished topic that has faded (a class had
+     * to detour into it, docs/LEARNING_PATH.md §3), by topic key. Scheduling
+     * only: Start next serves that topic's ordinary recheck early, and the
+     * request is met once a recheck on the topic is answered after `at`. */
+    rechecks?: Record<string, RecheckRequest>;
+  };
   /** The full-profile PE cursor saved while a role focus is active. */
   careerFullTrack?: TrackState;
   /** A formal contract issued before a focus switch, valid at this ledger version. */

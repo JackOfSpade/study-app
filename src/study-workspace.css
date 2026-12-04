@@ -888,3 +888,33 @@ dialog.rate-topics {
 .rate-topics-actions {
   margin-top: 16px;
 }
+/* The adaptive route (docs/LEARNING_PATH.md §9). */
+.learning-route-change {
+  margin: 0;
+  max-width: 46ch;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#study-workspace .learning-know {
+  padding: 2px 4px;
+  color: var(--muted);
+  background: transparent;
+  border: 0;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+#background-text {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 160px;
+  padding: 10px 12px;
+  color: var(--ink);
+  background: var(--panel, transparent);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.5;
+  resize: vertical;
+}

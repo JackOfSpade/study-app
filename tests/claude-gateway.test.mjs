@@ -337,6 +337,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
         "classroom",
         "classroom-turn",
         "topic-intake",
+        "plan-path",
       ].map((op) => {
         const p = taskProfile(op, {});
         return [op, `${p.model}/${p.effort}`];
@@ -353,8 +354,10 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       classroom: "opus/high",
       "classroom-turn": "opus/low",
       "topic-intake": "opus/medium",
+      "plan-path": "opus/high",
     },
   );
+  assert.deepEqual(taskProfile("plan-path").stableKeys, ["planPolicy"]);
   assert.equal(taskProfile("topic-intake").timeoutMs, 120_000);
   assert.deepEqual(taskProfile("topic-intake").stableKeys, ["intakePolicy"]);
   assert.deepEqual(taskProfile("classroom-turn").stableKeys, [
@@ -363,6 +366,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
     "classroomPolicy",
     "deck",
     "learnerProfile",
+    "learnerStyle",
   ]);
   assert.deepEqual(taskProfile("generate").review, {
     model: "sonnet",

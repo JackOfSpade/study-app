@@ -13,7 +13,11 @@ import {
   CLASSROOM_TURN_POLICY,
   INTAKE_POLICY,
 } from "../scripts/lib/classroom-policy.mjs";
-import { CLASSROOM_FORMAT } from "../scripts/lib/classroom-schema.mjs";
+import {
+  CLASSROOM_FORMAT,
+  normalizeDeck,
+} from "../scripts/lib/classroom-schema.mjs";
+import { classDetours } from "../src/classroom";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type J = any;
@@ -232,9 +236,15 @@ test("the classroom prompts use the learner's profile when it is present", () =>
   assert.ok(CLASSROOM_POLICY.includes("payload.learnerWords"));
   assert.ok(CLASSROOM_POLICY.includes("supersedes payload.rating"));
   assert.ok(CLASSROOM_TURN_POLICY.includes("payload.learnerProfile"));
-  assert.deepEqual(taskProfile("classroom-turn").stableKeys.slice(-1), [
+  assert.deepEqual(taskProfile("classroom-turn").stableKeys.slice(-2), [
     "learnerProfile",
+    "learnerStyle",
   ]);
+});
+
+test("the classroom prompts use the planner's description of the learner", () => {
+  assert.ok(CLASSROOM_POLICY.includes("payload.learnerStyle"));
+  assert.ok(CLASSROOM_TURN_POLICY.includes("payload.learnerStyle"));
 });
 
 test("cheat-sheet is a registered operation: profile, opening, policy and validator", () => {
@@ -448,4 +458,84 @@ test("a reteach method must be the method of some slide", () => {
       classroomAnswer({ deck: { ...traced, reteach: ["trace-table"] } }),
     ),
   );
+});
+
+test("a class names its detours by path topic, skill and slide; the schema checks their shape", () => {
+  const withDetours = (detours: J) => ({ ...deck(), detours });
+  const good = normalizeDeck(
+    withDetours([{ topic: "PY:T02", skill: "Indexing a list", slide: "idea" }]),
+  ).deck;
+  assert.deepEqual(good.detours, [
+    { topic: "PY:T02", skill: "Indexing a list", slide: "idea" },
+  ]);
+  assert.equal(normalizeDeck(withDetours([])).deck.detours, undefined);
+  const bad: [J, RegExp][] = [
+    [[{ topic: "lists", skill: "x", slide: "idea" }], /topic key/],
+    [[{ topic: "PY:T02", skill: "x", slide: "nope" }], /id of the slide/],
+    [[{ topic: "PY:T02", skill: "", slide: "idea" }], /skill/],
+    [
+      [{ topic: "PY:T02", skill: "x", slide: "idea", why: "y" }],
+      /unknown key "why"/,
+    ],
+    [
+      [
+        { topic: "PY:T02", skill: "x", slide: "idea" },
+        { topic: "PY:T02", skill: "y", slide: "example" },
+      ],
+      /names PY:T02 twice/,
+    ],
+    [
+      ["PY:T01", "PY:T02", "PY:T03", "PY:T04"].map((topic) => ({
+        topic,
+        skill: "x",
+        slide: "idea",
+      })),
+      /at most 3/,
+    ],
+  ];
+  for (const [detours, reason] of bad)
+    assert.throws(() => normalizeDeck(withDetours(detours)), reason);
+  assert.ok(CLASSROOM_FORMAT.includes('"detours"?'));
+  assert.ok(CLASSROOM_POLICY.includes("payload.pathTopics"));
+});
+
+test("the relay accepts a detour only into another topic on the path", () => {
+  const pathTopics = [
+    { key: "PY:T02", name: "Arrays" },
+    { key: "PY:T05", name: "Sliding windows" },
+  ];
+  const topic = { track: "PY", id: "T05", name: "Sliding windows" };
+  const answer = (to: string) =>
+    classroomAnswer({
+      deck: { ...deck(), detours: [{ topic: to, skill: "x", slide: "idea" }] },
+    });
+  assert.doesNotThrow(() =>
+    validateAnswer(classroomJob({ pathTopics, topic }), answer("PY:T02")),
+  );
+  assert.throws(
+    () => validateAnswer(classroomJob({ pathTopics, topic }), answer("PY:T05")),
+    /the class's own topic/,
+  );
+  assert.throws(
+    () => validateAnswer(classroomJob({ pathTopics, topic }), answer("PY:T09")),
+    /not in payload.pathTopics/,
+  );
+  assert.throws(
+    () => validateAnswer(classroomJob({ topic }), answer("PY:T02")),
+    /no payload.pathTopics/,
+  );
+  // The app keeps only detours into another path topic, whatever came back.
+  const d = {
+    ...deck(),
+    detours: [
+      { topic: "PY:T02", skill: "x", slide: "idea" },
+      { topic: "PY:T05", skill: "y", slide: "idea" },
+      { topic: "PY:T09", skill: "z", slide: "idea" },
+    ],
+  };
+  assert.deepEqual(
+    classDetours(d, "PY:T05", pathTopics).map((x) => x.topic),
+    ["PY:T02"],
+  );
+  assert.deepEqual(classDetours(d, "PY:T05", undefined), []);
 });

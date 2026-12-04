@@ -220,6 +220,20 @@ export async function mockClaudeStudy(
     text: "Think of it as a **counter** that only goes up.",
     section: "idea",
   });
+  let planReply: (body: any) => object | Promise<object> = (body) => ({
+    requestId: body.payload.requestId,
+    order: body.payload.topics
+      .filter((t: any) => !t.done)
+      .map((t: any) => t.key),
+    testFirst: [],
+    learner: {
+      summary: "Knows some Python; new to TypeScript.",
+      works: ["short worked examples"],
+      struggles: [],
+    },
+    change: "Your route is planned from your background.",
+    rationale: "Synthetic fixture route.",
+  });
   const forced: any[] = [];
   let questionFields: object = {};
   let respond: (body: any) => object | Promise<object> = () => ({
@@ -278,6 +292,7 @@ export async function mockClaudeStudy(
         },
       });
     }
+    if (body.operation === "plan-path") return json(await planReply(body));
     if (body.operation === "classroom")
       return json({
         requestId: body.payload.requestId,
@@ -355,6 +370,11 @@ export async function mockClaudeStudy(
       calls.filter((call) => call.operation === "classroom"),
     intakeCalls: () =>
       calls.filter((call) => call.operation === "topic-intake"),
+    planCalls: () => calls.filter((call) => call.operation === "plan-path"),
+    /** Choose the route planner's next answers. */
+    replyPlan(fn: (body: any) => object | Promise<object>) {
+      planReply = fn;
+    },
     classroomTurnCalls: () =>
       calls.filter((call) => call.operation === "classroom-turn"),
     chatCalls: () => calls.filter((call) => call.operation === "lesson-chat"),

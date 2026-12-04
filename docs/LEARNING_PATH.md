@@ -1,6 +1,7 @@
 # The learning path
 
-Status: **design draft, 2026-12-03, for review. Nothing here is built yet.**
+Status: built 2026-12-03. The adaptive route (§9) was added on 2026-12-04: the order of §5 is now only the starting
+route, and an AI planner re-plans it from the learner's own evidence.
 
 This replaces the skill map and the "Continue learning" bar with one numbered path through all three tracks (Python,
 TypeScript, Product engineering). The learner goes from top to bottom. The tiers, the track ratio and the tier-lead
@@ -28,20 +29,27 @@ place of Start next.
 ## 2. Inside one topic
 
 ```
+First Start next on the path
+  └─ Background: "Tell the tutor about your background" (once; one-click "I'm new to all of this")
+       └─ The planner writes the first route (§9)
+
 Start next
-  └─ Intake: "Tell the tutor what you know" (opens automatically the first time; one-click "I'm new to this")
-       ├─ Says they know it well ──────────────► Test (test out)
-       └─ Otherwise ──► Tailored lesson ──────► Test
+  ├─ The route marks the topic "test first" (or its note says they know it well) ─► Test (test out)
+  └─ Otherwise ──► Tailored lesson ──────► Test
                                                  ├─ All passed on their own ─► Topic done ─► Cheat sheet written
                                                  └─ Not all passed ─► Attempt record updated
                                                                        ─► Next tailored lesson (gaps only) ─► Test (new variations)
 ```
 
-**Intake.** The existing free-text `topic-intake` note and profile. It shapes lessons and is never evidence. It opens
-automatically for any topic that has no note yet, which at launch is every topic.
+**Background.** One free-text note about the learner's whole background, asked once when the path first runs. The
+planner reads it as a first guess for every topic (§9). It is never evidence.
 
-**Test out.** If the intake profile says the learner knows the topic, there is no lesson. They go straight to the
-test. Passing completes the topic. Failing starts the lesson, tailored to what the test showed.
+**Topic notes.** The existing free-text `topic-intake` note and profile. It shapes lessons and is never evidence.
+Since 2026-12-04 it is optional: the home screen offers "Tell the tutor what you know about it" for the current topic,
+and it opens on its own only when there is no route yet (Claude not connected, or the first plan failed).
+
+**Test out.** If the route marks a topic "test first", or its note says the learner knows it well, there is no lesson.
+They go straight to the test. Passing completes the topic. Failing starts the lesson, tailored to what the test showed.
 
 **Lesson.** The existing classroom (narrated slides, whiteboard, raised hand). It is built in this order, because
 research on teaching programming finds that reading and tracing code before writing it works better (see §6):
@@ -82,9 +90,16 @@ Rules:
 - **Just-enough detours.** If the likely cause is a missing basic ("sorting, but doesn't know what a list is"), the
   next lesson teaches that basic only as far as this topic needs, then returns to the topic. A detour does not
   complete the basic's own topic. If the basic belongs to a topic already done, it has faded: that topic also gets a
-  recheck under Review.
-- **Detours feed back into the order.** Repeated detours to the same basic mean the path order is wrong there. The
-  app records them, so the order can be fixed instead of patched.
+  recheck under Review. The app asks for it as `learningPath.rechecks[topic]` (scheduling only, like the completion
+  marks): Start next serves that topic's ordinary recheck early, under the same "never three rechecks in a row" rule,
+  and the review record itself is never changed, so the recheck counts toward retention exactly as a scheduled one
+  would. The request is met once a recheck on the topic is answered, and a later detour can ask again.
+- **Detours feed back into the order.** Every class names the detours it teaches (`deck.detours`: the path topic
+  the skill belongs to, the skill, and the slide that teaches it; the relay checks the topic is on the path and is not
+  the class's own). The app appends them to a detour log in `study-classroom`, outside the save, and the route
+  planner sees, per topic, how many classes detoured into it, from which topics and for which skills (§9). A second
+  detour into the same topic re-plans the route at once: an unfinished topic moves earlier, and a finished one that
+  has faded gets its early recheck (above) and is named in the learner description so every class reinforces it.
 - **Suggest a break, never force one.** Research on "wheel-spinning" (§6) finds that struggling learners who keep
   retrying in quick succession are the ones who don't get there. After two lessons in a row with no progress on the same
   gap, the app suggests coming back tomorrow. The topic stays current and the learner can carry on.
@@ -334,9 +349,10 @@ Sources:
 
 ## 7. How it fits the app
 
-- **The path** is a fixed list in app code (for example `src/learning-path.ts`), checked by a unit test: every TS
+- **The path** starts as the fixed list in `src/learning-path.ts` (`PATH_ORDER`), checked by a unit test: every TS
   prerequisite comes before the PE topic that needs it, every active topic appears once, and every milestone covers
-  only topics before it.
+  only topics before it. Once the planner has written a route (§9), the route's order replaces it, under the same
+  rules, checked in code (`src/path-route.ts`).
 - **Topic status is derived from the ledger**: a topic is done when every path objective in it has its D1 and D2
   cells (up to its effective target) at `P`. The saved record stays the single source of truth for evidence.
 - **Path position** is a separate, scheduling-only field on the learner record, `learningPath` (`startedAt` and the
@@ -364,3 +380,66 @@ Sources:
    block; the final milestone is sized separately (2026-12-03).
 3. **No "this felt out of order" button.** The learner reports order problems directly; the app only records
    repeated detours (2026-12-03).
+4. **The route adapts (2026-12-04).** The app teaches one person, so the order is tailored to them as far as the
+   prerequisites allow, and re-planned as their results come in (§9). The fixed order of §5 is only the starting
+   route. Model and effort for the planner are chosen by reasoning for now and measured once the app is finished.
+
+## 9. The adaptive route
+
+The app teaches one learner. Nothing forces one order on everyone, and how someone learns only shows once they start,
+so the route is planned for this learner and re-planned as they go. What stays fixed is the destination: the pinned
+curriculum's topics and objectives, what "topic done" means (§2), and the hard prerequisites below. Everything about
+the way there can change.
+
+### What the planner decides
+
+A `plan-path` AI call (Opus high, chosen by reasoning, not yet measured) returns:
+
+| Field       | Meaning                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| `order`     | Every unfinished topic on the path, in the order to learn them.                                             |
+| `testFirst` | Topics the evidence says the learner probably knows: Start next goes straight to the test (test out).       |
+| `learner`   | How this learner learns: a short summary, what works, what doesn't. Every class is tailored with it.        |
+| `change`    | One plain sentence for the learner when the route changed ("Moved trees earlier: your recursion is solid"). |
+
+### What it reads
+
+- the background note and every topic note's profile (self-report: a first guess, never proof);
+- per topic: done or not, cells passed and still open at D1 and D2, tests taken, the attempt record's stuck and
+  improving points with the latest assessment of each, rechecks due or failed, and the detours other classes made
+  into it (§3);
+- class results: which check questions went right and which methods were tried;
+- the current route and the step in progress, and what triggered this plan.
+
+### When it re-plans
+
+- once, when the background note is saved (Start next waits for this first route, with a fallback to §5's order);
+- after every save that changed the learner's record (a test or recheck result);
+- after a topic note is saved or a class finishes;
+- at once, when a class records a second detour into the same topic.
+
+Requests are coalesced: one plan runs at a time, and anything that arrives meanwhile triggers one more plan after it.
+Plans after the first run in the background; Start next never waits for them.
+
+### Rules checked in code
+
+The planner proposes; `src/path-route.ts` checks, and the route is used straight away with no review step. A reply
+that breaks a rule is sent back once with the reason (in the relay); if it still fails, the previous route stays.
+
+- `order` holds every unfinished active topic exactly once and nothing else.
+- Hard prerequisites come first. Python: T01 before every other Python topic; T02 before T03, T04, T05, T06 and T08;
+  T04 before T05; T09 before T10 and T13; T10 before T11 and T12; T03 and T06 before T12; T03 before T13; T08 and T13
+  before T14. TypeScript keeps T01 → T14. Product engineering: every TS topic in `peDependencies` before the PE topic
+  that needs it; PE T10 and T11 before T19; PE T05, T06 and T07 before X07. PY T16 is always the last topic. A
+  finished topic counts as already before everything.
+- **The step in progress stays.** If the current topic has a test or a class under way, it stays first.
+- Milestones are placed by code, not the planner: after the 8th, 16th, 24th, 32nd and 40th topic, and the final
+  milestone at the end, so each covers what came before it in this learner's route.
+- Finished topics keep their place at the front; a completion mark is never moved or removed.
+
+### What it never does
+
+The route is scheduling only, like `learningPath.completed`. It never marks a topic done, never grants or removes
+evidence, and a "test first" topic is still only done when its test is passed. The background note and the learner
+summary live in the classroom database, outside the save; the route itself (`learningPath.route`) is saved with the
+learner record so the scheduler can read it.

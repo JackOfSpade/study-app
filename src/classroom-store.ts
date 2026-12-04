@@ -19,6 +19,8 @@ import {
   type TopicProfile,
 } from "./classroom-types";
 import { normalizeSheet } from "../scripts/lib/cheat-sheet-schema.mjs";
+import { PLAN_LIMITS } from "../scripts/lib/path-plan.mjs";
+import type { LearnerStyle } from "../scripts/lib/path-plan.mjs";
 import { cleanProfile } from "./classroom-intake";
 import { isRecord } from "./records";
 import { ALL_TRACKS } from "./tracks";
@@ -28,7 +30,9 @@ const DECKS = "decks",
   RATINGS = "ratings",
   NOTES = "notes",
   METHODS = "methods",
-  SHEETS = "sheets";
+  SHEETS = "sheets",
+  LEARNER = "learner",
+  DETOURS = "detours";
 
 type ValidateDeck = (deck: unknown) => ClassroomDeck | undefined;
 
@@ -250,12 +254,90 @@ export function validNoteRecord(value: unknown): NoteRecord | undefined {
   };
 }
 
+/** The learner's background note (docs/LEARNING_PATH.md §9). */
+export interface BackgroundRecord {
+  key: "background";
+  text: string;
+  at: string;
+}
+/** How the learner learns, as the route planner last described it. */
+export interface StyleRecord {
+  key: "style";
+  style: LearnerStyle;
+  at: string;
+}
+
+/** One detour a class taught: from the class's topic to an earlier skill of
+ * another path topic (docs/LEARNING_PATH.md §3). Append-only. */
+export interface DetourRecord {
+  key: string;
+  from: string;
+  to: string;
+  skill: string;
+  at: string;
+}
+const TOPIC_KEY = /^(PY|TS|PE):[TX]\d{2}$/;
+/** A clean copy of a stored detour, or undefined. */
+export function validDetourRecord(value: unknown): DetourRecord | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, from, to, skill, at } = value;
+  if (
+    !str(key, LIMITS.key, 1) ||
+    typeof from !== "string" ||
+    !TOPIC_KEY.test(from) ||
+    typeof to !== "string" ||
+    !TOPIC_KEY.test(to) ||
+    !str(skill, 200, 1) ||
+    !str(at, 64, 1)
+  )
+    return undefined;
+  return { key, from, to, skill, at };
+}
+
+/** A clean copy of a stored background note, or undefined. */
+export function validBackgroundRecord(
+  value: unknown,
+): BackgroundRecord | undefined {
+  if (!isRecord(value) || value.key !== "background") return undefined;
+  const { text, at } = value;
+  if (!str(text, PLAN_LIMITS.background, 1) || !str(at, 64, 1))
+    return undefined;
+  return { key: "background", text, at };
+}
+const textList = (v: unknown) =>
+  Array.isArray(v) &&
+  v.length <= PLAN_LIMITS.list.items &&
+  v.every((x) => str(x, PLAN_LIMITS.list.text[1], 1))
+    ? (v as string[])
+    : undefined;
+/** A clean copy of a stored learner description, or undefined. */
+export function validStyleRecord(value: unknown): StyleRecord | undefined {
+  if (!isRecord(value) || value.key !== "style" || !isRecord(value.style))
+    return undefined;
+  const { summary, works, struggles } = value.style;
+  const w = textList(works),
+    s = textList(struggles);
+  if (
+    !str(summary, PLAN_LIMITS.summary[1], 1) ||
+    !w ||
+    !s ||
+    !str(value.at, 64, 1)
+  )
+    return undefined;
+  return {
+    key: "style",
+    style: { summary, works: [...w], struggles: [...s] },
+    at: value.at as string,
+  };
+}
+
 /** The current database: decks and ratings (version 1), notes (version 2),
- * and the method history and cheat sheets (version 3). An upgrade only
- * creates the stores that are missing, so every earlier row is kept. */
+ * the method history and cheat sheets (version 3), the learner's background
+ * and description (version 4), and the detour log (version 5). An upgrade
+ * only creates the stores that are missing, so every earlier row is kept. */
 function openDb(idb: Pick<IDBFactory, "open">) {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = idb.open(CLASSROOM_DB, 3);
+    const req = idb.open(CLASSROOM_DB, 5);
     let failed = false;
     const fail = (error: unknown) => {
       failed = true;
@@ -263,7 +345,15 @@ function openDb(idb: Pick<IDBFactory, "open">) {
     };
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of [DECKS, RATINGS, NOTES, METHODS, SHEETS])
+      for (const name of [
+        DECKS,
+        RATINGS,
+        NOTES,
+        METHODS,
+        SHEETS,
+        LEARNER,
+        DETOURS,
+      ])
         if (!db.objectStoreNames.contains(name))
           db.createObjectStore(name, { keyPath: "key" });
     };
@@ -464,6 +554,62 @@ export function createClassroomStore(
     async putSheet(record: SheetRecord): Promise<void> {
       const value = structuredClone(record);
       await putRow(SHEETS, record.key, value);
+    },
+    /** Appends the detours one class taught. */
+    async addDetours(
+      from: string,
+      detours: { topic: string; skill: string }[],
+    ): Promise<DetourRecord[]> {
+      const at = now();
+      const rows = detours.map((d, i) => ({
+        key: `${from}|${d.topic}|${at}|${i}`,
+        from,
+        to: d.topic,
+        skill: d.skill,
+        at,
+      }));
+      for (const row of rows) await putRow(DETOURS, row.key, { ...row });
+      return rows;
+    },
+    /** Every recorded detour, oldest first; invalid rows read as missing. */
+    async detours(): Promise<DetourRecord[]> {
+      const rows = await transact<unknown[]>(
+        DETOURS,
+        "readonly",
+        (store, collect) => {
+          const req = store.getAll();
+          req.onsuccess = () => collect(req.result as unknown[]);
+        },
+        [],
+      );
+      return rows
+        .map(validDetourRecord)
+        .filter((r): r is DetourRecord => !!r)
+        .sort((a, b) => a.at.localeCompare(b.at) || a.key.localeCompare(b.key));
+    },
+    async background(): Promise<BackgroundRecord | undefined> {
+      return validBackgroundRecord(await getRow(LEARNER, "background"));
+    },
+    async putBackground(text: string): Promise<BackgroundRecord> {
+      const record: BackgroundRecord = {
+        key: "background",
+        text: text.trim().slice(0, PLAN_LIMITS.background),
+        at: now(),
+      };
+      await putRow(LEARNER, record.key, { ...record });
+      return record;
+    },
+    async learnerStyle(): Promise<StyleRecord | undefined> {
+      return validStyleRecord(await getRow(LEARNER, "style"));
+    },
+    async putLearnerStyle(style: LearnerStyle): Promise<StyleRecord> {
+      const record: StyleRecord = {
+        key: "style",
+        style: structuredClone(style),
+        at: now(),
+      };
+      await putRow(LEARNER, record.key, structuredClone(record));
+      return record;
     },
   };
 }

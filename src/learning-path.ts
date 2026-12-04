@@ -7,6 +7,8 @@ import type {
 } from "./learning-model";
 import type { Objective, Roadmap } from "./model";
 import { baselineReviewSuspended } from "./observation-validity";
+import type { PathRoute } from "./learning-model";
+import { routeTopicOrder, withMilestones } from "./path-route";
 
 type PathTrack = "PY" | "PE" | "TS";
 export type PathStep =
@@ -60,21 +62,41 @@ const topicObjectives = (
   );
 };
 
-/** The steps for this roadmap and focus, in order. */
-export function pathSteps(
-  r: Roadmap,
-  focus: CareerFocus | undefined,
-): PathStep[] {
+/** The starting order of §5 for this focus, milestones included. */
+function defaultKeys(focus: CareerFocus | undefined) {
   const keys: string[] = [];
   for (const key of PATH_ORDER) {
     if (key === "PY:T16" && !roleFocused(focus)) keys.push(...FULL_EXTRA, key);
     else keys.push(key);
   }
+  return keys;
+}
+const isMilestoneKey = (key: string) => /^M\d$/.test(key);
+
+/** The topic keys on the path for this focus, in the starting order. */
+export function pathTopicKeys(r: Roadmap, focus: CareerFocus | undefined) {
+  return defaultKeys(focus).filter(
+    (key) => !isMilestoneKey(key) && topicObjectives(r, focus, key).length > 0,
+  );
+}
+
+/** The steps for this roadmap and focus, in order: the saved route's order
+ * when there is one (§9), else the starting order of §5. */
+export function pathSteps(
+  r: Roadmap,
+  focus: CareerFocus | undefined,
+  route?: PathRoute,
+): PathStep[] {
+  let keys = defaultKeys(focus);
+  if (route) {
+    const active = pathTopicKeys(r, focus);
+    keys = withMilestones(routeTopicOrder(active, active, route));
+  }
   const steps: PathStep[] = [];
   const seen: string[] = [];
   let since: string[] = [];
   for (const key of keys) {
-    if (/^M\d$/.test(key)) {
+    if (isMilestoneKey(key)) {
       const index = Number(key.slice(1));
       steps.push({
         kind: "milestone",
@@ -197,9 +219,47 @@ const stepDone = (r: Roadmap, l: LearnerLedger, step: PathStep) =>
 export function markPathCompletions(r: Roadmap, l: LearnerLedger, at: string) {
   const path = l.learningPath;
   if (!path) return;
-  for (const step of pathSteps(r, focusOf(l)))
+  for (const step of pathSteps(r, focusOf(l), l.learningPath?.route))
     if (!path.completed[step.key] && stepDone(r, l, step))
       path.completed[step.key] = at;
+}
+
+const topicKeyOfId = (id: string) => `${id.split(":")[0]}:${topicOf(id)}`;
+
+/** The topics with an early recheck still waiting, oldest request first: no
+ * recheck on the topic has been answered (served) since it was asked for. */
+export function pendingRechecks(l: LearnerLedger): string[] {
+  const asked = l.learningPath?.rechecks ?? {};
+  return Object.entries(asked)
+    .filter(
+      ([key, request]) =>
+        !l.attempts.some(
+          (a) =>
+            a.status === "served" &&
+            a.contract.review &&
+            a.startedAt >= request.at &&
+            a.contract.objectiveIds.some((id) => topicKeyOfId(id) === key),
+        ),
+    )
+    .sort((a, b) => a[1].at.localeCompare(b[1].at))
+    .map(([key]) => key);
+}
+
+/**
+ * Asks for an early recheck of a finished topic that has faded (a class had
+ * to detour into it). Only a topic with a completion mark is rechecked, and a
+ * request still waiting is kept as it is. Returns whether one was added.
+ */
+export function requestRecheck(
+  l: LearnerLedger,
+  key: string,
+  reason: string,
+  at: string,
+): boolean {
+  const path = l.learningPath;
+  if (!path?.completed[key] || pendingRechecks(l).includes(key)) return false;
+  (path.rechecks ??= {})[key] = { at, reason: reason.slice(0, 300) };
+  return true;
 }
 
 /** Start the learning path; the TypeScript track must be on the roadmap. */
@@ -213,7 +273,9 @@ export function enableLearningPath(r: Roadmap, l: LearnerLedger, at: string) {
 /** The first step without a completion mark. */
 export function currentPathStep(r: Roadmap, l: LearnerLedger) {
   const completed = l.learningPath?.completed ?? {};
-  return pathSteps(r, focusOf(l)).find((s) => !completed[s.key]);
+  return pathSteps(r, focusOf(l), l.learningPath?.route).find(
+    (s) => !completed[s.key],
+  );
 }
 
 export type PathTargetResult = { id: string; depth: number; review: boolean };
@@ -269,29 +331,41 @@ export function pathTarget(
   served: LearningAttempt[],
 ): PathTargetResult | undefined {
   const focus = focusOf(l),
-    steps = pathSteps(r, focus),
+    steps = pathSteps(r, focus, l.learningPath?.route),
     today = localDate(at);
   const lastTwo = served.slice(-2);
   if (!(lastTwo.length === 2 && lastTwo.every((a) => a.contract.review))) {
     const onPath = new Set(
       steps.filter((s) => s.kind === "topic").map((s) => s.key),
     );
-    const due = Object.values(l.reviews)
-      .filter((v) => {
-        const [track, rest] = v.objectiveId.split(":");
-        const o = trackObjectives(r, track).find((x) => x.id === v.objectiveId);
-        return (
-          !!rest &&
-          !!o &&
-          onPath.has(`${track}:${topicOf(v.objectiveId)}`) &&
-          effectiveTarget(o, focus) >= v.depth &&
-          v.due <= today &&
-          !baselineReviewSuspended(r, l, v) &&
-          (!roleFocused(focus) || focusReviewEligible(r, l, v))
-        );
-      })
-      .sort((a, b) => a.due.localeCompare(b.due))[0];
+    const servable = Object.values(l.reviews).filter((v) => {
+      const [track, rest] = v.objectiveId.split(":");
+      const o = trackObjectives(r, track).find((x) => x.id === v.objectiveId);
+      return (
+        !!rest &&
+        !!o &&
+        onPath.has(`${track}:${topicOf(v.objectiveId)}`) &&
+        effectiveTarget(o, focus) >= v.depth &&
+        !baselineReviewSuspended(r, l, v) &&
+        (!roleFocused(focus) || focusReviewEligible(r, l, v))
+      );
+    });
+    const byDue = (a: { due: string }, b: { due: string }) =>
+      a.due.localeCompare(b.due);
+    const due = servable.filter((v) => v.due <= today).sort(byDue)[0];
     if (due) return { id: due.objectiveId, depth: due.depth, review: true };
+    // A faded topic's recheck, asked for early (§3): its ordinary review,
+    // served before it is due. The review record itself is not changed.
+    for (const key of pendingRechecks(l)) {
+      const early = servable
+        .filter(
+          (v) =>
+            `${v.objectiveId.split(":")[0]}:${topicOf(v.objectiveId)}` === key,
+        )
+        .sort(byDue)[0];
+      if (early)
+        return { id: early.objectiveId, depth: early.depth, review: true };
+    }
   }
   const completed = l.learningPath?.completed ?? {};
   // A step whose cells are all met (marks not yet written) is passed over.
@@ -335,13 +409,14 @@ export interface PathOverviewStep {
 /** The numbered path with each step's status, for the read-only curriculum view. */
 export function pathOverview(r: Roadmap, l: LearnerLedger, today: string) {
   const completed = l.learningPath?.completed ?? {};
-  const steps = pathSteps(r, focusOf(l));
+  const steps = pathSteps(r, focusOf(l), l.learningPath?.route);
   const current = steps.find((s) => !completed[s.key])?.key;
   const dueIds = new Set(
     Object.values(l.reviews)
       .filter((v) => v.due <= today)
       .map((v) => v.objectiveId),
   );
+  const rechecking = new Set(pendingRechecks(l));
   const out: PathOverviewStep[] = steps.map((s) => {
     const marked = !!completed[s.key];
     return {
@@ -352,7 +427,8 @@ export function pathOverview(r: Roadmap, l: LearnerLedger, today: string) {
       gap: marked && !stepDone(r, l, s),
       reviewDue:
         s.kind === "topic" &&
-        pathObjectives(r, l, s).some((o) => dueIds.has(o.id)),
+        (rechecking.has(s.key) ||
+          pathObjectives(r, l, s).some((o) => dueIds.has(o.id))),
     };
   });
   const done = out.filter((s) => s.status === "done").length;
