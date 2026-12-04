@@ -47,7 +47,7 @@ const STATUS_NAMES = {
 } as const;
 
 /** The card offered while the roadmap has no TypeScript part. */
-const ADD_TS_TRACK_CARD = `<section class="study-add-track" aria-labelledby="study-add-track-title"><h2 id="study-add-track-title">Add the TypeScript track</h2><p>TypeScript is taught from scratch, topic by topic, with a class before each check. Product-engineering tasks that need TypeScript wait until it is taught. Nothing changes until you review and adopt it.</p><button type="button" id="study-add-track-review" data-add-track-review>Review the TypeScript track</button></section>`;
+const ADD_TS_TRACK_CARD = `<section class="study-add-track" aria-labelledby="study-add-track-title"><h2 id="study-add-track-title">Add the TypeScript track</h2><p>Learn TypeScript and React from scratch, one topic at a time, with a class before each check. Your Python and product-engineering progress stays exactly as it is.</p><button type="button" id="study-add-track-button" data-add-track>Add the TypeScript track</button><p id="study-add-track-status" class="muted" role="status"></p></section>`;
 
 export const START_NEXT_BUTTON = `<button type="button" id="study-next" class="study-primary learning-start">Start next</button>`;
 const backButton = `<button type="button" class="learning-back" data-home-view="home">← Back to home</button>`;

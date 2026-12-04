@@ -40,7 +40,7 @@ test("without the TS track only the add card shows", async () => {
   delete (noTs.tracks as Record<string, unknown>).TS;
   const html = learningHomeHtml(record(l), noTs, "home", today, opts);
   assert.match(html, /Add the TypeScript track/);
-  assert.match(html, /data-add-track-review/);
+  assert.match(html, /data-add-track\b/);
   assert.doesNotMatch(html, /id="study-next"/);
   assert.doesNotMatch(html, /data-home-view/);
 });

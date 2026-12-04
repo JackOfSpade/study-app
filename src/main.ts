@@ -1,4 +1,6 @@
 import { composeRoadmap } from "./roadmap-ts";
+import { addTsTrack } from "./add-ts-track";
+import tsPart from "./curriculum-parts/ts-track.md?raw";
 import {
   checkBridge,
   ensureProblem,
@@ -39,7 +41,7 @@ import { executionText } from "./execution-presentation";
 import studyShell from "./study-shell.html?raw";
 import { escapeHtml as escape } from "./html";
 import { createInspector } from "./inspector-panel";
-import { encounterKey } from "./learner";
+import { encounterKey, localDate } from "./learner";
 import type { KnowledgeGapRecord } from "./knowledge-probe";
 import { createLessons } from "./lesson";
 import { createLessonSurface, type LessonSurface } from "./lesson-surface";
@@ -731,6 +733,31 @@ const know = createKnowBlocks(
   },
   refreshKnow,
 );
+/** The home card's "Add the TypeScript track": built, checked and adopted
+ * locally, then saved. The page reloads so every view picks up the track. */
+let addingTsTrack = false;
+async function addTsTrackNow() {
+  if (addingTsTrack) return;
+  addingTsTrack = true;
+  const button = document.querySelector<HTMLButtonElement>("[data-add-track]");
+  if (button) button.disabled = true;
+  setText("#study-add-track-status", "Adding the TypeScript track…");
+  try {
+    await addTsTrack(studyRecord, roadmap, { tsPart, today: localDate() });
+    await persistOrThrow("Saving the TypeScript track failed");
+    location.reload();
+  } catch (err) {
+    addingTsTrack = false;
+    const current =
+      document.querySelector<HTMLButtonElement>("[data-add-track]");
+    if (current) current.disabled = false;
+    setText(
+      "#study-add-track-status",
+      `Couldn't add the track: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+}
+
 const studySession = installStudySession({
   studyRecord: () => studyRecord,
   get roadmap() {
@@ -755,12 +782,7 @@ const studySession = installStudySession({
   beforeNewQuestion: learnFirstCheck,
   onQuizTopic: (key) => quizTopic(key),
   onCheatSheet: (key) => void openCheatSheet(key),
-  onAddTsTrack: roadmap.tracks.TS
-    ? undefined
-    : () => {
-        openPanel("inspector", "#inspector-title");
-        void renderInspector.reviewTsTrack();
-      },
+  onAddTsTrack: roadmap.tracks.TS ? undefined : () => void addTsTrackNow(),
 });
 
 // ---- Classroom and self-rating -----------------------------------------------

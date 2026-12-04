@@ -72,7 +72,7 @@ export function createStudyWorkspaceView(
 
   progress.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest("[data-add-track-review]")) {
+    if (event.target.closest("[data-add-track]")) {
       host?.onAddTsTrack?.();
       return;
     }

@@ -1,7 +1,4 @@
 import { BREADTH_TRACKS } from "./tracks";
-import tsPart from "./curriculum-parts/ts-track.md?raw";
-import { localDate } from "./learner";
-import { buildTsTrackCandidate } from "./ts-track-candidate";
 /**
  * The learning-continuity inspector: readiness, recorded knowledge, topic
  * switches, environment observations, roadmap review and adoption, saved
@@ -50,7 +47,6 @@ interface InspectorHost {
 /** Returns the function that rebuilds the inspector from the current record. */
 export function createInspector(host: InspectorHost) {
   let roadmap = host.roadmap;
-  let reviewTsTrackNow: () => Promise<void> = async () => {};
   /** The curriculum's eligible work, or nothing while a gate refuses it. */
   function eligibleNow() {
     try {
@@ -171,16 +167,6 @@ export function createInspector(host: InspectorHost) {
         for (const control of controls) control.disabled = false;
       }
     };
-    const reviewTsTrack = () =>
-      runReview(async (local) =>
-        buildTsTrackCandidate({ local, tsPart, today: localDate() }),
-      );
-    reviewTsTrackNow = async () => {
-      const section = $<HTMLDetailsElement>("#roadmap-review-section");
-      section.open = true;
-      section.scrollIntoView?.({ block: "start" });
-      await reviewTsTrack();
-    };
     $<HTMLInputElement>("#roadmap-review-file").onchange = async () => {
       const input = $<HTMLInputElement>("#roadmap-review-file");
       const file = input.files?.[0];
@@ -192,7 +178,7 @@ export function createInspector(host: InspectorHost) {
       }, [input]);
       input.value = "";
     };
-    /** The review both the file upload and the TypeScript card run. */
+    /** The review of an uploaded roadmap file. */
     async function reviewCandidate(
       candidate: string,
       local: string,
@@ -344,10 +330,5 @@ export function createInspector(host: InspectorHost) {
         ),
       );
   }
-  /** Opens the roadmap review section and reviews the TypeScript track. */
-  const reviewTsTrack = async () => {
-    render();
-    await reviewTsTrackNow();
-  };
-  return Object.assign(render, { reviewTsTrack });
+  return render;
 }

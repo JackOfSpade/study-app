@@ -1,7 +1,7 @@
 # The TypeScript track
 
 Status: **built, 2026-12-03.** The app supports the track and offers to add it from the skill map ("Add the
-TypeScript track"). It reaches the learner's roadmap only when they review and adopt that revision. The pinned
+TypeScript track"), and one click adds it: no review or Adopt step (`src/add-ts-track.ts`). The pinned
 repository roadmap is unchanged. The TS part the app ships is `src/curriculum-parts/ts-track.md`; the reasoning
 behind its text is in [drafts/typescript-track-roadmap.md](drafts/typescript-track-roadmap.md).
 
@@ -179,9 +179,12 @@ parser, so the app work comes **before** the upload. In order:
    - the shared-progress rows are added;
    - the merge rules and the PY and PE blocks stay byte-identical.
 
-   The revision then goes through the same review, reconciliation and explicit "Adopt" as an uploaded file. Nothing
-   changes until the learner adopts it. The intro table outside `SHARED_PROGRESS` is left as it is, because the
-   adoption check allows no other change outside the TS part.
+   The click adds it at once (`src/add-ts-track.ts`, decided 2026-12-04: setup the app can do needs no learner
+   review). The app-built revision still passes every local check an uploaded file gets (direct descent, protected
+   blocks byte-identical, active work unchanged, integrity), is recorded as a local `study-mode` reconciliation with
+   a backup of the previous ledger, and is adopted and saved. No AI call is made. The page then reloads so every view
+   picks up the track. The intro table outside `SHARED_PROGRESS` is left as it is, because the adoption check
+   allows no other change outside the TS part.
 
 **Adopted tracks are extensions of the source.** The bundled pinned roadmap stays the curriculum source: the
 learner's ledger is bound to its checksum, and its integrity checks are unchanged. Adopting TS stores the TS part's

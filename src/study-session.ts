@@ -40,7 +40,7 @@ interface StudySessionHost {
   /** Asked before a new question starts; true means the host took over (it
    * shows its own card) and no question should start now. */
   beforeNewQuestion?(): Promise<boolean>;
-  /** Opens the roadmap review for the TypeScript track (the home's Add card). */
+  /** Adds the TypeScript track (the home's Add card). */
   onAddTsTrack?(): void;
   /** "Quiz me" on a done topic ("PY:T05"). */
   onQuizTopic?(key: string): void;

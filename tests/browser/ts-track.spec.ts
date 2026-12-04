@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { mockClaudeStudy, waitForStudyApp } from "./study-harness";
 
-test("the skill map offers the TypeScript track and reviews it locally as revision 10", async ({
+test("the home's Add button adds the TypeScript track in one click, locally", async ({
   page,
 }) => {
   const study = await mockClaudeStudy(page);
@@ -21,26 +21,26 @@ test("the skill map offers the TypeScript track and reviews it locally as revisi
   await expect(
     card.getByRole("heading", { name: "Add the TypeScript track" }),
   ).toBeVisible();
-  await expect(card).toContainText("Nothing changes until you review");
   await expect(home.locator('[data-track="TS"]')).toHaveCount(0);
   const before = study.calls.length;
   const seen = apiRequests.length;
 
-  await card
-    .getByRole("button", { name: "Review the TypeScript track" })
-    .click();
+  await card.getByRole("button", { name: "Add the TypeScript track" }).click();
 
-  // The inspector opens on the roadmap section and shows the review output.
-  const section = page.locator("#roadmap-review-section");
-  await expect(section).toHaveJSProperty("open", true);
-  const output = page.locator("#roadmap-review-result");
-  await expect(output).toContainText("revision 10", { timeout: 30_000 });
-  await expect(output).toContainText("direct-descendant");
-  await expect(output).not.toContainText("Review rejected");
-  await expect(page.locator("#roadmap-adoption-controls")).not.toBeEmpty();
+  // No review, no inspector and no Adopt step: the page reloads with the
+  // track added and the card gone.
+  await expect(page.locator("#inspector")).toBeHidden();
+  await expect(home.locator(".study-add-track")).toHaveCount(0, {
+    timeout: 30_000,
+  });
+  await waitForStudyApp(page);
+  await expect(home.locator("#study-next")).toBeVisible();
+  // The learning path only exists once the roadmap has TS.
+  await expect(home.locator('[data-home-view="curriculum"]')).toBeVisible();
 
-  // Building and comparing the candidate is local: no bridge call and no
-  // /api request of any kind was made.
+  // Building, checking and adopting the revision is local: no bridge call.
   expect(study.calls.length).toBe(before);
-  expect(apiRequests.slice(seen)).toEqual([]);
+  expect(apiRequests.slice(seen).filter((p) => p !== "/api/status")).toEqual(
+    [],
+  );
 });
