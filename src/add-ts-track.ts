@@ -14,23 +14,37 @@ import {
 } from "./roadmap-adoption";
 import type { RoadmapReconciliationPayload } from "./roadmap-adoption-types";
 import { prepareRoadmapExport } from "./roadmap-export";
+import { reviewRoadmap } from "./roadmap-review";
 import { buildTsTrackCandidate } from "./ts-track-candidate";
 
 const RATIONALE =
   "Adds the TypeScript track the app ships, built locally from the current roadmap. PY, PE, the merge rules and all recorded progress are unchanged.";
 
 /** The local stand-in for a reviewer: the app-built revision is the result. */
-const localReply = async (p: RoadmapReconciliationPayload) => ({
-  requestId: p.requestId,
-  localHash: p.localHash,
-  candidateHash: p.candidateHash,
-  canonical: p.candidate,
-  definitions: [],
-  mappings: [],
-  completeScopes: [],
-  decisions: [],
-  rationale: RATIONALE,
-});
+const CONFLICT_RATIONALE =
+  "The app built the incoming revision from this exact local file, so the incoming row already carries the local row's state plus the TypeScript addition.";
+
+const makeLocalReply =
+  (r: Roadmap) => async (p: RoadmapReconciliationPayload) => {
+    const review = await reviewRoadmap(r, p.local, p.candidate);
+    return {
+      requestId: p.requestId,
+      localHash: p.localHash,
+      candidateHash: p.candidateHash,
+      canonical: p.candidate,
+      definitions: [],
+      mappings: [],
+      completeScopes: [],
+      decisions: review.changes
+        .filter((c) => c.conflict)
+        .map((c) => ({
+          key: c.key,
+          choice: "incoming" as const,
+          rationale: CONFLICT_RATIONALE,
+        })),
+      rationale: RATIONALE,
+    };
+  };
 
 /** Builds, checks and adopts the TS revision on `g`. The caller saves. */
 export async function addTsTrack(
@@ -49,6 +63,7 @@ export async function addTsTrack(
     throw Error(
       "A question or review is still being prepared. Try again in a moment.",
     );
+  const localReply = makeLocalReply(r);
   const local = (await prepareRoadmapExport(r, l, study.roadmapExport)).content;
   const candidate = await buildTsTrackCandidate({ local, ...input });
   const job = () =>
