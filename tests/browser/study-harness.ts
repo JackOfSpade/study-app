@@ -281,7 +281,7 @@ export async function mockClaudeStudy(
         requestId: body.payload.requestId,
         profile: {
           summary: "You know the basics and want to learn the rest.",
-          level: 1,
+          level: words.includes("know it well") ? 3 : 1,
           knows: ["the basics"],
           gaps: ["the details"],
           misconceptions: [],

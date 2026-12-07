@@ -46,76 +46,68 @@ const savedRoute = (page: Page) =>
     () => (window as any).__studyApp.record.study.learner.learningPath?.route,
   );
 
-test("the first Start next asks for the background once, plans the route, then teaches without a per-topic note", async ({
+/** Start next on a new topic opens its note, which cannot be skipped. */
+async function topicNote(page: Page) {
+  await page.locator("#study-next").click();
+  const dialog = page.locator("#rate-topics");
+  await expect(dialog).toBeVisible();
+  await expect(page.locator("#rate-topics-title")).toContainText(
+    "Tell the tutor what you know about ",
+  );
+  await expect(page.locator("#rate-topics-close")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+test("each topic starts with its own note, which plans the route, then the class", async ({
   page,
 }) => {
   test.setTimeout(90_000);
   const study = await mockClaudeStudy(page);
   study.setCapabilities(PLAN_CAPABILITIES);
   await startPath(page);
-
-  // The background is asked as the home opens, without Start next.
-  const dialog = page.locator("#background-dialog");
-  await expect(dialog).toBeVisible();
+  // Nothing is asked until a topic starts.
+  await page.waitForTimeout(500);
   await expect(page.locator("#rate-topics")).toBeHidden();
+
+  const dialog = await topicNote(page);
   await dialog
-    .locator("#background-text")
+    .locator("textarea.know-text")
     .fill("Two years of Python at work; never used TypeScript.");
-  await dialog.getByRole("button", { name: "Plan my route" }).click();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden();
 
+  await expect.poll(() => study.intakeCalls().length).toBeGreaterThan(0);
+  await expect.poll(() => study.planCalls().length).toBeGreaterThan(0);
   const plan = study.planCalls()[0].payload;
-  expect(plan.trigger).toBe("background");
-  expect(plan.background).toBe(
-    "Two years of Python at work; never used TypeScript.",
-  );
+  expect(plan.trigger).toBe("note");
+  expect(plan.background).toBeUndefined();
   expect(plan.last).toBe("PY:T16");
-  expect(plan.topics.length).toBeGreaterThan(40);
-  const route = await savedRoute(page);
-  expect(route.change).toBe("Your route is planned from your background.");
+  await expect.poll(() => savedRoute(page)).toBeTruthy();
 
-  // With a route the topic goes straight to its class: no topic note dialog,
-  // and the class is told how this learner learns.
+  // The note leads into the class, which can name detours into any topic.
   await expect.poll(() => study.classroomCalls().length).toBeGreaterThan(0);
-  await expect(page.locator("#rate-topics")).toBeHidden();
-  expect(study.intakeCalls()).toHaveLength(0);
-  // The class can name detours into any other topic on the path.
   expect(study.classroomCalls()[0].payload.pathTopics.length).toBeGreaterThan(
     40,
   );
-  expect(study.classroomCalls()[0].payload.learnerStyle.summary).toBe(
-    "Knows some Python; new to TypeScript.",
-  );
 });
 
-test("a topic the route marks test-first goes straight to its question", async ({
+test("a topic whose note says the learner knows it well goes straight to its test", async ({
   page,
 }) => {
   test.setTimeout(90_000);
   const study = await mockClaudeStudy(page);
   study.setCapabilities(PLAN_CAPABILITIES);
-  study.replyPlan((body) => {
-    const open = body.payload.topics
-      .filter((t: any) => !t.done)
-      .map((t: any) => t.key);
-    return {
-      requestId: body.payload.requestId,
-      order: open,
-      testFirst: open,
-      learner: { summary: "Experienced engineer.", works: [], struggles: [] },
-      change: "",
-      rationale: "Everything looks familiar.",
-    };
-  });
   await startPath(page);
-  const dialog = page.locator("#background-dialog");
-  await dialog.getByRole("button", { name: "I'm new to all of this" }).click();
+  const dialog = await topicNote(page);
+  await dialog
+    .locator("textarea.know-text")
+    .fill("I know it well: I use it every day.");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(() => study.generateCalls().length).toBeGreaterThan(0);
   expect(study.classroomCalls()).toHaveLength(0);
-  expect(study.planCalls()[0].payload.background).toBe(
-    "I'm new to all of this.",
-  );
 });
 
 test("on the path without the planner the topic note opens as before", async ({
@@ -129,7 +121,7 @@ test("on the path without the planner the topic note opens as before", async ({
   expect(study.planCalls()).toHaveLength(0);
 });
 
-test("the path starts fresh: a question left open from before it is discarded and the background comes first", async ({
+test("the path starts fresh: a question left open from before it is discarded and the topic note comes first", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -172,9 +164,10 @@ test("the path starts fresh: a question left open from before it is discarded an
   await expect(page.locator("#study-regenerate")).toBeHidden();
   await expect(page.locator("#study-gaps")).toBeHidden();
 
-  const dialog = page.locator("#background-dialog");
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "I'm new to all of this" }).click();
+  // Nothing pops up on its own; Start next asks for the topic's note.
+  await expect(page.locator("#rate-topics")).toBeHidden();
+  const dialog = await topicNote(page);
+  await dialog.locator("#rate-topics-new").click();
   await expect(dialog).toBeHidden();
   // The first step is a class, not the discarded question.
   await expect.poll(() => study.classroomCalls().length).toBeGreaterThan(0);

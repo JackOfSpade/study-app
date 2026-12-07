@@ -184,27 +184,32 @@ test("a milestone problem reteaches after a newer failure only", async () => {
   );
 });
 
-test("with a planned route a topic note is optional, and test-first topics go straight to the test", async () => {
+test("with a planned route a topic still starts with its note, and test-first topics then go straight to the test", async () => {
   const { r, l, c, id } = await setup();
   const key = contractTopicKey(c);
   l.learningPath = {
     startedAt: "2026-12-01T00:00:00Z",
     completed: {},
-    route: { order: [key], testFirst: [], at: "2026-12-01T00:00:00Z" },
+    route: { order: [key], testFirst: [key], at: "2026-12-01T00:00:00Z" },
   };
   assert.equal(
     nextLessonDecision(r, l, c, undefined, undefined, false),
-    "lesson",
+    "intake",
   );
-  l.learningPath.route!.testFirst = [key];
   assert.equal(
-    nextLessonDecision(r, l, c, undefined, undefined, false),
+    nextLessonDecision(r, l, c, undefined, { level: 1 }, true),
     "test",
   );
+  l.learningPath.route!.testFirst = [];
+  assert.equal(
+    nextLessonDecision(r, l, c, undefined, { level: 1 }, true),
+    "lesson",
+  );
   // A failed test since then means a lesson, even though the route says test.
+  l.learningPath.route!.testFirst = [key];
   l.attempts.push(failedAttempt(contract(id), "2026-12-02T00:00:00Z"));
   assert.equal(
-    nextLessonDecision(r, l, c, undefined, undefined, false),
+    nextLessonDecision(r, l, c, undefined, { level: 1 }, true),
     "lesson",
   );
 });

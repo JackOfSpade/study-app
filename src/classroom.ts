@@ -65,8 +65,6 @@ export interface ClassroomHost {
   attemptRecord?: (topic: ClassroomTopic) => AttemptRecord | undefined;
   /** How this learner learns, from the route planner (docs/LEARNING_PATH.md §9). */
   learnerStyle?: () => LearnerStyle | undefined;
-  /** True when a class on a topic with no note starts without asking for one. */
-  skipIntake?: () => boolean;
   /** Every topic on the learner's path, so a class can name its detours. */
   pathTopics?: () => { key: string; name: string }[];
   /** A class recorded detours into earlier topics. */
@@ -780,14 +778,9 @@ export function createClassroom(host: ClassroomHost) {
       return;
     }
     const note = host.intake.note(topicKey(t));
-    // With a planned route the topic note is optional (docs/LEARNING_PATH.md
-    // §9): the class is built from the route's description of the learner.
-    if (!note && !host.skipIntake?.()) {
-      showIntakeStep(t, mine);
-      return;
-    }
+    // Every class starts from the learner's note on its topic.
     if (!note) {
-      await generate(t, rating, undefined, mine);
+      showIntakeStep(t, mine);
       return;
     }
     if (host.intake.canRead() && !(note.state === "ready" && note.profile)) {

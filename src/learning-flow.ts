@@ -68,7 +68,8 @@ export function nextLessonDecision(
     return reteach ? "lesson" : "test";
   }
   const route = l.learningPath?.route;
-  if (!note && !route) return "intake";
+  // Every topic starts with the learner's own note on it (docs/LEARNING_PATH.md §2).
+  if (!note) return "intake";
   const testOut =
     profile?.level === 3 || (route?.testFirst.includes(key) ?? false);
   if (testOut && failure === undefined) return "test";

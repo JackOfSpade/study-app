@@ -877,6 +877,10 @@ dialog.rate-topics {
   background: var(--panel);
   color: var(--ink);
 }
+/* Nothing behind a topic note can be reached, so none of it is shown. */
+#rate-topics::backdrop {
+  background: var(--bg, #0b1015);
+}
 .rate-topics-card {
   padding: 20px 24px;
 }

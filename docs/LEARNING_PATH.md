@@ -29,21 +29,23 @@ place of Start next.
 ## 2. Inside one topic
 
 ```
-First Start next on the path
-  └─ Background: "Tell the tutor about your background" (once; one-click "I'm new to all of this")
-       └─ The planner writes the first route (§9)
-
 Start next
-  ├─ The route marks the topic "test first" (or its note says they know it well) ─► Test (test out)
-  └─ Otherwise ──► Tailored lesson ──────► Test
-                                                 ├─ All passed on their own ─► Topic done ─► Cheat sheet written
-                                                 └─ Not all passed ─► Attempt record updated
-                                                                       ─► Next tailored lesson (gaps only) ─► Test (new variations)
+  ├─ A review, a recheck or a milestone ─► Test
+  └─ A topic ─► Topic note: "Tell the tutor what you know about <topic>" (required; one-click "Or say you're new to it")
+                 └─ The tutor reads the note (nothing else can start meanwhile; the note also re-plans the route, §9)
+                      ├─ The note says they know it well, or the route marks it "test first" ─► Test (test out)
+                      └─ Otherwise ──► Tailored lesson ──────► Test
+                                                                ├─ All passed on their own ─► Topic done ─► Cheat sheet written
+                                                                └─ Not all passed ─► Attempt record updated
+                                                                                      ─► Next tailored lesson (gaps only) ─► Test (new variations)
 ```
 
-**Background.** One free-text note about the learner's whole background, asked once when the path first runs. The
-planner reads it as a first guess for every topic (§9). It is never evidence. It opens as soon as the home loads
-with no route and no note (once per page load), not only on Start next.
+**Topic notes.** The learner discloses what they know one topic at a time, as each topic comes up: the free-text
+`topic-intake` note and its profile. It decides test out or lesson, shapes the lesson, and feeds the planner; it is
+never evidence. The dialog Start next opens cannot be closed or skipped (no Close, Escape does nothing, and the home
+behind it is hidden) until the note is saved and read; it then goes on by itself. The home's "Tell the tutor what you
+know about it" still lets the learner update a note, and that dialog can be closed. Since 2026-12-07 there is no
+whole-background note: an earlier saved one is still sent to the planner, but it is no longer asked for.
 
 **Fresh start.** The path does not continue the old question-first flow. The first time the path opens without a
 route, questions left unfinished from before it are discarded once (`learningPath.freshStartAt`): their attempts
@@ -51,10 +53,6 @@ are marked interrupted and what their conversations recorded is removed, as Rege
 results under review and all evidence stay. On the path's home, the old "Gaps to study" list and "Regenerate
 question" are not shown; Regenerate stays with the open question, and while a question is open the home's button
 reads "Back to your question".
-
-**Topic notes.** The existing free-text `topic-intake` note and profile. It shapes lessons and is never evidence.
-Since 2026-12-04 it is optional: the home screen offers "Tell the tutor what you know about it" for the current topic,
-and it opens on its own only when there is no route yet (Claude not connected, or the first plan failed).
 
 **Test out.** If the route marks a topic "test first", or its note says the learner knows it well, there is no lesson.
 They go straight to the test. Passing completes the topic. Failing starts the lesson, tailored to what the test showed.
@@ -412,7 +410,8 @@ A `plan-path` AI call (Opus high, chosen by reasoning, not yet measured) returns
 
 ### What it reads
 
-- the background note and every topic note's profile (self-report: a first guess, never proof);
+- every topic note's profile, and an earlier saved background note if there is one (self-report: a first guess,
+  never proof);
 - per topic: done or not, cells passed and still open at D1 and D2, tests taken, the attempt record's stuck and
   improving points with the latest assessment of each, rechecks due or failed, and the detours other classes made
   into it (§3);
@@ -421,13 +420,13 @@ A `plan-path` AI call (Opus high, chosen by reasoning, not yet measured) returns
 
 ### When it re-plans
 
-- once, when the background note is saved (Start next waits for this first route, with a fallback to §5's order);
 - after every save that changed the learner's record (a test or recheck result);
-- after a topic note is saved or a class finishes;
+- after a topic note is saved (the first note writes the first route; until then §5's order applies) or a class
+  finishes;
 - at once, when a class records a second detour into the same topic.
 
 Requests are coalesced: one plan runs at a time, and anything that arrives meanwhile triggers one more plan after it.
-Plans after the first run in the background; Start next never waits for them.
+Plans run in the background; Start next never waits for them.
 
 ### Rules checked in code
 
@@ -448,6 +447,6 @@ that breaks a rule is sent back once with the reason (in the relay); if it still
 ### What it never does
 
 The route is scheduling only, like `learningPath.completed`. It never marks a topic done, never grants or removes
-evidence, and a "test first" topic is still only done when its test is passed. The background note and the learner
+evidence, and a "test first" topic is still only done when its test is passed. Topic notes, any background note and the learner
 summary live in the classroom database, outside the save; the route itself (`learningPath.route`) is saved with the
 learner record so the scheduler can read it.

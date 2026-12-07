@@ -44,7 +44,7 @@ async function startNextIntake(page: Page) {
     "Tell the tutor what you know about ",
   );
   await expect(dialog).toContainText(
-    "Notes are only for planning and never count as evidence.",
+    "If you know it, you get a quick test instead of a class",
   );
   await expect(dialog.locator("textarea.know-text")).toHaveCount(1);
   await expect(page.locator("#rate-topics-new")).toHaveText(

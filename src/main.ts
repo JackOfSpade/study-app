@@ -669,8 +669,9 @@ const intake = createIntake({
   store: classroomStore,
   log: logEvent,
   onChange: () => {
-    refreshKnow();
+    // Planned first, so a note that settles its dialog is the plan's trigger.
     replanAfterNote();
+    refreshKnow();
   },
 });
 // ---- The adaptive route (docs/LEARNING_PATH.md §9) --------------------------
@@ -729,7 +730,8 @@ function replanAfterNote() {
     plannedNotes.set(key, note.profileAt);
   }
   plannedNotesLoaded = true;
-  if (changed && studyRecord.study.learner?.learningPath?.route)
+  // A note plans the route, the first one included.
+  if (changed && studyRecord.study.learner?.learningPath)
     void planner.request("note");
 }
 let plannedNotesLoaded = false;
@@ -920,7 +922,6 @@ const classroom = createClassroom({
   intake,
   attemptRecord: (t) => attemptRecordFor(topicKey(t)),
   learnerStyle: () => planner.learnerStyle(),
-  skipIntake: () => !!studyRecord.study.learner?.learningPath?.route,
   pathTopics: () => {
     const learner = studyRecord.study.learner;
     if (!learner?.learningPath) return [];
@@ -978,8 +979,14 @@ async function openClass(topic: ClassroomTopic, rating?: Rating) {
   await classroom.open(topic, rating);
 }
 know.bind($("#rate-topics-list"));
-$("#rate-topics-close").onclick = () =>
-  $<HTMLDialogElement>("#rate-topics").close();
+$("#rate-topics-close").onclick = () => {
+  if (!intakeContinues) $<HTMLDialogElement>("#rate-topics").close();
+};
+// A topic's note is part of starting it: the dialog Start next opened cannot
+// be dismissed, and nothing else starts until the note is read.
+$<HTMLDialogElement>("#rate-topics").addEventListener("cancel", (e) => {
+  if (intakeContinues && pendingIntake) e.preventDefault();
+});
 $<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
   // The event is asynchronous: a newer intake may have reopened the dialog.
   if ($<HTMLDialogElement>("#rate-topics").open) return;
@@ -990,6 +997,7 @@ const NEW_TO_TOPIC = "I'm new to this topic.";
 function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const key = topicKey(topic);
   intakeContinues = continues;
+  $("#rate-topics-close").hidden = continues;
   pendingIntake = key;
   pendingIntakeTopic = topic;
   setText(
@@ -1014,68 +1022,6 @@ function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const dialog = $<HTMLDialogElement>("#rate-topics");
   if (!dialog.open) dialog.showModal();
 }
-const NEW_TO_ALL = "I'm new to all of this.";
-let backgroundSaving = false;
-function setBackgroundBusy(busy: boolean, message: string) {
-  backgroundSaving = busy;
-  for (const id of ["#background-save", "#background-new", "#background-text"])
-    $<HTMLButtonElement | HTMLTextAreaElement>(id).disabled = busy;
-  setText("#background-status", message);
-}
-function openBackgroundDialog() {
-  const dialog = $<HTMLDialogElement>("#background-dialog");
-  if (!backgroundSaving) setBackgroundBusy(false, "");
-  if (!dialog.open) dialog.showModal();
-}
-async function submitBackground(text: string) {
-  if (backgroundSaving || !text.trim()) return;
-  setBackgroundBusy(true, "Planning your route. This takes a minute or two…");
-  let planned = false;
-  try {
-    planned = await planner.submitBackground(text);
-  } catch (error) {
-    logEvent("background-save-failed", String(error));
-  }
-  if (planned) {
-    setBackgroundBusy(false, "");
-    $<HTMLDialogElement>("#background-dialog").close();
-    studySession.requestNext();
-    return;
-  }
-  setBackgroundBusy(
-    false,
-    "Your note is saved, but the route couldn't be planned right now. Close this to start anyway; the tutor will plan again later.",
-  );
-}
-/** The background is asked as soon as the path has no route, once per page
- * load, rather than waiting for a new question: a question left open from
- * before the path would otherwise keep Start next from ever asking it. */
-let backgroundOffered = false,
-  backgroundChecking = false;
-async function offerBackground() {
-  if (backgroundOffered || backgroundChecking) return;
-  const path = studyRecord.study.learner?.learningPath;
-  if (!path || path.route || !planner.canPlan() || saveRecoveryError) return;
-  if ($("#study-workspace").hidden || document.querySelector("dialog[open]"))
-    return;
-  backgroundChecking = true;
-  try {
-    backgroundOffered = true;
-    if (!(await planner.background())) openBackgroundDialog();
-  } finally {
-    backgroundChecking = false;
-  }
-}
-$("#background-save").onclick = () =>
-  void submitBackground($<HTMLTextAreaElement>("#background-text").value);
-$("#background-new").onclick = () => void submitBackground(NEW_TO_ALL);
-$("#background-close").onclick = () =>
-  $<HTMLDialogElement>("#background-dialog").close();
-$<HTMLDialogElement>("#background-dialog").addEventListener("cancel", (e) => {
-  // Escape must not hide a plan that is still being written.
-  if (backgroundSaving) e.preventDefault();
-});
-
 /** Asked before a new question starts: with the path on, the next contract
  * is met by intake, a class, or straight by its question. */
 async function learnFirstCheck(): Promise<boolean> {
@@ -1087,19 +1033,17 @@ async function learnFirstCheck(): Promise<boolean> {
   }
   const learner = studyRecord.study.learner;
   if (!learner) return false;
-  // The first route is planned from the learner's background (§9).
+  // Without a route yet (no note read, or the last plan failed), plan now;
+  // the topic goes on from its own note meanwhile.
   if (
     learner.learningPath &&
     !learner.learningPath.route &&
     !contract.review &&
-    planner.canPlan()
-  ) {
-    if (!(await planner.background())) {
-      openBackgroundDialog();
-      return true;
-    }
-    if (planner.status() !== "planning") void planner.request("retry");
-  }
+    planner.canPlan() &&
+    planner.status() !== "planning" &&
+    Object.keys(intake.notes()).length
+  )
+    void planner.request("retry");
   const key = contractTopicKey(contract);
   const topic =
     contractTopic(roadmap, studyRecord.study, contract) ?? topicByKey(key);
@@ -1749,7 +1693,6 @@ function ui() {
     if (repaintedMode === "claude-cli") resumeQuestions();
   }
   scheduleResume();
-  void offerBackground();
   $("#log-status").textContent =
     runLogs.error ||
     "Logs stay on this browser: newest 3 records, at most 256 KB each. Older diagnostics are deleted automatically; learning is retained.";
