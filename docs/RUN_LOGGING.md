@@ -10,6 +10,7 @@ Each entry is `{at, type, data}`, where `at` is the wall-clock time as an ISO st
 - `help-offer-answered` when the learner answers the tutor's hint warning with a button: `answer` is `accept` (the hint is unlocked and the part will be recorded as hinted) or `move-on`, with the number of facets offered. A typed reply to the warning is a `terminal-message` like any other;
 - `tutor-reply` (question id, request id and whether the reply finished the question) and `tutor-reply-failed` (the same ids and a short error);
 - `question-completed` and `assessment-settled` (ids, the assessment's status, visit outcome and number of findings);
+- `path-fresh-start` (how many unfinished questions from before the learning path were discarded, once, when the path first opens);
 - `question-regenerated` (question id and the title of the question that was replaced). The first writing of a question logs nothing here; its `generate` call is in the usage log;
 - `gap-practice-started` (the practice question's id);
 - `lesson-requested` (gap id and whether a fresh rewrite was asked for), `lesson-opened` and `lesson-closed` (gap id), `lesson-message` (gap id and message length only) and `lesson-draw-failed` (gap id and an error message cut to 200 characters);

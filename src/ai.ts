@@ -560,6 +560,25 @@ const regenerable = (g: StudyRecord, e: Encounter) =>
   g.encounters[e.id] === e;
 export const canRegenerate = (g: StudyRecord, e: Encounter) =>
   regenerable(g, e) && live(g) && status().mode === "claude-cli";
+/** Removes what a discarded question's conversation recorded about the
+ * learner: its knowledge gaps and established findings. */
+export function forgetQuestionKnowledge(g: StudyRecord, e: Encounter) {
+  // Probe records are written with knowledgeRef. The learner's encounterKey
+  // (the same while runId is set) and the bare id match earlier saves.
+  const refs = new Set([knowledgeRef(g, e), encounterKey(e), e.id]);
+  const mine = (record: { encounter: string }) => refs.has(record.encounter);
+  const study = g.study;
+  if (study.knowledgeGaps)
+    study.knowledgeGaps = study.knowledgeGaps.filter((x) => !mine(x));
+  // A gap the discarded question had closed opens again: resolutions follow
+  // the established records, so they are re-derived when any was removed.
+  const established = study.knowledgeEstablished;
+  if (established) {
+    const kept = established.filter((x) => !mine(x));
+    study.knowledgeEstablished = kept;
+    if (kept.length !== established.length) reconcileKnowledgeGaps(g);
+  }
+}
 /**
  * Discard a workspace question and its conversation and ask for a fresh one on
  * the same scheduled contract, so a change to question writing can be seen
@@ -577,21 +596,7 @@ export function regenerateQuestion(g: StudyRecord, e: Encounter, r: Roadmap) {
     asks: questionAsks(e.problem!),
   };
   const discarded = questionSummary(e.problem!);
-  // Probe records are written with knowledgeRef. The learner's encounterKey
-  // (the same while runId is set) and the bare id match earlier saves.
-  const refs = new Set([knowledgeRef(g, e), encounterKey(e), e.id]);
-  const mine = (record: { encounter: string }) => refs.has(record.encounter);
-  const study = g.study;
-  if (study.knowledgeGaps)
-    study.knowledgeGaps = study.knowledgeGaps.filter((x) => !mine(x));
-  // A gap the discarded question had closed opens again: resolutions follow
-  // the established records, so they are re-derived when any was removed.
-  const established = study.knowledgeEstablished;
-  if (established) {
-    const kept = established.filter((x) => !mine(x));
-    study.knowledgeEstablished = kept;
-    if (kept.length !== established.length) reconcileKnowledgeGaps(g);
-  }
+  forgetQuestionKnowledge(g, e);
   delete e.problem;
   delete e.probe;
   delete e.partsDone;

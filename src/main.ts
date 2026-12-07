@@ -72,6 +72,7 @@ import { installStudySession } from "./study-session";
 import {
   enterStudyWorkspace,
   gapPracticeQuestion,
+  startPathFresh,
   workspaceAssessment,
   workspaceQuestion,
   workspaceSelectedQuestion,
@@ -1046,6 +1047,25 @@ async function submitBackground(text: string) {
     "Your note is saved, but the route couldn't be planned right now. Close this to start anyway; the tutor will plan again later.",
   );
 }
+/** The background is asked as soon as the path has no route, once per page
+ * load, rather than waiting for a new question: a question left open from
+ * before the path would otherwise keep Start next from ever asking it. */
+let backgroundOffered = false,
+  backgroundChecking = false;
+async function offerBackground() {
+  if (backgroundOffered || backgroundChecking) return;
+  const path = studyRecord.study.learner?.learningPath;
+  if (!path || path.route || !planner.canPlan() || saveRecoveryError) return;
+  if ($("#study-workspace").hidden || document.querySelector("dialog[open]"))
+    return;
+  backgroundChecking = true;
+  try {
+    backgroundOffered = true;
+    if (!(await planner.background())) openBackgroundDialog();
+  } finally {
+    backgroundChecking = false;
+  }
+}
 $("#background-save").onclick = () =>
   void submitBackground($<HTMLTextAreaElement>("#background-text").value);
 $("#background-new").onclick = () => void submitBackground(NEW_TO_ALL);
@@ -1121,8 +1141,11 @@ function showStudy() {
   enterStudyWorkspace(studyRecord);
   // The learning path starts once TypeScript is adopted; this is idempotent.
   const learner = studyRecord.study.learner;
-  if (roadmap.tracks.TS && studyRecord.study.profile === "live" && learner)
+  if (roadmap.tracks.TS && studyRecord.study.profile === "live" && learner) {
     enableLearningPath(roadmap, learner, new Date().toISOString());
+    const discarded = startPathFresh(studyRecord);
+    if (discarded) logEvent("path-fresh-start", { discarded });
+  }
   const current = workspaceQuestion(studyRecord);
   if (current) {
     studyRecord.studyWorkspace!.encounter = encounterKey(current);
@@ -1726,6 +1749,7 @@ function ui() {
     if (repaintedMode === "claude-cli") resumeQuestions();
   }
   scheduleResume();
+  void offerBackground();
   $("#log-status").textContent =
     runLogs.error ||
     "Logs stay on this browser: newest 3 records, at most 256 KB each. Older diagnostics are deleted automatically; learning is retained.";

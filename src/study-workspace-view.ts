@@ -156,6 +156,11 @@ export function createStudyWorkspaceView(
     // One lookup per render: it scans every saved question.
     const current = workspaceQuestion(studyRecord);
     renderHome(studyRecord);
+    // The path's home replaces the old gap list (docs/LEARNING_PATH.md §1).
+    root.toggleAttribute(
+      "data-path",
+      !!studyRecord.study.learner?.learningPath,
+    );
 
     const assessment = workspaceAssessment(studyRecord);
     const selected = workspaceSelectedQuestion(studyRecord);
@@ -183,12 +188,13 @@ export function createStudyWorkspaceView(
     mapPeek.dataset.target = view === "question" ? "map" : "question";
     // An unfinished question whose terminal was closed is resumed here, so
     // the learner can never be left without a way back to it.
+    // While it is open behind the home, the same button goes back to it: the
+    // home never shows a start button that does nothing.
     const resumable = !!current && !terminalOpen;
     const next = progress.querySelector<HTMLButtonElement>("#study-next");
     if (next) {
       next.disabled =
         starting ||
-        (!!current && !resumable) ||
         saving ||
         !!saveError ||
         (assessment !== undefined && assessment.status !== "applied");
@@ -199,7 +205,7 @@ export function createStudyWorkspaceView(
           : resumable
             ? "Resume question"
             : current
-              ? "Question in progress"
+              ? "Back to your question"
               : "Start next",
       );
     }
@@ -228,5 +234,11 @@ export function createStudyWorkspaceView(
     );
     saveStatus.classList.toggle("saved", !!received && !saving && !saveError);
   }
-  return { render };
+  /** Shows the open question in place of the home. */
+  function showQuestion() {
+    chosen = "question";
+    render();
+  }
+
+  return { render, showQuestion };
 }

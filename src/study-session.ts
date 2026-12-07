@@ -171,9 +171,12 @@ export function installStudySession(host: StudySessionHost) {
     const studyRecord = host.studyRecord();
     // Reopen an unfinished question rather than starting another.
     const unfinished = workspaceQuestion(studyRecord);
-    if (unfinished && !host.terminalOpen()) {
-      host.openTerminal(unfinished);
-      render();
+    if (unfinished) {
+      if (host.terminalOpen()) view.showQuestion();
+      else {
+        host.openTerminal(unfinished);
+        render();
+      }
       return;
     }
     if (host.beforeNewQuestion) {

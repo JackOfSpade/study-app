@@ -42,7 +42,15 @@ Start next
 ```
 
 **Background.** One free-text note about the learner's whole background, asked once when the path first runs. The
-planner reads it as a first guess for every topic (§9). It is never evidence.
+planner reads it as a first guess for every topic (§9). It is never evidence. It opens as soon as the home loads
+with no route and no note (once per page load), not only on Start next.
+
+**Fresh start.** The path does not continue the old question-first flow. The first time the path opens without a
+route, questions left unfinished from before it are discarded once (`learningPath.freshStartAt`): their attempts
+are marked interrupted and what their conversations recorded is removed, as Regenerate does. Answered questions,
+results under review and all evidence stay. On the path's home, the old "Gaps to study" list and "Regenerate
+question" are not shown; Regenerate stays with the open question, and while a question is open the home's button
+reads "Back to your question".
 
 **Topic notes.** The existing free-text `topic-intake` note and profile. It shapes lessons and is never evidence.
 Since 2026-12-04 it is optional: the home screen offers "Tell the tutor what you know about it" for the current topic,

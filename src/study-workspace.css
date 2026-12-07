@@ -78,8 +78,14 @@ html.study-only body {
 #study-workspace[data-view="question"] #study-progress,
 #study-workspace[data-view="question"] .study-session h2,
 #study-workspace[data-view="question"] #study-next,
-#study-workspace[data-view="question"] #study-regenerate,
 #study-workspace[data-view="map"] #study-terminal-slot {
+  display: none;
+}
+/* Regenerating acts on the open question, so it sits with the question. On
+   the learning path's home the old gap list is replaced by Review previous
+   topics; both leave the home to its own three choices. */
+#study-workspace[data-path][data-view="map"] #study-regenerate,
+#study-workspace[data-path][data-view="map"] #study-gaps {
   display: none;
 }
 #study-workspace[data-view="question"] .study-workspace-toolbar {
@@ -94,9 +100,7 @@ html.study-only body {
   background: none;
 }
 #study-workspace[data-view="question"]
-  .study-actions:not(
-    :has(button:not([hidden]):not(#study-next):not(#study-regenerate))
-  ) {
+  .study-actions:not(:has(button:not([hidden]):not(#study-next))) {
   display: none;
 }
 .study-label {

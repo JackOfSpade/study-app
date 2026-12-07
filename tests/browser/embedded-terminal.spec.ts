@@ -147,8 +147,12 @@ test("the study view shows the question panel and keeps it open", async ({
     "What would the planner do then?",
   );
 
-  // The workspace offers no way to walk away from the open question.
+  // The home offers no way to walk away from the open question: its button
+  // goes back to it.
+  await page.locator("#study-map-peek").click();
   const next = page.locator("#study-next");
-  await expect(next).toHaveText("Question in progress");
-  await expect(next).toBeDisabled();
+  await expect(next).toHaveText("Back to your question");
+  await next.click();
+  await expect(page.locator("#terminal")).toBeVisible();
+  await expect(next).toBeHidden();
 });

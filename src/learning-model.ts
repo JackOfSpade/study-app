@@ -191,6 +191,9 @@ export interface LearnerLedger {
      * only: Start next serves that topic's ordinary recheck early, and the
      * request is met once a recheck on the topic is answered after `at`. */
     rechecks?: Record<string, RecheckRequest>;
+    /** When the path started fresh: questions left unfinished from before
+     * the path were discarded, once (docs/LEARNING_PATH.md §2). */
+    freshStartAt?: string;
   };
   /** The full-profile PE cursor saved while a role focus is active. */
   careerFullTrack?: TrackState;

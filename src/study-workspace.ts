@@ -1,3 +1,4 @@
+import { forgetQuestionKnowledge } from "./ai";
 import { learningHomeHtml } from "./learning-home";
 import { eligible, syncLearningView } from "./curriculum";
 import { encounterKey, interruptLearningAttempt, localDate } from "./learner";
@@ -8,6 +9,36 @@ import {
   type StudyRecord,
   type Roadmap,
 } from "./model";
+
+/**
+ * The learning path starts fresh, once: before its first route, questions
+ * left unfinished by the old question-first flow are discarded, so the first
+ * step is the background note and then a lesson or a test. Answered work,
+ * results under review and the ledger's evidence stay. Returns how many
+ * questions were discarded.
+ */
+export function startPathFresh(g: StudyRecord, at = new Date().toISOString()) {
+  const learner = g.study.learner;
+  const path = learner?.learningPath;
+  if (!learner || !path || path.freshStartAt) return 0;
+  path.freshStartAt = at;
+  if (path.route) return 0;
+  let discarded = 0;
+  for (const e of Object.values(g.encounters)) {
+    if (e.state !== "available" && e.state !== "in-progress") continue;
+    if (e.owner && e.owner !== "human") continue;
+    interruptLearningAttempt(learner, e, at);
+    forgetQuestionKnowledge(g, e);
+    const key = encounterKey(e);
+    if (g.study.pending?.encounter === key) delete g.study.pending;
+    if (g.studyWorkspace?.encounter === key) delete g.studyWorkspace.encounter;
+    if (g.lastStudyEncounter === e.id) delete g.lastStudyEncounter;
+    delete g.encounters[e.id];
+    discarded++;
+  }
+  if (discarded) syncLearningView(g.study);
+  return discarded;
+}
 
 export function enterStudyWorkspace(g: StudyRecord) {
   if (!g.studyWorkspace?.enabled)
