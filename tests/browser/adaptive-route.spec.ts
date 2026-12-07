@@ -185,3 +185,29 @@ test("the path starts fresh: a question left open from before it is discarded an
     ),
   ).toBe(before);
 });
+
+test("a recheck left from before the path waits for its topic: Start next asks for the topic note", async ({
+  page,
+}) => {
+  const study = await mockClaudeStudy(page);
+  study.setCapabilities(PLAN_CAPABILITIES);
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await page
+    .locator(".study-add-track")
+    .getByRole("button", { name: "Add the TypeScript track" })
+    .click();
+  await expect(page.locator(".study-add-track")).toHaveCount(0, {
+    timeout: 30_000,
+  });
+  await waitForStudyApp(page);
+  // The fixture's due reviews are kept, but none is on a finished topic.
+  const due = await page.evaluate(
+    () =>
+      Object.keys((window as any).__studyApp.record.study.learner.reviews)
+        .length,
+  );
+  expect(due).toBeGreaterThan(0);
+  await topicNote(page);
+  expect(study.generateCalls()).toHaveLength(0);
+});

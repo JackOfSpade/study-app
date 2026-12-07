@@ -194,6 +194,8 @@ export interface LearnerLedger {
     /** When the path started fresh: questions left unfinished from before
      * the path were discarded, once (docs/LEARNING_PATH.md §2). */
     freshStartAt?: string;
+    /** The FRESH_START version that last ran; absent before version 2. */
+    freshStart?: number;
   };
   /** The full-profile PE cursor saved while a role focus is active. */
   careerFullTrack?: TrackState;

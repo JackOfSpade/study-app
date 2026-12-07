@@ -200,10 +200,13 @@ test("a topic's D2 comes after its D1 and before the next topic", async () => {
   assert.equal(c.depth, 2);
 });
 
-test("a due review is served first, never three in a row", async () => {
+test("a due review of a finished topic is served first, never three in a row", async () => {
   const r = await load(),
     l = pathLedger(r);
   l.reviews["PY:T01.1/D1"] = review("PY:T01.1");
+  // A review left from before the path waits until its topic is finished.
+  assert.equal(pathTarget(r, l, at, [])?.review, false);
+  l.learningPath!.completed["PY:T01"] = at;
   const served = (n: number) =>
     Array.from({ length: n }, () => ({ contract: { review: true } })) as never;
   const t = pathTarget(r, l, at, []);

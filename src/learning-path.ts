@@ -321,7 +321,8 @@ function stepTarget(
 }
 
 /**
- * The next scheduled objective: a due review (never a third in a row), else the
+ * The next scheduled objective: a due review of a finished topic (never a third
+ * in a row), else the
  * current step's next open cell, else (path complete) the first open D3/D4 cell.
  */
 export function pathTarget(
@@ -334,9 +335,15 @@ export function pathTarget(
     steps = pathSteps(r, focus, l.learningPath?.route),
     today = localDate(at);
   const lastTwo = served.slice(-2);
+  const completed = l.learningPath?.completed ?? {};
   if (!(lastTwo.length === 2 && lastTwo.every((a) => a.contract.review))) {
+    // Rechecks are for topics finished on the path. A review left from before
+    // the path waits for its topic, whose note, test or lesson covers it
+    // (docs/LEARNING_PATH.md §2); the review record itself is not changed.
     const onPath = new Set(
-      steps.filter((s) => s.kind === "topic").map((s) => s.key),
+      steps
+        .filter((s) => s.kind === "topic" && completed[s.key])
+        .map((s) => s.key),
     );
     const servable = Object.values(l.reviews).filter((v) => {
       const [track, rest] = v.objectiveId.split(":");
@@ -367,7 +374,6 @@ export function pathTarget(
         return { id: early.objectiveId, depth: early.depth, review: true };
     }
   }
-  const completed = l.learningPath?.completed ?? {};
   // A step whose cells are all met (marks not yet written) is passed over.
   for (const step of steps) {
     if (completed[step.key]) continue;

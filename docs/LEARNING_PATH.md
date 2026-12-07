@@ -47,8 +47,12 @@ behind it is hidden) until the note is saved and read; it then goes on by itself
 know about it" still lets the learner update a note, and that dialog can be closed. Since 2026-12-07 there is no
 whole-background note: an earlier saved one is still sent to the planner, but it is no longer asked for.
 
+**Rechecks.** Start next serves a due recheck only for a topic finished on the path. Reviews recorded before the
+path wait for their topic, whose note, test or lesson covers it; the review records are not changed.
+
 **Fresh start.** The path does not continue the old question-first flow. The first time the path opens without a
-route, questions left unfinished from before it are discarded once (`learningPath.freshStartAt`): their attempts
+route, questions left unfinished from before it are discarded once per `FRESH_START` version
+(`learningPath.freshStart`, `freshStartAt`; version 2 cleared review questions started before rechecks waited): their attempts
 are marked interrupted and what their conversations recorded is removed, as Regenerate does. Answered questions,
 results under review and all evidence stay. On the path's home, the old "Gaps to study" list and "Regenerate
 question" are not shown; Regenerate stays with the open question, and while a question is open the home's button

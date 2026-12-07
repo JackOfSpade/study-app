@@ -10,8 +10,11 @@ import {
   type Roadmap,
 } from "./model";
 
+/** Raised when the path's start rules change, so a path that started under
+ * older rules starts fresh once more. 2: rechecks wait for finished topics. */
+export const FRESH_START = 2;
 /**
- * The learning path starts fresh, once: before its first route, questions
+ * The learning path starts fresh, once per FRESH_START: before its first route, questions
  * left unfinished by the old question-first flow are discarded, so the first
  * step is the background note and then a lesson or a test. Answered work,
  * results under review and the ledger's evidence stay. Returns how many
@@ -20,8 +23,9 @@ import {
 export function startPathFresh(g: StudyRecord, at = new Date().toISOString()) {
   const learner = g.study.learner;
   const path = learner?.learningPath;
-  if (!learner || !path || path.freshStartAt) return 0;
+  if (!learner || !path || (path.freshStart ?? 0) >= FRESH_START) return 0;
   path.freshStartAt = at;
+  path.freshStart = FRESH_START;
   if (path.route) return 0;
   let discarded = 0;
   for (const e of Object.values(g.encounters)) {
