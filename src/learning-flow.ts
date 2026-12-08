@@ -42,8 +42,8 @@ function latestFailure(l: LearnerLedger, key: string): number | undefined {
 }
 
 /**
- * "intake" when the topic has no intake note and there is no planned route
- * yet (docs/LEARNING_PATH.md §9; with a route the note is optional);
+ * "intake" when the topic has no intake note (every topic starts with the
+ * learner saying what they know, route or not; docs/LEARNING_PATH.md §2);
  * "test" for reviews, for a topic the route marks test-first or the learner
  * rated level 3 and has not failed, and after a class finished since the
  * latest failure; otherwise "lesson".

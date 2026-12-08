@@ -46,8 +46,6 @@ export interface ClassResult {
   questions: string[];
 }
 
-const VERDICTS: readonly string[] = ["right", "partly", "not-yet", "skipped"];
-
 const text = (v: unknown, max: number, min = 0): v is string =>
   typeof v === "string" && v.length >= min && v.length <= max;
 
@@ -62,7 +60,7 @@ function list(v: unknown, max: number): string[] | undefined {
 }
 
 /** The first malformed field's name, or undefined when `value` is a profile. */
-export function profileProblem(value: unknown): string | undefined {
+function profileProblem(value: unknown): string | undefined {
   if (!isRecord(value)) return "profile";
   if (!text(value.summary, INTAKE_LIMITS.summary, 1)) return "summary";
   if (!isRating(value.level)) return "level";
@@ -71,8 +69,9 @@ export function profileProblem(value: unknown): string | undefined {
   if (!list(value.misconceptions, INTAKE_LIMITS.misconceptions))
     return "misconceptions";
   if (!text(value.focus, INTAKE_LIMITS.focus)) return "focus";
+  // A null followUp means no question, as in scripts/lib/topic-intake.mjs.
   if (
-    value.followUp !== undefined &&
+    value.followUp != null &&
     !text(value.followUp, INTAKE_LIMITS.followUp, 1)
   )
     return "followUp";
@@ -143,6 +142,11 @@ export function classResultOf(
   };
 }
 
+function withoutFollowUp(profile: TopicProfile): TopicProfile {
+  const { followUp: _asked, ...rest } = profile;
+  return rest;
+}
+
 /** The `topic-intake` request. The conversation is the newest eight turns,
  * oldest first, and always ends with the learner's own words. */
 export function intakePayload(
@@ -188,12 +192,12 @@ export function intakePayload(
           },
         }
       : {}),
-    ...(previous ? { previous } : {}),
+    // The previous reading's follow-up is already answered (or skipped) by
+    // the time it is read again, so it is not sent back as part of it.
+    ...(previous ? { previous: withoutFollowUp(previous) } : {}),
     intakePolicy: INTAKE_POLICY,
   };
 }
-
-export { VERDICTS as INTAKE_VERDICTS };
 
 export interface IntakeHost {
   request: typeof bridgeRequest;
@@ -241,8 +245,7 @@ export function createIntake(host: IntakeHost) {
   /** The profile without a follow-up the learner has already been asked. */
   function settle(note: NoteRecord, profile: TopicProfile): TopicProfile {
     if (!note.conversation.some((t) => t.role === "tutor")) return profile;
-    const { followUp: _asked, ...rest } = profile;
-    return rest;
+    return withoutFollowUp(profile);
   }
 
   /** Reads the note's conversation. Never throws; the note says how it went. */

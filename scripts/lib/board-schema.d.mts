@@ -111,6 +111,8 @@ export type BoardOp =
       y?: number;
       w?: number;
       h?: number;
+      /** Set by the app: labels size the boxes (absent on older saved ops). */
+      layout?: 2;
     }
   | {
       op: "boxes";
@@ -123,6 +125,35 @@ export type BoardOp =
         tone?: "plain" | "accent" | "good" | "bad";
       }[];
       edges: { from: string; to: string; label?: string }[];
+      x?: number;
+      y?: number;
+      w?: number;
+      h?: number;
+      /** Set by the app: labels size the boxes (absent on older saved ops). */
+      layout?: 2;
+    }
+  | {
+      /** Values on one scale: the app turns each value into a position. */
+      op: "bars";
+      id: string;
+      /** Empty when the op is a number line of marks alone. */
+      rows: {
+        id: string;
+        label: string;
+        spans: {
+          id?: string;
+          start: number;
+          end: number;
+          label?: string;
+          tone?: "plain" | "accent" | "good" | "bad";
+        }[];
+      }[];
+      axis?: { from?: number; to?: number; step?: number; label?: string };
+      marks?: {
+        at: number;
+        label?: string;
+        tone?: "plain" | "accent" | "good" | "bad";
+      }[];
       x?: number;
       y?: number;
       w?: number;
@@ -167,15 +198,32 @@ export const BOARD_LIMITS: Readonly<{
   sequenceMessages: readonly [number, number];
   boxNodes: number;
   boxEdges: number;
+  barRows: number;
+  barSpans: number;
+  barMarks: number;
+  barTicks: number;
 }>;
 export const BOARD_COLORS: readonly string[];
 export const BOARD_ID: RegExp;
 export const BOARD_FORMAT: string;
+/** The ops a figure drawn on a fresh board by one change may use. */
+export const FIGURE_OPS: readonly ["add", "sequence", "boxes", "bars"];
 
+/** A figure drawn from nothing (an empty board, or after a clear) that
+ * reaches a little past the canvas, or into the 8-unit margin inside it, comes
+ * back moved in or shrunk slightly to fit; `fit: false` leaves it as drawn. */
 export function normalizeChange(
   raw: unknown,
   currentElements: readonly BoardElement[],
-  options: { author: "question" | "tutor"; allowedOps?: readonly string[] },
+  options: {
+    author: "question" | "tutor";
+    allowedOps?: readonly string[];
+    fit?: boolean;
+    /** Replaying a saved change: its sequence and boxes ops keep the macro
+     * layout they were saved with instead of being stamped with the current
+     * one. */
+    replay?: boolean;
+  },
 ): { change: BoardChange | undefined; problems: string[] };
 export function applyChange(
   elements: readonly BoardElement[],
@@ -224,11 +272,25 @@ export function connectorEnds(
   el: BoardConnector,
   byId: ReadonlyMap<string, BoardElement>,
 ): { x1: number; y1: number; x2: number; y2: number } | undefined;
+/** A connector's drawn route: its two ends and, when it curves, the
+ * quadratic control point. */
+export interface BoardRoute {
+  a: { x: number; y: number };
+  b: { x: number; y: number };
+  k?: { x: number; y: number };
+}
+/** Where a connector's label (w by h) is centred: beside its route, clear of
+ * every shape and text when there is room (the two shapes it joins too). */
+export function connectorLabelCentre(
+  el: BoardConnector,
+  byId: ReadonlyMap<string, BoardElement>,
+  route: BoardRoute,
+  w: number,
+  h: number,
+  placed?: readonly BoardBox[],
+): { x: number; y: number } | undefined;
 /** True for an element with nothing to see (a sequence diagram's frame). */
 export function isInvisible(el: BoardElement): boolean;
-export function expandSequence(
-  op: Extract<BoardOp, { op: "sequence" }>,
-): BoardNewElement[];
 export function expandBoxes(
   op: Extract<BoardOp, { op: "boxes" }>,
 ): BoardNewElement[];
@@ -236,7 +298,14 @@ export function expandBoxes(
 /** One soft layout problem in an authored figure. `drop` names the free text
  * elements whose removal fixes it (never a shape). */
 export interface BoardLintProblem {
-  rule: "text-overlap" | "off-canvas" | "label-overflow";
+  rule:
+    | "text-overlap"
+    | "off-canvas"
+    | "label-overflow"
+    | "edge-through"
+    | "label-on-shape"
+    | "label-on-edge"
+    | "hand-scale";
   message: string;
   ids: string[];
   drop: string[];

@@ -93,12 +93,12 @@ export function importedMappingValid(
     if (!c) throw Error("Imported proof has no exact source evidence row");
     const excerpt = m.sourceExcerpts?.[ref];
     const scoped = (
-        (c[3].match(/\b[TXI]\d{2}(?:\.\d+)?\b/g) ?? []) as string[]
+        ((c[3] ?? "").match(/\b[TXI]\d{2}(?:\.\d+)?\b/g) ?? []) as string[]
       ).includes(id),
-      explicitDepth = /\bD([1-4])\b/.exec(c[4]),
+      explicitDepth = /\bD([1-4])\b/.exec(c[4] ?? ""),
       depth = explicitDepth
         ? Number(explicitDepth[1])
-        : d.depth === 4 && c[4].includes("Tier 4 final requirement")
+        : d.depth === 4 && !!c[4]?.includes("Tier 4 final requirement")
           ? 4
           : finalRegisterDepth(v, d, ref);
     if (
@@ -242,7 +242,9 @@ function importedEnvironment(
         !Array.isArray(m.evidenceIds) ||
         (m.status !== "U" &&
           (!m.evidenceIds.length ||
-            m.evidenceIds.some((ref) => !c[4].split(/[\s,;]+/).includes(ref)) ||
+            m.evidenceIds.some(
+              (ref) => !(c[4] ?? "").split(/[\s,;]+/).includes(ref),
+            ) ||
             c[5] === "—"))
       )
         throw Error("Unsupported imported practical environment status");

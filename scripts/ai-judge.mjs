@@ -51,9 +51,10 @@ const lastAnswer = (row) =>
 
 /** FNV-1a over the row identity: stable across runs and machines. */
 export function stableHash(text) {
+  const source = String(text);
   let hash = 0x811c9dc5;
-  for (let index = 0; index < String(text).length; index++) {
-    hash ^= String(text).charCodeAt(index);
+  for (let index = 0; index < source.length; index++) {
+    hash ^= source.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash >>> 0;

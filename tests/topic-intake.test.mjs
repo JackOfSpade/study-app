@@ -157,6 +157,15 @@ test("followUp is allowed only on a first note", () => {
     /followUp must be 1-300/,
   );
   refuse(profile({ followUp: "" }), first(), /followUp must be 1-300/);
+  // null means no question, wherever it appears.
+  const none = profile({ followUp: null });
+  assert.equal("followUp" in normalizeTopicProfile(none, first()), false);
+  assert.doesNotThrow(() =>
+    normalizeTopicProfile(
+      none,
+      first({ conversation: [{ role: "tutor", text: "Q?" }] }),
+    ),
+  );
   // Without a followUp, a later turn is unaffected.
   assert.doesNotThrow(() =>
     normalizeTopicProfile(

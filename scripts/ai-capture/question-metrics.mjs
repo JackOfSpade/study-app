@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isNumber, percentile } from "../lib/measure.mjs";
+import { isNumber, median, percentile } from "../lib/measure.mjs";
 
 const FENCE = /^\s*(```|~~~)/;
 const BULLET = /^\s*(?:[-*+]|\d+[.)])\s+\S/;
@@ -72,7 +72,9 @@ export function questionMetrics(problem) {
     : problem?.rubric
       ? [String(problem.rubric)]
       : [];
-  const facetCount = (problem?.scopeDefinitions ?? []).reduce(
+  const facetCount = (
+    Array.isArray(problem?.scopeDefinitions) ? problem.scopeDefinitions : []
+  ).reduce(
     (sum, scope) =>
       sum + (Array.isArray(scope?.facets) ? scope.facets.length : 0),
     0,
@@ -123,7 +125,7 @@ export function summarize(rows) {
   for (const key of METRICS) {
     const values = rows.map((row) => row[key]).filter(isNumber);
     out[key] = {
-      median: percentile(values, 50),
+      median: median(values),
       p90: percentile(values, 90),
       max: values.length ? Math.max(...values) : null,
     };

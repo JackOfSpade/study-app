@@ -13,7 +13,7 @@ import {
 import { sha256 } from "./digest";
 import { isRecord } from "./records";
 
-export const EXECUTION_STATUSES = [
+const EXECUTION_STATUSES = [
   "completed",
   "timeout",
   "output-limit",
@@ -42,6 +42,10 @@ interface ExecutionPreview {
   height: number;
   sha256: string;
 }
+/** A captured preview is a bounded inline JPEG; the page re-checks this before
+ * showing one. */
+export const PREVIEW_URL = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
+export const PREVIEW_MAX_CHARS = 180025;
 async function validatePreview(value: unknown): Promise<ExecutionPreview> {
   if (
     !isRecord(value) ||
@@ -51,8 +55,8 @@ async function validatePreview(value: unknown): Promise<ExecutionPreview> {
     throw Error("Invalid browser preview");
   const p = value as unknown as ExecutionPreview;
   if (
-    p.dataUrl.length > 180025 ||
-    !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(p.dataUrl) ||
+    p.dataUrl.length > PREVIEW_MAX_CHARS ||
+    !PREVIEW_URL.test(p.dataUrl) ||
     p.width !== 640 ||
     p.height !== 400 ||
     !/^[a-f0-9]{64}$/.test(p.sha256)

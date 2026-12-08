@@ -87,7 +87,6 @@ export function createDetector(overrides: Partial<ListenConfig> = {}) {
   let above = 0;
   let speech = 0;
   let silent = 0;
-  let announced = false;
   let speechDbSum = 0;
   let speechDbCount = 0;
 
@@ -99,7 +98,6 @@ export function createDetector(overrides: Partial<ListenConfig> = {}) {
     above = 0;
     speech = 0;
     silent = 0;
-    announced = false;
     speechDbSum = 0;
     speechDbCount = 0;
   }
@@ -147,11 +145,7 @@ export function createDetector(overrides: Partial<ListenConfig> = {}) {
         state = "speaking";
         speech = above;
         silent = 0;
-        if (muted) {
-          announced = true;
-          return { type: "muted-speech" };
-        }
-        announced = true;
+        if (muted) return { type: "muted-speech" };
         return { type: "start", onsetFrames: above };
       }
       // Speaking. The floor still creeps toward what is heard, far slower
@@ -187,9 +181,8 @@ export function createDetector(overrides: Partial<ListenConfig> = {}) {
       if (silent < endFrames) return undefined;
       const spoke = speech;
       const tail = silent;
-      const wasAnnounced = announced;
       reset();
-      if (muted || !wasAnnounced) return undefined;
+      if (muted) return undefined;
       if (spoke < minFrames) return { type: "short" };
       return {
         type: "end",

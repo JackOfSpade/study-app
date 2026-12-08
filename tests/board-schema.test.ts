@@ -5,6 +5,7 @@ import {
   BOARD_COLORS,
   BOARD_FORMAT,
   BOARD_LIMITS,
+  FIGURE_OPS,
   applyChange,
   describeBoard,
   changeWithout,
@@ -50,7 +51,7 @@ test("constants", () => {
   assert.equal(BOARD_LIMITS.boardElements, 400);
   assert.equal(BOARD_COLORS.length, 10);
   assert.ok(BOARD_FORMAT.length < 4000);
-  for (const word of ["sequence", "boxes", "clear", "update", "remove"])
+  for (const word of ["sequence", "boxes", "bars", "clear", "update", "remove"])
     assert.ok(BOARD_FORMAT.includes(`"op":"${word}"`), word);
 });
 
@@ -681,6 +682,55 @@ test("sceneAt replays records, skips a corrupt one, and honours the version", ()
   assert.deepEqual(sceneAt(undefined as J), []);
 });
 
+test("a saved boxes or sequence op keeps the layout it was saved with", () => {
+  const boxes: J = {
+    op: "boxes",
+    id: "f",
+    nodes: [
+      { id: "a", label: "AuthenticationMiddleware", col: 0, row: 0 },
+      { id: "b", label: "db", col: 1, row: 0 },
+    ],
+    edges: [{ from: "a", to: "b", label: "validates request" }],
+  };
+  const seq: J = {
+    op: "sequence",
+    id: "s",
+    y: 300,
+    h: 300,
+    parties: [
+      { id: "a", label: "AuthorizationServer" },
+      { id: "b", label: "B" },
+      { id: "c", label: "C" },
+      { id: "d", label: "D" },
+      { id: "e", label: "E" },
+    ],
+    messages: [{ from: "a", to: "b" }],
+  };
+  const widths = (scene: J[]) =>
+    Object.fromEntries(scene.filter((el) => el.type === "rect").map((el) => [el.id, el.w])); // prettier-ignore
+  // Saved before the stamp: every box and head at the old fixed width.
+  const old = widths(
+    sceneAt([{ version: 0, source: "question", ops: [boxes, seq] }]) as J[],
+  );
+  assert.equal(old["f.a"], old["f.b"]);
+  assert.equal(old["s.party-a"], 140);
+  // Accepted now: stamped, sized to the labels, and replayed the same way.
+  const { change } = normalizeChange({ ops: [boxes, seq] }, [], {
+    author: "question",
+    fit: false,
+  });
+  assert.deepEqual(
+    change!.ops.map((op) => (op as J).layout),
+    [2, 2],
+  );
+  const now = widths(
+    sceneAt([{ version: 0, source: "question", ops: change!.ops }]) as J[],
+  );
+  assert.ok(now["f.a"] > old["f.a"]);
+  assert.ok(now["s.party-a"] > 140);
+  assert.deepEqual(now, widths(applyChange([], change!, "question") as J[]));
+});
+
 test("normalizeDrawing forces the learner author and refuses base id collisions", () => {
   const base = scene(rect("box", { label: "Server" }));
   const good = normalizeDrawing(
@@ -1082,6 +1132,94 @@ test("lintBoard flags a label too long for its shape", () => {
   assert.deepEqual(lintBoard([{ id: "r", type: "rect", x: 100, y: 100, w: 200, h: 60, label: "short" } as J]), []); // prettier-ignore
 });
 
+test("lintBoard flags an arrow drawn through a box it does not join, and its label on that box", () => {
+  const box = (id: string, x: number, label: string): J => ({ id, type: "rect", x, y: 230, w: 100, h: 54, label }); // prettier-ignore
+  const row = [box("client", 60, "Web client"), box("api", 355, "Export API"), box("store", 650, "Object storage")]; // prettier-ignore
+  const link = (id: string, from: string, to: string, extra: J = {}): J => ({ id, type: "connector", from, to, label: "open link", ...extra }); // prettier-ignore
+  const through = lintBoard([...row, link("e", "client", "store")]);
+  assert.deepEqual(
+    through.map((p) => [p.rule, p.ids]),
+    [["edge-through", ["e", "api"]]],
+  );
+  assert.deepEqual(through[0].drop, [], "a shape or arrow is never dropped");
+  // Bent around the box, or joining neighbours, the arrow is clear.
+  assert.deepEqual(lintBoard([...row, link("e", "client", "store", { curve: 0.6 })]), []); // prettier-ignore
+  assert.deepEqual(lintBoard([...row, link("e", "client", "api"), link("f", "api", "store")]), []); // prettier-ignore
+  // A frame around the group holds the ends: not crossed.
+  const frame: J = { id: "f", type: "rect", x: 20, y: 200, w: 760, h: 120, label: "group" }; // prettier-ignore
+  assert.deepEqual(lintBoard([frame, row[0], row[2], link("e", "client", "store")]), []); // prettier-ignore
+  // A third box where an arrow's label would go: the app places the label
+  // on the other side of the arrow, so nothing is covered.
+  assert.deepEqual(
+    lintBoard([
+      box("a", 100, "A"),
+      box("b", 400, "B"),
+      { id: "c", type: "rect", x: 230, y: 195, w: 100, h: 54, label: "C" } as J,
+      link("e", "a", "b", { label: "a long label here" }),
+    ]),
+    [],
+  );
+  // Boxes packed all round a short arrow leave its label no clear spot: it
+  // covers one of the shapes it joins, which is reported.
+  const at = (id: string, x: number, y: number): J => ({ id, type: "rect", x, y, w: 100, h: 54, label: id.toUpperCase() }); // prettier-ignore
+  const packed = lintBoard([
+    at("a", 100, 230),
+    at("b", 240, 230),
+    link("e", "a", "b", { label: "a long label here" }),
+    at("c", 100, 160),
+    at("d", 240, 160),
+    at("f", 100, 300),
+    at("g", 240, 300),
+  ]);
+  assert.ok(packed.length > 0);
+  assert.ok(
+    packed.every((p) => p.rule === "label-on-shape" && p.ids[0] === "e"),
+  );
+  assert.match(packed[0].message, /one of the two shapes it joins/);
+});
+
+test("lintBoard flags a route label drawn on another arrow or line", () => {
+  // A line's label sits just above its middle; a solid arrow running across
+  // that spot would read as carrying the label.
+  const lined: J[] = [
+    { id: "l", type: "line", x1: 100, y1: 300, x2: 500, y2: 300, label: "rate limit" }, // prettier-ignore
+    { id: "x", type: "line", x1: 300, y1: 200, x2: 300, y2: 340, arrow: "end" }, // prettier-ignore
+  ];
+  const found = lintBoard(lined);
+  assert.ok(found.some((p) => p.rule === "label-on-edge" && p.ids.join() === "l,x")); // prettier-ignore
+  // A dashed lifeline with no arrowhead is a guide: crossing it is fine.
+  const guide = { ...lined[1], arrow: "none", dash: true };
+  assert.ok(!lintBoard([lined[0], guide]).some((p) => p.rule === "label-on-edge")); // prettier-ignore
+});
+
+test("lintBoard flags an arrow's or sequence message's label the figure cuts off", () => {
+  const { change } = normalizeChange(
+    {
+      ops: [
+        {
+          op: "sequence",
+          id: "draft",
+          parties: [{ id: "web", label: "Browser" }, { id: "api", label: "Server" }], // prettier-ignore
+          messages: [
+            { id: "m1", from: "web", to: "api", label: "Screen 2 Next: POST /wizard/step2 {selectedTiles: [0, 3, 7]}" }, // prettier-ignore
+            { id: "r1", from: "api", to: "web", label: "200 OK" },
+          ],
+        },
+      ],
+    },
+    [],
+    tutor,
+  );
+  const found = lintBoard(applyChange([], change as J, "tutor"));
+  assert.deepEqual(
+    found.map((p) => [p.rule, p.ids]),
+    [["label-cut", ["draft.msg-m1"]]],
+  );
+  assert.match(found[0].message, /2 lines of 24 characters/);
+  // Two full lines still show whole.
+  assert.deepEqual(lintBoard([{ id: "l", type: "line", x1: 100, y1: 300, x2: 800, y2: 300, label: "POST /wizard/step3 with {coverTile: 3}" } as J]), []); // prettier-ignore
+});
+
 test("lintBoard reads macro output too", () => {
   const { change } = normalizeChange(
     {
@@ -1134,4 +1272,477 @@ test("changeWithout removes free text only, and never empties the figure", () =>
     ],
   };
   assert.equal((changeWithout(pointed, ["a"]) as J).ops[0].elements.length, 3);
+});
+
+// ---------------------------------------------------------------------------
+// The bars macro: values on one scale, placed by the app.
+
+const trains: J = {
+  op: "bars",
+  id: "t",
+  axis: { label: "minutes" },
+  rows: [
+    {
+      id: "p1",
+      label: "P1",
+      spans: [
+        { id: "a", start: 0, end: 30, label: "A 0-30" },
+        { id: "e", start: 36, end: 50, label: "E", tone: "accent" },
+      ],
+    },
+    {
+      id: "p2",
+      label: "P2",
+      spans: [
+        { id: "b", start: 5, end: 15, label: "B 5-15" },
+        { start: 20, end: 35 },
+      ],
+    },
+  ],
+  marks: [{ at: 36, label: "now: 36" }],
+};
+const barsBoard = (op: J): J[] => {
+  const { change, problems } = normalizeChange({ ops: [op] }, [], tutor);
+  assert.deepEqual(problems, []);
+  return applyChange([], change!, "tutor") as J[];
+};
+
+test("bars places every value on one scale, so lengths match the values", () => {
+  const board = barsBoard(trains);
+  const by = new Map(board.map((e) => [e.id, e]));
+  for (const id of [
+    "t",
+    "t.axis",
+    "t.axis-label",
+    "t.row-p1",
+    "t.row-p2",
+    "t.a",
+    "t.e",
+    "t.b",
+    "t.p2-2",
+    "t.mark-1",
+    "t.mark-1.label",
+    "t.tick-1",
+    "t.grid-1",
+  ])
+    // prettier-ignore
+    assert.ok(by.has(id), id);
+  // The frame draws nothing.
+  assert.equal(by.get("t").fill, "none");
+  const a = by.get("t.a");
+  const b = by.get("t.b");
+  const unit = a.w / 30;
+  // B runs 5..15: it starts 5 units in and is 10 units long (the slip the
+  // macro exists to prevent drew it 5..10).
+  assert.ok(Math.abs(b.x - (a.x + 5 * unit)) < 0.2);
+  assert.ok(Math.abs(b.w - 10 * unit) < 0.2);
+  // The mark sits at 36 on the same scale, and E starts there.
+  assert.equal(by.get("t.mark-1").x1, by.get("t.e").x);
+  assert.equal(by.get("t.e").fill, "purple");
+  // Round ticks from 0 to the greatest end, labelled by value.
+  const ticks = board.filter((e) => /^t\.tick-/.test(e.id)).map((e) => e.text);
+  assert.deepEqual(ticks, ["0", "10", "20", "30", "40", "50"]);
+  // A label that fits sits inside; the app's layout passes its own lint.
+  assert.equal(a.label, "A 0-30");
+  assert.deepEqual(lintBoard(board), []);
+});
+
+test("bars puts a label that does not fit beside its bar, and draws a number line from marks alone", () => {
+  const board = barsBoard({
+    op: "bars",
+    id: "c",
+    rows: [
+      {
+        id: "s",
+        label: "scan",
+        spans: [{ start: 0, end: 4, label: "4 ms per call" }],
+      },
+      { id: "h", label: "hash", spans: [{ start: 0, end: 400, label: "400" }] },
+    ],
+  });
+  const outside = board.find((e) => e.id === "c.s-1.label");
+  assert.equal(outside?.type, "text");
+  assert.equal(outside?.anchor, "start");
+  assert.equal(board.find((e) => e.id === "c.s-1").label, undefined);
+  assert.deepEqual(lintBoard(board), []);
+  const line = barsBoard({
+    op: "bars",
+    id: "n",
+    axis: { from: -4, to: 4, step: 2 },
+    marks: [
+      { at: -2, label: "lo" },
+      { at: 3, label: "hi", tone: "good" },
+    ],
+  });
+  assert.deepEqual(
+    line.filter((e) => /tick/.test(e.id)).map((e) => e.text),
+    ["-4", "-2", "0", "2", "4"],
+  );
+  assert.equal(line.find((e) => e.id === "n.mark-2").stroke, "green");
+  assert.deepEqual(lintBoard(line), []);
+});
+
+test("bars refuses values off its axis and layouts it cannot draw", () => {
+  rejects(
+    [{ ...trains, axis: { from: 0, to: 40 } }],
+    /ops\[0\]\.rows\[0\]\.spans\[1\] runs 36\.\.50, outside the axis 0\.\.40/,
+  );
+  rejects(
+    [{ ...trains, marks: [{ at: 99 }], axis: { to: 60 } }],
+    /marks\[0\]\.at 99 is outside the axis 0\.\.60/,
+  );
+  rejects(
+    [
+      {
+        op: "bars",
+        id: "x",
+        rows: [{ id: "r", label: "R", spans: [{ start: 5, end: 5 }] }],
+      },
+    ],
+    /spans\[0\]\.end must be greater than start/,
+  );
+  rejects([{ op: "bars", id: "x" }], /needs at least one row or one mark/);
+  rejects([{ ...trains, axis: { step: 0.5 } }], /gives more than 20 ticks/);
+  rejects([{ ...trains, h: 60 }], /h is too small for 2 rows/);
+  rejects(
+    [{ ...trains, rows: [{ ...trains.rows[0], label: "x".repeat(25) }] }],
+    /rows\[0\]\.label must be 1-24 characters/,
+  );
+  // A figure may use it; it is a drawing op.
+  assert.ok(FIGURE_OPS.includes("bars"));
+});
+
+test("lintBoard flags numbers set out by hand along a line, never the bars macro's own ticks", () => {
+  const axis = { id: "axis", type: "line", x1: 100, y1: 350, x2: 900, y2: 350 };
+  const hand = [
+    axis,
+    txt("t0", 100, 372, "0", { anchor: "middle" }),
+    txt("t30", 500, 372, "30", { anchor: "middle" }),
+    txt("t60", 900, 372, "60", { anchor: "middle" }),
+  ];
+  const found = lintBoard(hand);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].rule, "hand-scale");
+  assert.match(found[0].message, /bars op/);
+  assert.deepEqual(found[0].drop, []);
+  // Index labels under array cells, with no line, are not a scale.
+  assert.deepEqual(lintBoard(hand.slice(1)), []);
+  // Numbers off the line's proportions are not a scale either.
+  assert.deepEqual(
+    lintBoard([
+      axis,
+      txt("a", 100, 372, "3"),
+      txt("b", 500, 372, "1"),
+      txt("c", 900, 372, "2"),
+    ]),
+    [],
+  );
+  // Numbered steps beside an arrow number the steps, not a scale.
+  assert.deepEqual(
+    lintBoard([
+      { id: "spine", type: "line", x1: 100, y1: 60, x2: 100, y2: 400, arrow: "end" }, // prettier-ignore
+      txt("n1", 80, 100, "1"),
+      txt("n2", 80, 200, "2"),
+      txt("n3", 80, 300, "3"),
+      txt("s1", 120, 100, "Client sends the request"),
+      txt("s2", 120, 200, "Gateway checks the token"),
+      txt("s3", 120, 300, "Service reads the row"),
+    ]).filter((p) => p.rule === "hand-scale"),
+    [],
+  );
+  assert.deepEqual(lintBoard(barsBoard(trains)), []);
+  // Bars rows labelled with plain numbers are the bars op's own work.
+  const years = {
+    op: "bars",
+    id: "y",
+    rows: ["2021", "2022", "2023"].map((label, i) => ({
+      id: `r${i}`,
+      label,
+      spans: [{ start: 0, end: 30 }],
+    })),
+  };
+  assert.deepEqual(lintBoard(barsBoard(years)), []);
+  // Index labels centred under array cells, above a range bracket, label
+  // the cells rather than a scale.
+  const cells = [0, 1, 2, 3, 4].flatMap((i) => [
+    { id: `c${i}`, type: "rect", x: 100 + 80 * i, y: 200, w: 80, h: 60 },
+    txt(`i${i}`, 140 + 80 * i, 285, String(i), { anchor: "middle" }),
+  ]);
+  const bracket = {
+    id: "lo",
+    type: "line",
+    x1: 100,
+    y1: 300,
+    x2: 500,
+    y2: 300,
+  };
+  assert.deepEqual(lintBoard([...cells, bracket]), []);
+});
+
+// ---------------------------------------------------------------------------
+// Layout the app does for every board user (lesson, generate, tutor, assess,
+// classroom): faults the judges found in today's figures.
+
+/** The x extent of a bars text element, the way the lint measures it. */
+const textSpan = (el: J) => {
+  const w = el.text.length * 0.56 * 14;
+  const x0 = el.anchor === "middle" ? el.x - w / 2 : el.anchor === "end" ? el.x - w : el.x; // prettier-ignore
+  return [x0, x0 + w];
+};
+/** The x extent of a bar's own (centred) label. */
+const labelSpan = (bar: J) => {
+  const w = bar.label.length * 0.56 * 14;
+  return [bar.x + bar.w / 2 - w / 2, bar.x + bar.w / 2 + w / 2];
+};
+const clearOf = ([x0, x1]: number[], x: number) => x <= x0 || x >= x1;
+
+test("bars keeps every span's label off the marks' dashed lines", () => {
+  // lf2-l2-r1-a lesson-5: a mark at 6 ran through the middle of B3 (3..9).
+  const plans = barsBoard({
+    op: "bars",
+    id: "plans",
+    rows: [
+      { id: "a3", label: "Plan A car 3", spans: [{ start: 3, end: 9, label: "B3" }] }, // prettier-ignore
+      { id: "a1", label: "Plan A car 1", spans: [{ start: 1, end: 4, label: "B1" }] }, // prettier-ignore
+    ],
+    axis: { from: 0, to: 10, step: 1, label: "hour of day" },
+    marks: [{ at: 6, label: "B4 pickup", tone: "accent" }],
+  });
+  const at6 = plans.find((e) => e.id === "plans.mark-1").x1;
+  const b3 = plans.find((e) => e.id === "plans.a3-1.label");
+  assert.equal(b3?.type, "text", "B3 is moved off the mark, inside its bar");
+  const bar = plans.find((e) => e.id === "plans.a3-1");
+  const [x0, x1] = textSpan(b3);
+  assert.ok(clearOf([x0, x1], at6));
+  assert.ok(x0 >= bar.x && x1 <= bar.x + bar.w, "still inside its bar");
+  // A label the mark does not touch stays the bar's own label.
+  assert.equal(plans.find((e) => e.id === "plans.a1-1").label, "B1");
+  assert.deepEqual(lintBoard(plans), []);
+  // classroom-8: two marks through one wide interval, and one past a narrow
+  // interval's end.
+  const lift = barsBoard({
+    op: "bars",
+    id: "ci",
+    rows: [
+      { id: "a", label: "Test A: 2,000 users", spans: [{ start: -1.5, end: 3.3, label: "-1.5 to +3.3", tone: "accent" }] }, // prettier-ignore
+      { id: "b", label: "Test B: 80,000 users", spans: [{ start: -0.3, end: 0.5, label: "-0.3 to +0.5" }] }, // prettier-ignore
+    ],
+    axis: { from: -2, to: 4, step: 1, label: "Lift in percentage points" },
+    marks: [
+      { at: 0, label: "No effect" },
+      { at: 1, label: "+1.0 pt bar", tone: "good" },
+    ],
+  });
+  const marks = lift.filter((e) => /^ci\.mark-\d$/.test(e.id)).map((e) => e.x1);
+  for (const el of lift) {
+    const span =
+      el.type === "rect" && el.label
+        ? labelSpan(el)
+        : el.type === "text" && /^ci\.[ab]-1\.label$/.test(el.id)
+          ? textSpan(el)
+          : undefined;
+    if (span)
+      for (const m of marks)
+        assert.ok(clearOf(span, m), `${el.id} is crossed by the mark at ${m}`);
+  }
+  assert.deepEqual(lintBoard(lift), []);
+});
+
+test("bars places the outside labels of narrow spans in one row so they never collide", () => {
+  // fg2-A-r2 sweep-08 draft: 'build list' (1500-1530) and 'paint pins'
+  // (1900-1960) shared a row, and both labels went into the gap between.
+  const board = barsBoard({
+    op: "bars",
+    id: "timeline",
+    rows: [
+      { id: "doc", label: "HTML document", spans: [{ start: 0, end: 120, label: "12 KB" }] }, // prettier-ignore
+      { id: "main", label: "Main thread", spans: [{ start: 300, end: 340, label: "run app.js" }, { start: 1500, end: 1530, label: "build list" }, { start: 1900, end: 1960, label: "paint pins" }] }, // prettier-ignore
+      { id: "thumbs", label: "12 thumbnails", spans: [{ start: 1500, end: 1900, label: "in parallel, 20 KB each" }] }, // prettier-ignore
+    ],
+    axis: { from: 0, to: 2000, step: 250, label: "ms since navigation start" },
+    marks: [{ at: 1960, label: "Pins visible", tone: "accent" }],
+  });
+  const labels = board.filter((e) => /\.label$/.test(e.id) && e.type === "text"); // prettier-ignore
+  const boxes = labels.map((e) => ({ id: e.id, span: textSpan(e), y: e.y }));
+  for (let i = 0; i < boxes.length; i++)
+    for (let j = i + 1; j < boxes.length; j++) {
+      const a = boxes[i];
+      const b = boxes[j];
+      const apart =
+        a.span[1] <= b.span[0] || b.span[1] <= a.span[0] || Math.abs(a.y - b.y) >= 16; // prettier-ignore
+      assert.ok(apart, `${a.id} and ${b.id} collide`);
+    }
+  const pinsMark = board.find((e) => e.id === "timeline.mark-1").x1;
+  assert.ok(clearOf(textSpan(board.find((e) => e.id === "timeline.main-3.label")), pinsMark)); // prettier-ignore
+  assert.deepEqual(lintBoard(board), []);
+});
+
+test("bars stacks the labels of two near marks instead of printing one over the other", () => {
+  const board = barsBoard({
+    op: "bars",
+    id: "halves",
+    rows: [{ id: "lo", label: "low", spans: [{ start: 4, end: 9 }] }],
+    axis: { from: 0, to: 24 },
+    marks: [
+      { at: 9, label: "low top 9" },
+      { at: 12, label: "high top 12" },
+      { at: 10.5, label: "median 10.5" },
+    ],
+  });
+  const ys = board.filter((e) => /mark-\d\.label$/.test(e.id)).map((e) => e.y);
+  assert.ok(new Set(ys).size > 1);
+  assert.deepEqual(lintBoard(board), []);
+});
+
+test("lintBoard flags a line drawn across a text or a shape's label, never a faint grid line", () => {
+  const bar: J = { id: "b3", type: "rect", x: 100, y: 200, w: 300, h: 40, label: "B3" }; // prettier-ignore
+  const mark: J = { id: "m", type: "line", x1: 250, y1: 100, x2: 250, y2: 400, dash: true }; // prettier-ignore
+  const found = lintBoard([bar, mark]);
+  assert.deepEqual(
+    found.map((p) => [p.rule, p.ids]),
+    [["line-through-text", ["m", "b3"]]],
+  );
+  assert.deepEqual(found[0].drop, []);
+  // Drawn before the bar, the filled bar covers the line.
+  assert.deepEqual(lintBoard([mark, bar]), []);
+  // A faint grid line, or a line clear of the label, is fine.
+  assert.deepEqual(lintBoard([bar, { ...mark, opacity: 0.35 }]), []);
+  assert.deepEqual(lintBoard([bar, { ...mark, x1: 140, x2: 140 }]), []);
+  // Free text has no backing: any line across it shows.
+  const note = txt("n", 220, 450, "at 11 one ends");
+  assert.deepEqual(
+    lintBoard([note, { ...mark, y2: 500 }]).map((p) => p.rule),
+    ["line-through-text"],
+  );
+});
+
+test("boxes and sequence widen a box for a long identifier, and the lint catches a word cut in two", () => {
+  // lf2-l2-r1-b lesson-12: "compute_due_on" was drawn "compute_due / _on".
+  const { change } = normalizeChange(
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "paths",
+          nodes: [
+            { id: "route", label: "POST /invoices", col: 0, row: 0 },
+            { id: "rule", label: "compute_due_on", col: 2, row: 0 },
+            { id: "column", label: "invoices.due_on", col: 4, row: 2 },
+            { id: "long", label: "server/collections/services.py", col: 2, row: 4 }, // prettier-ignore
+          ],
+          edges: [{ from: "route", to: "rule", label: "calls" }],
+        },
+      ],
+    },
+    [],
+    tutor,
+  );
+  const board = applyChange([], change!, "tutor") as J[];
+  const by = new Map(board.map((e) => [e.id, e]));
+  const fits = (el: J) =>
+    Math.max(...el.label.split(/\s+/).map((w: string) => w.length)) <=
+    Math.floor((el.w - 12) / (0.56 * 14));
+  for (const id of ["paths.rule", "paths.column", "paths.long"])
+    assert.ok(fits(by.get(id)), `${id} cuts a word`);
+  // A node keeps the usual width when its words fit.
+  assert.equal(by.get("paths.route").w, 102.7);
+  // Widened boxes stay centred in their cells and clear of each other.
+  const rects = board.filter((e) => e.type === "rect");
+  for (const a of rects)
+    for (const b of rects)
+      if (a !== b && a.y === b.y)
+        assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x);
+  assert.deepEqual(lintBoard(board), []);
+  // Sequence heads too.
+  const seq = applyChange(
+    [],
+    normalizeChange(
+      { ops: [{ op: "sequence", id: "s", parties: [{ id: "a", label: "AlbumHeaderComponent" }, { id: "b", label: "Server" }], messages: [{ from: "a", to: "b", label: "GET" }] }] }, // prettier-ignore
+      [],
+      tutor,
+    ).change!,
+    "tutor",
+  ) as J[];
+  assert.ok(fits(seq.find((e) => e.id === "s.party-a")));
+  // A hand-drawn rect too narrow for a word is reported.
+  const cut = lintBoard([{ id: "r", type: "rect", x: 100, y: 100, w: 90, h: 60, label: "button.like" } as J]); // prettier-ignore
+  assert.deepEqual(
+    cut.map((p) => p.rule),
+    ["label-overflow"],
+  );
+  assert.match(cut[0].message, /the word "button\.like" .* is cut in two/);
+});
+
+test("a figure drawn a little past the canvas is moved or shrunk inside it", () => {
+  const fig = (...elements: J[]) => {
+    const { change, problems } = normalizeChange({ ops: [add(...elements)] }, [], tutor); // prettier-ignore
+    assert.deepEqual(problems, []);
+    return (change!.ops[0] as J).elements as J[];
+  };
+  // fg2-B-r2 sweep-07 draft: a column of rects reaching x 980. It fits once
+  // moved, so it is moved, keeping its size and an 8-unit margin.
+  const moved = fig(
+    rect("left", { x: 40, y: 40, w: 300, h: 40 }),
+    rect("right", {
+      x: 660,
+      y: 40,
+      w: 320,
+      h: 40,
+      label: "AlbumGrid.test.tsx",
+    }),
+  );
+  assert.equal(moved[1].x + moved[1].w, BOARD_CANVAS.width - 8);
+  assert.equal(moved[1].w, 320);
+  assert.equal(moved[0].x, 40 - 28);
+  assert.deepEqual(lintBoard(applyChange([], { ops: [add(...moved)] }, "tutor")), []); // prettier-ignore
+  // A title at y 10 is moved down out of the margin.
+  const title = fig(txt("t", 200, 8, "By visit", { bold: true }), rect("r", { x: 100, y: 100 })); // prettier-ignore
+  assert.ok(title[0].y - 14 * 0.6 >= 8 - 0.05);
+  // fg2-A-r2 sweep-03 draft: 0..990 wide, so it is shrunk a little.
+  const shrunk = fig(
+    rect("img", { x: 0, y: 240, w: 230, h: 50 }),
+    rect("dl", { x: 690, y: 240, w: 300, h: 50 }),
+    { id: "e", type: "connector", from: "img", to: "dl" },
+    { id: "p", type: "path", d: "M 0 300 l 100 0 A 10 10 0 0 1 120 310" },
+  );
+  assert.ok(shrunk[0].x >= 8 && shrunk[1].x + shrunk[1].w <= 952);
+  assert.ok(shrunk[1].w < 300 && shrunk[1].w > 300 * 0.85);
+  assert.match(shrunk[3].d, /^M 8 /);
+  // Fitting is stable: a fitted figure comes back unchanged.
+  assert.deepEqual(fig(...shrunk), shrunk);
+  // Far too big to shrink a little: left as drawn, and the lint says so.
+  const huge = fig(rect("a", { x: 0, y: 10, w: 100 }), rect("b", { x: 900, y: 10, w: 300 })); // prettier-ignore
+  assert.equal(huge[1].x, 900);
+  assert.equal(lintBoard(scene(...huge))[0].rule, "off-canvas");
+  // A change to a board that already has things on it is never moved.
+  const { change } = normalizeChange({ ops: [add(rect("late", { x: 900, w: 100 }))] }, scene(rect("old")), tutor); // prettier-ignore
+  assert.equal((change!.ops[0] as J).elements[0].x, 900);
+  // Macros are moved by their frame.
+  const seq = normalizeChange(
+    { ops: [{ op: "sequence", id: "s", y: 0, parties: [{ id: "a", label: "A" }, { id: "b", label: "B" }], messages: [{ from: "a", to: "b" }] }] }, // prettier-ignore
+    [],
+    tutor,
+  ).change!.ops[0] as J;
+  assert.equal(seq.y, 8);
+  // A saved record is replayed as it was saved, never fitted again, so a
+  // learner drawing saved over it still lines up.
+  const saved = sceneAt([
+    {
+      version: 0,
+      source: "question",
+      ops: [
+        add(
+          rect("a", { x: 0, y: 0, w: 300, h: 100, label: "Server" }),
+          txt("t", 900, 620, "edge note"),
+        ),
+      ],
+    },
+  ]) as J[];
+  assert.deepEqual(
+    saved.map((el) => [el.x, el.y]),
+    [
+      [0, 0],
+      [900, 620],
+    ],
+  );
 });

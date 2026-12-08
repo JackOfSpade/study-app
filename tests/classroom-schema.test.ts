@@ -673,7 +673,10 @@ test("the label limit is 80 and the format tells the writer", () => {
       "a short label or key term of at most 80 characters",
     ),
   );
-  assert.ok(CLASSROOM_FORMAT.includes("The first slide is title-only"));
+  assert.ok(!CLASSROOM_FORMAT.includes("title-only"));
+  assert.ok(
+    CLASSROOM_FORMAT.includes("an agenda, if any, is spoken, never shown"),
+  );
   assert.ok(CLASSROOM_FORMAT.includes("say it in the script"));
 });
 
@@ -789,7 +792,7 @@ const withBlocks = (blocks: J[], script = buildsScript) => {
 test("the format and types describe builds", () => {
   assert.ok(
     CLASSROOM_FORMAT.includes(
-      '"builds"?:true on a code block shows it in place of the previous code block on the slide, typing only what changed',
+      '"builds"?:true on a code block shows it in place of the previous code block on the slide, revealing its new lines one at a time',
     ),
   );
 });
@@ -1126,8 +1129,13 @@ test("the layout lint never empties a figure or drops a shape", () => {
     kept.change.ops[0].elements.map((e: J) => e.id),
     ["a"],
   );
+  // Far too wide to be moved or shrunk inside the canvas (a figure that is
+  // only a little out is fitted by the app instead).
   const offShape = withFigure(
-    boardBlock([{ id: "r", type: "rect", x: 900, y: 10, w: 100, h: 40 }]),
+    boardBlock([
+      { id: "l", type: "rect", x: 0, y: 10, w: 100, h: 40 },
+      { id: "r", type: "rect", x: 900, y: 10, w: 300, h: 40 },
+    ]),
   );
   assert.match(
     thrown(() => normalizeDeck(offShape, { final: false })),
@@ -1135,7 +1143,10 @@ test("the layout lint never empties a figure or drops a shape", () => {
   );
   const shape = normalizeDeck(offShape, { final: true }).deck.slides[1]
     .blocks[0] as J;
-  assert.equal(shape.change.ops[0].elements[0].id, "r");
+  assert.deepEqual(
+    shape.change.ops[0].elements.map((e: J) => e.id),
+    ["l", "r"],
+  );
 });
 
 test("a well laid out figure passes the lint on every attempt", () => {
@@ -1162,11 +1173,9 @@ test("numbersIn normalises written numbers", () => {
   assert.ok(numbersIn("O(n log n) on 450 items").has("450"));
 });
 
-const gtable = (cell: string) => ({
-  kind: "table",
-  columns: ["Size", "Steps"],
-  rows: [["small", cell]],
-});
+// A board figure with one label that writes `cell`, for the grounding lint.
+const gboard = (cell: string) =>
+  boardBlock([text("a", 100, 100, `small ${cell}`)], "A size and its steps.");
 const spoken = (say: string) =>
   `[[show 0]] ${say} [[show 1]] The oldest item leaves first. [[show 2]] That is called FIFO.`;
 const grounded = (block: J, say: string) => {
@@ -1177,11 +1186,11 @@ const grounded = (block: J, say: string) => {
 
 test("the grounding lint: a figure's number must be said or shown on the slide", () => {
   const input = grounded(
-    gtable("450"),
+    gboard("450"),
     "Here is a table of how the cost grows.",
   );
   const first = thrown(() => normalizeDeck(input, { final: false }));
-  assert.match(first, /slide 2 block 0: table block 0 writes the number 450/);
+  assert.match(first, /slide 2 block 0: board block 0 writes the number 450/);
   assert.doesNotMatch(first, /small/, "the model's own words are not echoed");
   // On the final attempt the figure and the number stay.
   const last = normalizeDeck(input, { final: true });
@@ -1196,21 +1205,21 @@ test("the grounding lint accepts a number the script says in other words", () =>
     "It takes 450 steps",
   ])
     assert.doesNotThrow(
-      () => normalizeDeck(grounded(gtable("450"), say), { final: false }),
+      () => normalizeDeck(grounded(gboard("450"), say), { final: false }),
       say,
     );
   assert.doesNotThrow(() =>
-    normalizeDeck(grounded(gtable("2,000,000"), "That is two million steps."), {
+    normalizeDeck(grounded(gboard("2,000,000"), "That is two million steps."), {
       final: false,
     }),
   );
   assert.doesNotThrow(() =>
-    normalizeDeck(grounded(gtable("0.5"), "Half of the steps are saved."), {
+    normalizeDeck(grounded(gboard("0.5"), "Half of the steps are saved."), {
       final: false,
     }),
   );
   // Another block of the slide grounds it too: a code literal read aloud.
-  const withCode = grounded(gtable("1024"), "Here is the table.");
+  const withCode = grounded(gboard("1024"), "Here is the table.");
   withCode.slides[1].blocks.push({
     kind: "code",
     language: "python",
@@ -1220,10 +1229,26 @@ test("the grounding lint accepts a number the script says in other words", () =>
   assert.doesNotThrow(() => normalizeDeck(withCode, { final: false }));
 });
 
-test("the grounding lint ignores single digits but checks board text too", () => {
+test("the grounding lint ignores single digits and never checks a table", () => {
   assert.doesNotThrow(() =>
-    normalizeDeck(grounded(gtable("3"), "A table of steps."), { final: false }),
+    normalizeDeck(grounded(gboard("3"), "A table of steps."), { final: false }),
   );
+  // A table's cells are content the learner reads on screen (a trace column,
+  // a spec of calls and results), so the script need not recite them.
+  const trace = grounded(
+    {
+      kind: "table",
+      columns: ["i", "prefix[i]"],
+      rows: [
+        ["0", "0"],
+        ["5", "14"],
+        ["6", "3.14159"],
+      ],
+    },
+    "Here is the prefix column.",
+  );
+  assert.doesNotThrow(() => normalizeDeck(trace, { final: false }));
+  assert.deepEqual(normalizeDeck(trace, { final: true }).lint, []);
   const board = grounded(
     boardBlock([text("a", 100, 100, "cost 12 ms")]),
     "A picture of the cost.",
@@ -1237,6 +1262,73 @@ test("the grounding lint ignores single digits but checks board text too", () =>
     "It costs 12 milliseconds.",
   );
   assert.doesNotThrow(() => normalizeDeck(spokenIt, { final: false }));
+});
+
+test("the grounding lint ignores a bars figure's own tick numbers, not its labels", () => {
+  const bars = (label: string) => ({
+    kind: "board",
+    alt: "Two jobs on a timeline.",
+    change: {
+      ops: [
+        {
+          op: "bars",
+          id: "jobs",
+          rows: [
+            { id: "a", label: "job A", spans: [{ start: 0, end: 45, label }] },
+          ],
+        },
+      ],
+    },
+  });
+  // The axis ticks 0, 10 ... 40 come from the app, so the script need not say them.
+  assert.doesNotThrow(() =>
+    normalizeDeck(grounded(bars("A"), "Job A runs 45 seconds."), {
+      final: false,
+    }),
+  );
+  assert.match(
+    thrown(() =>
+      normalizeDeck(grounded(bars("A 77"), "Job A runs 45 seconds."), {
+        final: false,
+      }),
+    ),
+    /board block 0 writes the number 77/,
+  );
+});
+
+test("the grounding lint ignores bars labels that write their own span or mark values", () => {
+  // The classroom-8 slide: interval endpoints written on the spans themselves.
+  const intervals = (label: string) => ({
+    kind: "board",
+    alt: "Two intervals on a number line.",
+    change: {
+      ops: [
+        {
+          op: "bars",
+          id: "cis",
+          rows: [
+            { id: "a", label: "Result A", spans: [{ start: -0.3, end: 1.1, label: "-0.3 to +1.1" }] }, // prettier-ignore
+            { id: "c", label: "Result C", spans: [{ start: 0.2, end: 0.4, label }] }, // prettier-ignore
+          ],
+          axis: { from: -1, to: 2, step: 0.5 },
+          marks: [{ at: 0.5, label: "+0.5 worth shipping" }],
+        },
+      ],
+    },
+  });
+  assert.doesNotThrow(() =>
+    normalizeDeck(grounded(intervals("+0.2 to +0.4"), "Read each interval."), {
+      final: false,
+    }),
+  );
+  // A number that is not the span's own value still has to be said.
+  assert.match(
+    thrown(
+      () =>
+      normalizeDeck(grounded(intervals("+0.2 to +0.4, lift 0.3"), "Read each interval."), { final: false }), // prettier-ignore
+    ),
+    /board block 0 writes the number 0\.3/,
+  );
 });
 
 test("a kept code block whose builds:true was ignored is not reported as dropped", () => {

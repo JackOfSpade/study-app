@@ -277,8 +277,14 @@ export function tsTaughtAt(
       )
       .map((e) => e.observedAt ?? e.at);
     if (fromEvidence.length) return [fromEvidence.sort().at(-1)!];
-    const review = l.reviews[`${id}/D1`] ?? l.reviews[`${id}/D2`];
-    const when = review?.lastIndependentAt ?? review?.lastIndependentDate;
+    // Without evidence, the D2 review's last independent time stands for it;
+    // the D1 review is only a fallback, since it dates earlier work.
+    const when = [`${id}/D2`, `${id}/D1`]
+      .map(
+        (k) =>
+          l.reviews[k]?.lastIndependentAt ?? l.reviews[k]?.lastIndependentDate,
+      )
+      .find(Boolean);
     return when ? [when] : [];
   });
   return times.sort().at(-1);

@@ -183,3 +183,53 @@ export function helpStreamGate(payload) {
     return verdict;
   };
 }
+
+/** Whether an earlier tutor reply in the open part declared a nudge, a hint
+ * or a given step on any facet. payload.stage.since is the sequence number
+ * of the last message of the part before the open one; it is absent on the
+ * first part and on a question shown whole, where every message counts. An
+ * offer only warns, and a reply that only clarifies lists no facet. */
+function helpedInOpenPart(payload) {
+  const since = Number.isFinite(payload.stage?.since)
+    ? payload.stage.since
+    : undefined;
+  return (
+    Array.isArray(payload.messages) &&
+    payload.messages.some(
+      (m) =>
+        object(m) &&
+        m.kind === "tutor" &&
+        object(m.help) &&
+        validHelp(m.help) &&
+        (since === undefined || !(m.seq <= since)) &&
+        m.help.nudges.length + m.help.hints.length + m.help.gives.length > 0,
+    )
+  );
+}
+
+/**
+ * The reply with knowledge.signal.fluency 'fluent' read as 'partial' when an
+ * earlier tutor reply in the open part already nudged, hinted or gave a step:
+ * fluent means the learner reached the answer without help, and the help
+ * declarations are the record that they did not. Any other reply is returned
+ * as it is. The relay and the app both apply it, so it never costs a retry.
+ */
+export function withAssistedFluency(payload, answer) {
+  const signal = object(answer?.knowledge)
+    ? answer.knowledge.signal
+    : undefined;
+  if (
+    !object(signal) ||
+    signal.fluency !== "fluent" ||
+    !object(payload) ||
+    !helpedInOpenPart(payload)
+  )
+    return answer;
+  return {
+    ...answer,
+    knowledge: {
+      ...answer.knowledge,
+      signal: { ...signal, fluency: "partial" },
+    },
+  };
+}

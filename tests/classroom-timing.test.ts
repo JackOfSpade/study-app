@@ -25,8 +25,8 @@ const monotonic = (times: number[]) =>
 const near = (a: number, b: number) =>
   assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`);
 
-test("MS_PER_WORD is Interview Helper's 390 ms", () => {
-  assert.equal(MS_PER_WORD, 390);
+test("MS_PER_WORD is the tutor's slowed 440 ms", () => {
+  assert.equal(MS_PER_WORD, 440);
 });
 
 test("alignToSpoken maps every character of an exact alignment", () => {
@@ -93,7 +93,7 @@ test("alignToSpoken with an empty alignment is all zeros", () => {
   );
 });
 
-test("silentAlignment gives each word 390 ms and spaces no time", () => {
+test("silentAlignment gives each word 440 ms and spaces no time", () => {
   const a = silentAlignment("ab cd");
   assert.deepEqual(a.chars, [..."ab cd"]);
   const w = MS_PER_WORD / 1000;

@@ -13,10 +13,7 @@ import {
   normalizeDrawing,
   textSize,
 } from "../scripts/lib/board-schema.mjs";
-import type {
-  BoardDrawing,
-  BoardElement,
-} from "../scripts/lib/board-schema.mjs";
+import type { BoardElement } from "../scripts/lib/board-schema.mjs";
 import { boardSvg } from "./board-figure";
 import type { LessonNode } from "./lesson-figures";
 
@@ -47,8 +44,6 @@ export interface BoardEditor {
   root: HTMLElement;
   /** Learner elements only, author "learner". */
   elements(): BoardElement[];
-  /** Undefined when nothing is drawn. */
-  drawing(): BoardDrawing | undefined;
   setTool(tool: BoardTool): void;
   undo(): void;
   redo(): void;
@@ -1277,11 +1272,6 @@ export function createBoardEditor(
   return {
     root,
     elements: () => els.slice(),
-    drawing: () => {
-      if (els.length === 0) return undefined;
-      return normalizeDrawing({ base: baseVersion, elements: els }, base)
-        .drawing;
-    },
     setTool,
     undo,
     redo,

@@ -96,9 +96,10 @@ const INSTRUCTION = new RegExp(
   `^(?:[^,.?]{0,60}, )?(?:then |also |next |finally |now )?(?:${ASK_VERBS})\\b(?! (?:is|are|was|were|has|have|holds?|of|\\w+s? (?:is|are|holds?))\\b)`,
   "i",
 );
-// A bare request for the reason belongs to the ask before it.
+// A bare request for the reason ("Why?", "Why or why not?", "Say why.")
+// belongs to the ask before it.
 const BARE_REASON =
-  /^(?:and )?(?:why(?: not| so)?|explain why|justify (?:it|your (?:answer|choice)))[.?]?$/i;
+  /^(?:and )?(?:why(?: not| so| or why not)?|(?:explain|say) why|justify (?:it|your (?:answer|choice)))[.?]?$/i;
 
 /** The sentences of one part that each request something from the learner. */
 export function partRequests(part) {
@@ -150,8 +151,14 @@ const ASK_START = new RegExp(
   "i",
 );
 
+// A leading time or condition clause ("When the user types one character,
+// what ...?") sets the scene for the one ask; "When does it run, and what
+// ...?" is a question of its own, so an auxiliary after the word keeps it.
 const LEAD_IN =
-  /^(?:knowing|given|looking back(?: on)?|thinking about)\b[^,]{0,60},\s*/i;
+  /^(?:(?:knowing|given|looking back(?: on)?|thinking about)\b[^,]{0,60}|(?:when|whenever|if|after|before|once|while)\s+(?!(?:does|do|did|is|are|was|were|will|would|should|can|could|might|must|has|have|had)\b)[^,?]{1,100}),\s*/i;
+
+const REASON_FRAME =
+  /\band why,?\s+(?:in terms of|based on|considering|with respect to|judged by)\b.*$/i;
 
 /** The first request sentence of a part that lists several asks. */
 function listedAsks(prose) {
@@ -160,8 +167,15 @@ function listedAsks(prose) {
       .split(/(?<=[.?!])\s+|\n+/)
       .map((sentence) => sentence.replace(/^[\s>*\-\d.)]+/, "").trim())
       .filter((sentence) => sentence.endsWith("?") || ASK_START.test(sentence))
-      // A lead-in clause ("Knowing what you know now, what ...") is not an ask.
-      .map((sentence) => LISTED.exec(sentence.replace(LEAD_IN, "")))
+      // A lead-in clause ("Knowing what you know now, what ...", "When the
+      // user saves, what ...") is not an ask.
+      // A qualifier on the reason ("and why, in terms of what would go
+      // wrong and how often") frames the one reason, not further asks.
+      .map((sentence) =>
+        LISTED.exec(
+          sentence.replace(LEAD_IN, "").replace(REASON_FRAME, "and why?"),
+        ),
+      )
       .find((found) => found && !EVIDENCE.test(found[1]))
   );
 }

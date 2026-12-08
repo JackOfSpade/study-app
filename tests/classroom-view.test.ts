@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SPEEDS, createSilentSpeaker } from "../src/classroom-view";
+import {
+  SPEEDS,
+  createAudioSpeaker,
+  createSilentSpeaker,
+} from "../src/classroom-view";
 
 /** A clock and a timer list the test moves by hand. */
 function fakeClock() {
@@ -84,4 +88,38 @@ test("a slow speed stretches time and pausing holds it", () => {
   assert.equal(s.time(), 5);
   assert.equal(c.pending(), 0);
   assert.equal(s.rate(), 0.75);
+});
+
+test("a clip load that was replaced never takes over the speaker", async () => {
+  const listeners = new Map<string, Set<() => void>>();
+  const audio = {
+    src: "",
+    currentTime: 0,
+    pause() {},
+    load() {},
+    play: () => Promise.resolve(),
+    addEventListener(type: string, fn: () => void) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener(type: string, fn: () => void) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  const c = fakeClock();
+  const speaker = createAudioSpeaker(
+    audio as unknown as HTMLAudioElement,
+    createSilentSpeaker(c.now, c.setTimer, c.clearTimer),
+  );
+  const first = speaker.load("blob:a", 5);
+  await Promise.resolve();
+  await Promise.resolve();
+  // Replaced by a silent clip while the first is still loading.
+  await speaker.load(undefined, 3);
+  await first;
+  for (const fn of listeners.get("canplay") ?? []) fn();
+  audio.currentTime = 99;
+  speaker.play(0);
+  assert.equal(speaker.time() < 99, true);
+  assert.equal(listeners.get("canplay")?.size ?? 0, 0);
 });

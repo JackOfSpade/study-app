@@ -137,10 +137,30 @@ export function normalizeSheet(value) {
   return sheet;
 }
 
+/** A model sometimes closes `sheet` early and writes the rest of its lists
+ * beside it. Moves such top-level sheet keys into a copy of the sheet; a key
+ * present in both places is left for the extra-key check to refuse. Never
+ * mutates the caller's objects. */
+function foldSheetKeys(answer) {
+  const sheet = own(answer, "sheet");
+  if (!plain(sheet)) return answer;
+  const moved = SHEET_KEYS.filter(
+    (key) => Object.hasOwn(answer, key) && !Object.hasOwn(sheet, key),
+  );
+  if (moved.length === 0) return answer;
+  const folded = { ...answer, sheet: { ...sheet } };
+  for (const key of moved) {
+    folded.sheet[key] = answer[key];
+    delete folded[key];
+  }
+  return folded;
+}
+
 /** Validates a whole cheat-sheet answer, {requestId, sheet}, against its
  * request and returns the rebuilt answer. */
-export function normalizeCheatSheet(answer, payload) {
-  if (!plain(answer)) throw bad("The answer must be a JSON object");
+export function normalizeCheatSheet(rawAnswer, payload) {
+  if (!plain(rawAnswer)) throw bad("The answer must be a JSON object");
+  const answer = foldSheetKeys(rawAnswer);
   const extra = Object.keys(answer).find((key) => !ANSWER_KEYS.includes(key));
   if (extra !== undefined)
     throw bad(

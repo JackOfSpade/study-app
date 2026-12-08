@@ -121,6 +121,21 @@ test("intakePayload keeps order, caps and ends on the learner", () => {
   assert.equal(p.requestId, "r1");
 });
 
+test("intakePayload drops the answered follow-up from previous", () => {
+  const p = intakePayload(topic, [turn("learner", "a")], "r1", {
+    previous: { ...profile, followUp: "Which part?" },
+  });
+  assert.deepEqual(p.previous, profile);
+});
+
+test("acceptProfile reads a null followUp as no question", () => {
+  const got = acceptProfile(
+    { requestId: "r1", profile: { ...profile, followUp: null } },
+    "r1",
+  );
+  assert.deepEqual(got, profile);
+});
+
 test("intakePayload carries a clipped classResult", () => {
   const result = {
     title: "T",

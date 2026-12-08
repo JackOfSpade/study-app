@@ -1,7 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isNumber, mean, percentile, sumKnown } from "./lib/measure.mjs";
+import {
+  isNumber,
+  mean,
+  median,
+  percentile,
+  sumKnown,
+} from "./lib/measure.mjs";
+import { isRecord } from "./lib/is-record.mjs";
 
 /** The bridge's log in this checkout, wherever the report is run from. */
 const DEFAULT_LOG = fileURLToPath(
@@ -26,7 +33,7 @@ export function readUsageRows(paths) {
         malformed++;
         continue;
       }
-      if (!row || typeof row !== "object" || Array.isArray(row)) {
+      if (!isRecord(row)) {
         malformed++;
         continue;
       }
@@ -91,7 +98,7 @@ export function summarizeUsage(rows) {
       meanCostUsd: mean(costs),
       meanInputTokens: mean(inputs),
       meanOutputTokens: mean(outputs),
-      p50DurationMs: percentile(durations, 50),
+      p50DurationMs: median(durations),
       p95DurationMs: percentile(durations, 95),
       p95FirstTextMs: percentile(firstTexts, 95),
     });

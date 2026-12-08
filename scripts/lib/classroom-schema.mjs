@@ -80,7 +80,7 @@ const PHOTO_LINE = `{"kind":"photo","alt":string 1-240 saying what the photo sho
 /** The svg figure's line of the format. The deck author names what the figure
  * should show; a separate drawing pass writes the markup later, so the author
  * never writes `svg` itself. */
-const SVG_LINE = `{"kind":"svg","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"shows":string 1-400 saying what the figure must show: its parts, labels, numbers and how they relate} A free-form figure for what the board and table cannot draw (a chart, a map, anatomy, physics, a timeline). Prefer a board figure when it can show the idea. A separate step draws it from "shows" afterwards, so never write an "svg" key or any SVG markup here.`;
+const SVG_LINE = `{"kind":"svg","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"shows":string 1-400 saying what the figure must show: its parts, labels, numbers and how they relate} A free-form figure for what the board and table cannot draw (a plot of a curve, a map, anatomy, physics). Prefer a board figure when it can show the idea; values on one scale (a timeline, bars to compare) are always a board drawn with bars. A separate step draws it from "shows" afterwards, so never write an "svg" key or any SVG markup here.`;
 
 const FORMAT_END = "Every string is plain text";
 /** LESSON_FORMAT's lines for the slide block kinds only (a board's change
@@ -104,14 +104,14 @@ function blockLines() {
  * the prompt and the validator cannot drift apart. */
 export const CLASSROOM_FORMAT = [
   `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"methods":[1-6 distinct teaching methods you used, each one of ${CLASSROOM_METHODS.join(", ")}; the app adds every slide method to it],"reteach"?:[1-3 distinct methods from the same list: the methods the slides that explain the stuck points use; required exactly when payload.attemptRecord has stuck points, and never a method in payload.methodsTried],"detours"?:[at most ${CLASSROOM_LIMITS.detours} of {"topic":the key from payload.pathTopics of the earlier topic the skill belongs to,"skill":string 1-200 naming the skill,"slide":the id of the slide that teaches it}: every missing earlier skill the class teaches as a short detour, one entry per topic; never the class's own topic; omit it when there is no detour or no payload.pathTopics],"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
-  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks, each a code, board, svg, photo, table or steps figure, or a short label],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide whose idea has no code or figure has no blocks and shows only its title. The first slide is title-only: it has no blocks, and the agenda is spoken in its script.`,
+  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks, each a code, board, svg, photo, table or steps figure, or a short label],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide whose idea has no code or figure has no blocks and shows only its title. The first slide opens the class however suits the topic: it may show code or a figure, or only its title; an agenda, if any, is spoken, never shown.`,
   `A slide is for code (hard to follow when only spoken) and for figures that show a concept (board, table, steps, a free-form svg, or at most ${PHOTO_MAX} real photographs). Never put a sentence of explanation, an agenda, a summary or anything the narration says on the slide: say it in the script. A prose or callout block is only a short label or key term of at most ${CLASSROOM_LIMITS.labelChars} characters (for example "O(1) average, O(n) worst"), never full sentences; a longer one is dropped from its slide, and its mark with it. Prefer giving most slides a code block or a figure.`,
   `The script is what the teacher says aloud over the slide, in plain speech: ${CLASSROOM_LIMITS.script[0]}-${CLASSROOM_LIMITS.script[1]} characters once the marks are removed. It is spoken, so write no markdown, no lists, no emoji, and never read code or symbols one by one: say what the code does. Say what is on screen rather than "as you can see". The mark [[show N]] makes block N (0-based index into the slide's blocks) appear at that point in the narration. Put a mark between words, never inside one. Every block index appears exactly once, in increasing order, so a slide with 3 blocks has [[show 0]], [[show 1]] and [[show 2]] once each, in that order. Words before the first mark are spoken over the slide title alone. Never write any other double-bracket sequence.`,
   `A check is a question the teacher asks after the slide's narration. Two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a slide id, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is what a good answer says, in your own words; the learner sees it only after they answer or skip.`,
   `Write at least ${CLASSROOM_LIMITS.checks[0]} and at most ${CLASSROOM_LIMITS.checks[1]} checks in the whole class, at most one per slide. The first slide has no check.`,
   `A block is an object with a "kind". The kinds a slide may use, with every key and limit (never write diagram, predict or recall blocks here):`,
   ...blockLines(),
-  `A slide's code block may also carry "builds"?:true: "builds"?:true on a code block shows it in place of the previous code block on the slide, typing only what changed. It is kept only when an earlier code block of the same language is on the slide; any other use of it is dropped.`,
+  `A slide's code block may also carry "builds"?:true: "builds"?:true on a code block shows it in place of the previous code block on the slide, revealing its new lines one at a time while the words after its mark are spoken. It is kept only when an earlier code block of the same language is on the slide; any other use of it is dropped.`,
   `Every string is plain text: no control characters other than newline and tab, no bidirectional override characters, no HTML. An optional block that breaks a rule is dropped from its slide, and its mark with it; a core field, a script, a mark or a check that breaks a rule makes the whole class unusable. The whole class is at most ${CLASSROOM_LIMITS.bytes} bytes of JSON and a slide holds at most ${CLASSROOM_LIMITS.blocksPerSlide} blocks.`,
 ].join("\n");
 
@@ -436,25 +436,52 @@ export function numbersIn(text) {
   return found;
 }
 
-/** The text a board or table figure writes, for the grounding lint. */
-function figureText(block) {
-  if (block.kind === "table")
-    return [block.caption ?? "", ...block.columns, ...block.rows.flat()].join(
-      "\n",
+/** The numbers a board figure writes, for the grounding lint. A bars op's
+ * tick numbers are the app's own round scale, and a span's or mark's label
+ * that writes the span's own start or end (or the mark's own position) is
+ * reading the value off the figure, which is what bars asks for: neither is a
+ * fact the narration must also say, so neither is counted. */
+function figureNumbers(block) {
+  const own = new Map();
+  const ticks = [];
+  const values = (...vs) => new Set(vs.map((v) => canon(Math.abs(v))));
+  for (const op of block.change.ops) {
+    if (op.op !== "bars") continue;
+    ticks.push(`${op.id}.tick-`);
+    for (const row of op.rows ?? [])
+      row.spans.forEach((span, n) => {
+        const id = `${op.id}.${span.id ?? `${row.id}-${n + 1}`}`;
+        own.set(id, values(span.start, span.end));
+        own.set(`${id}.label`, values(span.start, span.end));
+      });
+    (op.marks ?? []).forEach((mark, n) =>
+      own.set(`${op.id}.mark-${n + 1}.label`, values(mark.at)),
     );
-  const out = [];
-  for (const el of applyChange([], block.change, "tutor")) {
-    if (typeof el.text === "string") out.push(el.text);
-    if (typeof el.label === "string") out.push(el.label);
   }
-  return out.join("\n");
+  const out = new Set();
+  for (const el of applyChange([], block.change, "tutor")) {
+    if (ticks.some((prefix) => el.id.startsWith(prefix))) continue;
+    const skip = own.get(el.id);
+    for (const field of [el.text, el.label]) {
+      if (typeof field !== "string") continue;
+      for (const n of numbersIn(field)) if (!skip?.has(n)) out.add(n);
+    }
+  }
+  return out;
 }
 
 /**
- * Soft grounding lint. Every number a board or table figure writes must also
- * appear in the slide's script, title or another block, or the figure shows a
- * number the learner is never told about (and the model may have invented
- * it). The decision on small numbers: a whole number 0-9 is ignored, because
+ * Soft grounding lint. Every number a board figure writes must also appear in
+ * the slide's script, title or another block, or the drawing labels something
+ * with a number the learner is never told about (and the model may have
+ * invented it). A table is not checked: its cells are the content the learner
+ * reads (a trace column, a spec of calls and results, a log or a results
+ * grid), shown on screen so the narration need not read them out, which is
+ * the slide design ("never put what the narration says on the slide" runs the
+ * other way too). Making the script recite every cell would only turn the
+ * table into speech. For the same reason a bars figure's own values (its
+ * ticks, and span or mark labels that write their own positions) are not
+ * checked (see figureNumbers). The decision on small numbers: a whole number 0-9 is ignored, because
  * a figure uses them as positions, steps, indices and exponents ("step 2",
  * "n^2"); everything else (10, 450, 0.5, 2000000) is checked. Spoken number
  * words count as evidence ("two million" grounds "2,000,000"). Only the
@@ -463,14 +490,14 @@ function figureText(block) {
 function groundingProblems(blocks, spoken, title) {
   const out = [];
   blocks.forEach((block, at) => {
-    if (block.kind !== "board" && block.kind !== "table") return;
+    if (block.kind !== "board") return;
     const evidence = new Set(numbersIn(`${title}\n${spoken}`));
     blocks.forEach((other, i) => {
       if (i !== at)
         for (const n of numbersIn(slideBlockText(other))) evidence.add(n);
     });
     const seen = new Set();
-    for (const n of numbersIn(figureText(block))) {
+    for (const n of figureNumbers(block)) {
       if (/^\d$/.test(n) || evidence.has(n) || seen.has(n)) continue;
       seen.add(n);
       out.push({
@@ -946,6 +973,26 @@ export function normalizeTeacherReply(value, kind) {
   } else if (resolved !== undefined)
     throw bad("a check reply has no resolved: only a question is resolved");
   return reply;
+}
+
+/** Code written as symbols in a teacher reply, which is spoken aloud: a
+ * backtick, a code operator, an empty [] or {}, or a call such as size(null).
+ * Big-O such as O(n) and a plural such as item(s) are speech, not code. */
+const SPOKEN_CODE = [
+  /`[^`]*`?/g,
+  /(?:[!=]==?|\?\?|=>|&&|\|\|)/g,
+  /\[\s*\]|\{\s*\}/g,
+  /\b[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\([^()\n]{0,40}\)/g,
+];
+export function spokenCodeSlips(text) {
+  const found = [];
+  for (const rule of SPOKEN_CODE)
+    for (const m of String(text).matchAll(rule)) {
+      const slip = m[0];
+      if (/^O\(|\((?:e?s)\)$/.test(slip)) continue;
+      if (!found.includes(slip)) found.push(slip);
+    }
+  return found;
 }
 
 /** A slide's narration and shown text as plain text, for a turn request. */

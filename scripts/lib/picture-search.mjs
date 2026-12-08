@@ -59,11 +59,12 @@ const stripHtml = (value) =>
     .replace(UNSAFE_TEXT, " ")
     .replace(/<[^>]*>/gu, " ")
     .replace(/&nbsp;/gu, " ")
-    .replace(/&amp;/gu, "&")
     .replace(/&quot;/gu, '"')
     .replace(/&#0?39;/gu, "'")
     .replace(/&lt;/gu, "<")
     .replace(/&gt;/gu, ">")
+    // Last, so "&amp;lt;" reads as the text "&lt;" and is not decoded twice.
+    .replace(/&amp;/gu, "&")
     .replace(/\s+/gu, " ")
     .trim();
 const clip = (text, max) => {

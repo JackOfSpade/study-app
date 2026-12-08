@@ -849,3 +849,12 @@ test("latest assessment prefers current-source narratives, falls back to saved s
   (g.study as { topicAssessments?: unknown }).topicAssessments = "broken cache";
   assert.equal(latestTopicAssessment(g.study, "PY:T01"), undefined);
 });
+
+test("context tolerates a truncated imported evidence row", () => {
+  const { g, r, contract } = fixture();
+  r.tracks.PY.progress = "| S0001-EV01 |\n| G1 |\n| S0001-A1 |\n";
+  const context = topicAssessmentContext(g, r, contract);
+  const rows = context.importedContext.evidenceAndGapRows.items;
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => row.objectiveIds.length === 0));
+});

@@ -17,6 +17,7 @@ import {
   applyLearningAssessment,
   encounterKey,
   initialLearner,
+  localDate,
 } from "../src/learner";
 import type { Assessment, Encounter, Roadmap } from "../src/model";
 import { decode, encode, recover } from "../src/persistence";
@@ -28,8 +29,14 @@ import {
   workspaceQuestion,
   workspaceAssessment,
   workspaceSelectedQuestion,
-  workspaceProgressHtml,
 } from "../src/study-workspace";
+import { learningHomeHtml } from "../src/learning-home";
+
+/** The home screen as the workspace shows it with no TypeScript offer. */
+const workspaceProgressHtml = (
+  g: Parameters<typeof learningHomeHtml>[0],
+  r: Roadmap,
+) => learningHomeHtml(g, r, "home", localDate(), { offerTsTrack: false });
 
 const r: Roadmap = JSON.parse(readFileSync("public/curriculum.json", "utf8"));
 

@@ -1,7 +1,7 @@
 /**
  * Browser side of the classroom's voice: a client for the relay's
- * `/api/voice/*` routes (docs/CLASSROOM.md, "Wire formats") and a microphone
- * recorder. Plain `fetch`, not `bridgeRequest`. Messages never carry a
+ * `/api/voice/*` routes (docs/CLASSROOM.md, "Wire formats"). The microphone is
+ * in `classroom-mic.ts`. Plain `fetch`, not `bridgeRequest`. Messages never carry a
  * response body other than the relay's own `error` field.
  */
 import type { Alignment } from "./classroom-types";
@@ -86,10 +86,12 @@ export function createVoiceClient(
     deps.revokeUrl ?? ((url: string) => URL.revokeObjectURL(url));
   const cacheSize = Math.max(1, deps.cacheSize ?? DEFAULT_CACHE);
   const clips = new Map<string, VoiceClip>();
-  const flights = new Map<
-    string,
-    { promise: Promise<VoiceClip>; waiters: number; abort: () => void }
-  >();
+  interface Flight {
+    promise: Promise<VoiceClip>;
+    waiters: number;
+    abort: () => void;
+  }
+  const flights = new Map<string, Flight>();
   let statusAnswer: Promise<{
     available: boolean;
     reason?: string;
@@ -114,7 +116,7 @@ export function createVoiceClient(
           body: JSON.stringify(body),
           signal: timer.signal,
         });
-      } catch (error) {
+      } catch {
         if (timer.timedOut())
           throw new VoiceRequestError(
             "The voice service took too long.",
@@ -122,7 +124,6 @@ export function createVoiceClient(
             0,
           );
         if (timer.signal.aborted) throw abortError();
-        void error;
         throw new VoiceRequestError(
           "The voice service could not be reached.",
           "voice-unreachable",
@@ -269,7 +270,7 @@ export function createVoiceClient(
         const started = generation;
         const promise = fetchClip(text, timer).then(
           (clip) => {
-            flights.delete(text);
+            if (flights.get(text) === flight) flights.delete(text);
             if (started !== generation) {
               clips.delete(text);
               revokeUrl(clip.url);
@@ -277,7 +278,7 @@ export function createVoiceClient(
             return clip;
           },
           (error: unknown) => {
-            flights.delete(text);
+            if (flights.get(text) === flight) flights.delete(text);
             throw error;
           },
         );
@@ -296,8 +297,13 @@ export function createVoiceClient(
         const onAbort = () => {
           leave();
           shared.waiters--;
-          // The request goes on only while someone still waits for it.
-          if (shared.waiters <= 0) shared.abort();
+          // The request goes on only while someone still waits for it. An
+          // abandoned flight leaves the map now, so a speak that follows
+          // starts a fresh request instead of joining the aborted one.
+          if (shared.waiters <= 0) {
+            if (flights.get(text) === shared) flights.delete(text);
+            shared.abort();
+          }
           reject(abortError());
         };
         signal?.addEventListener("abort", onAbort, { once: true });
@@ -343,150 +349,3 @@ export function createVoiceClient(
 }
 
 export type VoiceClient = ReturnType<typeof createVoiceClient>;
-
-const RECORDER_TYPES = [
-  "audio/webm;codecs=opus",
-  "audio/webm",
-  "audio/mp4",
-  "audio/ogg",
-];
-
-export function createRecorder(
-  deps: {
-    getUserMedia?: (c: MediaStreamConstraints) => Promise<MediaStream>;
-    MediaRecorder?: typeof MediaRecorder;
-    maxMs?: number;
-  } = {},
-) {
-  const maxMs = deps.maxMs ?? 90_000;
-  const recorderClass = () =>
-    deps.MediaRecorder ??
-    (typeof MediaRecorder === "undefined" ? undefined : MediaRecorder);
-  const media = () =>
-    deps.getUserMedia ??
-    (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia
-      ? (c: MediaStreamConstraints) => navigator.mediaDevices.getUserMedia(c)
-      : undefined);
-  interface Session {
-    recorder: MediaRecorder;
-    stream: MediaStream;
-    chunks: Blob[];
-    timer: ReturnType<typeof setTimeout>;
-    done: Promise<Blob>;
-    stopping: boolean;
-    released: boolean;
-    finish: (blob: Blob) => void;
-    fail: (error: Error) => void;
-  }
-  let session: Session | undefined;
-  let attempt = 0;
-
-  const release = (s: Session) => {
-    clearTimeout(s.timer);
-    if (s.released) return;
-    s.released = true;
-    for (const track of s.stream.getTracks()) track.stop();
-  };
-
-  return {
-    supported(): boolean {
-      return recorderClass() !== undefined && media() !== undefined;
-    },
-
-    async start(): Promise<void> {
-      if (session) return;
-      const Recorder = recorderClass();
-      const getUserMedia = media();
-      if (!Recorder || !getUserMedia)
-        throw new Error("Recording is not supported in this browser.");
-      const mine = ++attempt;
-      const stream = await getUserMedia({ audio: true });
-      if (mine !== attempt || session) {
-        for (const track of stream.getTracks()) track.stop();
-        if (session) return;
-        throw new Error("Recording was cancelled.");
-      }
-      const mimeType =
-        typeof Recorder.isTypeSupported === "function"
-          ? RECORDER_TYPES.find((t) => Recorder.isTypeSupported(t))
-          : undefined;
-      let recorder: MediaRecorder;
-      try {
-        recorder = mimeType
-          ? new Recorder(stream, { mimeType })
-          : new Recorder(stream);
-      } catch (error) {
-        for (const track of stream.getTracks()) track.stop();
-        throw error;
-      }
-      let finish!: (blob: Blob) => void;
-      let fail!: (error: Error) => void;
-      const done = new Promise<Blob>((resolve, reject) => {
-        finish = resolve;
-        fail = reject;
-      });
-      done.catch(() => undefined);
-      const s: Session = {
-        recorder,
-        stream,
-        chunks: [],
-        timer: setTimeout(() => {
-          s.stopping = true;
-          if (recorder.state !== "inactive") recorder.stop();
-        }, maxMs),
-        done,
-        stopping: false,
-        released: false,
-        finish,
-        fail,
-      };
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) s.chunks.push(event.data);
-      };
-      recorder.onstop = () => {
-        release(s);
-        const type = (recorder.mimeType || mimeType || "audio/webm")
-          .split(";")[0]
-          .trim();
-        s.finish(new Blob(s.chunks, { type }));
-      };
-      session = s;
-      try {
-        recorder.start();
-      } catch (error) {
-        release(s);
-        session = undefined;
-        throw error;
-      }
-    },
-
-    async stop(): Promise<Blob> {
-      const s = session;
-      if (!s) throw new Error("Not recording.");
-      s.stopping = true;
-      if (s.recorder.state !== "inactive") s.recorder.stop();
-      try {
-        return await s.done;
-      } finally {
-        release(s);
-        if (session === s) session = undefined;
-      }
-    },
-
-    cancel(): void {
-      attempt++;
-      const s = session;
-      if (!s) return;
-      session = undefined;
-      s.recorder.ondataavailable = null;
-      s.recorder.onstop = null;
-      release(s);
-      if (s.recorder.state !== "inactive") s.recorder.stop();
-      s.fail(new Error("Recording was cancelled."));
-    },
-
-    recording(): boolean {
-      return session !== undefined && !session.stopping;
-    },
-  };
-}

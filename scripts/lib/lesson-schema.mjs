@@ -10,7 +10,12 @@
  */
 
 import { safeSvg, svgText } from "./svg-safe.mjs";
-import { BOARD_FORMAT, applyChange, normalizeChange } from "./board-schema.mjs";
+import {
+  BOARD_FORMAT,
+  FIGURE_OPS,
+  applyChange,
+  normalizeChange,
+} from "./board-schema.mjs";
 
 export const LESSON_LIMITS = Object.freeze({
   bytes: 48_000,
@@ -49,12 +54,12 @@ export const LESSON_FORMAT = [
   `{"kind":"prose","text":string 1-${LESSON_LIMITS.prose}} markdown: paragraphs, lists, **bold**, \`inline code\` and fenced code. No links, images or HTML.`,
   `{"kind":"callout","tone":"key-idea"|"misconception"|"watch-out","text":string 1-600}`,
   `{"kind":"code","language":"python"|"typescript"|"javascript"|"sql"|"bash"|"text","code":string 1-${LESSON_LIMITS.code} characters and at most 80 lines,"caption"?:string up to 160,"highlight"?:[up to 12 distinct 1-based line numbers inside the code]}`,
-  `{"kind":"board","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"change":{"ops":[...]}} A board figure is drawn on a fresh, empty drawing board by one change. Only the "add", "sequence" and "boxes" ops are allowed in it (no update, remove or clear), and a figure with any problem is dropped. The change format follows:`,
+  `{"kind":"board","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"change":{"ops":[...]}} A board figure is drawn on a fresh, empty drawing board by one change. Only the "add", "sequence", "boxes" and "bars" ops are allowed in it (no update, remove or clear), and a figure with any problem is dropped. The change format follows:`,
   ...BOARD_FORMAT.split("\n")
     .filter((line) => line !== "")
     .map((line) =>
       line.startsWith("Ops:")
-        ? 'Ops allowed here: {"op":"add","elements":[...]} new ids only; the sequence and boxes ops below. Never write update, remove or clear.'
+        ? 'Ops allowed here: {"op":"add","elements":[...]} new ids only; the sequence, boxes and bars ops below. Never write update, remove or clear.'
         : line,
     ),
   `{"kind":"table","caption"?:string up to 160,"columns":[2-5 strings of 1-40],"rows":[1-10 rows, each an array with exactly one string of up to 160 characters per column]}`,
@@ -268,7 +273,6 @@ function diagram(block) {
         });
   return out;
 }
-const BOARD_OPS = ["add", "sequence", "boxes"];
 function board(block) {
   const out = {
     kind: "board",
@@ -278,7 +282,7 @@ function board(block) {
   if (caption !== undefined) out.caption = caption;
   const { change, problems } = normalizeChange(own(block, "change"), [], {
     author: "tutor",
-    allowedOps: BOARD_OPS,
+    allowedOps: FIGURE_OPS,
   });
   if (change === undefined || problems.length)
     throw bad(`board change: ${problems[0] ?? "is not valid"}`);

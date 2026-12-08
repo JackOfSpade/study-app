@@ -18,12 +18,20 @@ import { parseList, parseSetting } from "../ai-ladder.mjs";
 import { createClaudeGateway } from "../claude-gateway.mjs";
 import { privateDirectory } from "../lib/private-fs.mjs";
 
+/** The rows of a JSONL file, skipping a line that does not parse: a run that
+ * was interrupted mid-append leaves a torn last line, and resuming must work. */
 const readJsonl = (file) =>
   existsSync(file)
     ? readFileSync(file, "utf8")
         .split("\n")
         .filter((line) => line.trim())
-        .map((line) => JSON.parse(line))
+        .flatMap((line) => {
+          try {
+            return [JSON.parse(line)];
+          } catch {
+            return [];
+          }
+        })
     : [];
 
 /** Every valid writer question of the given runs with its case payload. */
@@ -72,7 +80,7 @@ export async function replayReviews({
   for (const question of sourceQuestions(sources))
     for (const value of settings) {
       const setting = parseSetting(value);
-      if (setting.review)
+      if (setting.review || setting.production)
         throw Error(`A reviewer is one model:effort, got ${value}`);
       const job = { ...question, setting: setting.setting, reviewer: setting };
       if (!done.has(key(job))) jobs.push(job);
@@ -106,7 +114,8 @@ export async function replayReviews({
       console.log(`${job.setting} ${job.run}/${job.caseId}: ${result.review}`);
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, parallel) }, worker));
+  const workers = Math.max(1, Math.floor(Number(parallel)) || 1);
+  await Promise.all(Array.from({ length: workers }, worker));
   return { resultsFile, ran: jobs.length };
 }
 

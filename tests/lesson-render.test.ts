@@ -1,12 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  DIAGRAM,
-  diagramTextVersion,
-  layoutDiagram,
-  prepareSteps,
-  wrapLabel,
-} from "../src/lesson-figures";
+import { parseSvg, type SvgNode } from "../scripts/lib/svg-safe.mjs";
+import { prepareSteps, wrapLabel } from "../src/lesson-figures";
 import {
   assertSafeTree,
   HTML_TAGS,
@@ -427,120 +422,6 @@ test("wrapLabel breaks at spaces, splits long words and ends with an ellipsis", 
   assert.deepEqual(wrapLabel("   ", 10, 3), [""]);
 });
 
-test("diagram boxes sit inside the viewBox and never overlap", () => {
-  const layout = layoutDiagram({
-    kind: "diagram",
-    alt: "a",
-    nodes: [
-      { id: "a", label: "Client", col: 2, row: 1 },
-      { id: "b", label: "Server with a long name here", col: 3, row: 1 },
-      { id: "c", label: "Cache", col: 3, row: 3 },
-      { id: "d", label: "Disk", col: 2, row: 3 },
-    ],
-    edges: [],
-  });
-  // Trimmed to the used columns and rows: 2 by 3 cells.
-  assert.equal(layout.width, 2 * DIAGRAM.cellW);
-  assert.equal(layout.height, 3 * DIAGRAM.cellH);
-  for (const box of layout.boxes) {
-    assert.ok(box.x >= 0 && box.y >= 0);
-    assert.ok(box.x + box.w <= layout.width && box.y + box.h <= layout.height);
-    assert.ok(box.lines.length <= DIAGRAM.nodeLines);
-  }
-  for (const [i, a] of layout.boxes.entries())
-    for (const b of layout.boxes.slice(i + 1))
-      assert.ok(
-        a.x + a.w <= b.x ||
-          b.x + b.w <= a.x ||
-          a.y + a.h <= b.y ||
-          b.y + b.h <= a.y,
-        `${a.id} overlaps ${b.id}`,
-      );
-});
-
-test("diagram arrows start and end on box borders and skip bad edges", () => {
-  const layout = layoutDiagram({
-    kind: "diagram",
-    alt: "a",
-    nodes: [
-      { id: "a", label: "A", col: 0, row: 0 },
-      { id: "b", label: "B", col: 2, row: 0 },
-      { id: "c", label: "C", col: 1, row: 2 },
-    ],
-    edges: [
-      { from: "a", to: "b", label: "go" },
-      { from: "b", to: "a" },
-      { from: "a", to: "c" },
-      { from: "a", to: "a" },
-      { from: "a", to: "missing" },
-    ],
-  });
-  assert.equal(layout.edges.length, 3);
-  const box = (id: string) => layout.boxes.find((b) => b.id === id)!;
-  const onBorder = (p: { x: number; y: number }, b: ReturnType<typeof box>) => {
-    const inX = p.x >= b.x - 1e-6 && p.x <= b.x + b.w + 1e-6;
-    const inY = p.y >= b.y - 1e-6 && p.y <= b.y + b.h + 1e-6;
-    const edgeX =
-      Math.abs(p.x - b.x) < 1e-6 || Math.abs(p.x - (b.x + b.w)) < 1e-6;
-    const edgeY =
-      Math.abs(p.y - b.y) < 1e-6 || Math.abs(p.y - (b.y + b.h)) < 1e-6;
-    return inX && inY && (edgeX || edgeY);
-  };
-  for (const edge of layout.edges) {
-    assert.ok(
-      onBorder({ x: edge.x1, y: edge.y1 }, box(edge.from)),
-      `${edge.from} start`,
-    );
-    assert.ok(
-      onBorder({ x: edge.x2, y: edge.y2 }, box(edge.to)),
-      `${edge.to} end`,
-    );
-  }
-  // The a-to-b and b-to-a arrows are both drawn, side by side.
-  const [ab, ba] = layout.edges;
-  assert.notEqual(ab.y1, ba.y1);
-  assert.deepEqual(ab.labelLines, ["go"]);
-});
-
-test("the text version keeps an arrow between two boxes with the same label", () => {
-  const block = {
-    kind: "diagram" as const,
-    alt: "a",
-    nodes: [
-      { id: "primary", label: "DB", col: 0, row: 0, tone: "accent" as const },
-      { id: "replica", label: "DB", col: 1, row: 0 },
-      { id: "app", label: "App", col: 2, row: 0 },
-    ],
-    edges: [
-      { from: "primary", to: "replica", label: "copies" },
-      { from: "app", to: "primary" },
-      { from: "app", to: "app" },
-    ],
-  };
-  assert.equal(layoutDiagram(block).edges.length, 2);
-  const texts: string[] = [];
-  walk(diagramTextVersion(block), (node) => {
-    if (node.tag === "li") texts.push(node.text!);
-  });
-  assert.deepEqual(texts, [
-    "DB (1) (emphasised)",
-    "DB (2)",
-    "App",
-    "DB (1) to DB (2): copies",
-    "App to DB (1)",
-  ]);
-});
-
-test("an empty diagram still has a viewBox", () => {
-  const layout = layoutDiagram({
-    kind: "diagram",
-    alt: "a",
-    nodes: [],
-    edges: [],
-  });
-  assert.ok(layout.width > 0 && layout.height > 0);
-});
-
 function figuresOf(doc: LessonDoc, className: string) {
   const found: LessonNode[] = [];
   walk(lessonTree(doc, {}), (node) => {
@@ -737,6 +618,42 @@ test("the render allow-lists cover every tag and attribute svg-safe can produce"
     "rotate",
   ])
     assert.ok(SVG_ATTRS.has(name), name);
+});
+
+test("every attribute svg-safe newly allows is accepted by the renderer", () => {
+  const names = [
+    "font-style",
+    "markerUnits",
+    "fill-rule",
+    "clip-rule",
+    "stroke-miterlimit",
+    "stroke-dashoffset",
+    "letter-spacing",
+    "text-decoration",
+    "gradientTransform",
+  ];
+  const svg =
+    '<svg viewBox="0 0 10 10"><defs>' +
+    '<marker markerWidth="2" markerHeight="2" markerUnits="strokeWidth"/>' +
+    '<linearGradient gradientTransform="rotate(45)"><stop offset="0"/></linearGradient>' +
+    "</defs>" +
+    '<text x="1" y="2" font-style="italic" letter-spacing="1" text-decoration="underline">t</text>' +
+    '<path d="M0 0 L5 5" fill-rule="evenodd" clip-rule="evenodd" stroke-miterlimit="4" stroke-dashoffset="2"/>' +
+    "</svg>";
+  const tree = parseSvg(svg);
+  assert.ok(tree, "svg-safe parses a figure using all nine attributes");
+  const found = new Set<string>();
+  const collect = (node: SvgNode) => {
+    for (const name of Object.keys(node.attrs)) found.add(name);
+    for (const child of node.children)
+      if (typeof child !== "string") collect(child);
+  };
+  collect(tree);
+  for (const name of names) assert.ok(found.has(name), `parsed ${name}`);
+  for (const name of found) {
+    if (name === "id" || name === "xmlns") continue;
+    assert.ok(SVG_ATTRS.has(name), `renderer allows ${name}`);
+  }
 });
 
 test("a figure's own title id never collides with an id the drawing chose", () => {

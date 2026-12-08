@@ -427,3 +427,29 @@ test("a reply stream that breaks off on its own is a cut line", async (t) => {
   );
   assert.equal(isInterruption(broken), true);
 });
+
+test("a request its caller cancelled is not reported as a cut line to retry", async (t) => {
+  const original = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = original;
+  });
+  const cancel = new AbortController();
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    if (String(input) === "/api/status") return reply();
+    return new Promise<Response>((_resolve, reject) =>
+      init?.signal?.addEventListener("abort", () =>
+        reject(new DOMException("aborted", "AbortError")),
+      ),
+    );
+  }) as typeof fetch;
+  await checkBridge();
+  const pending = bridgeRequest(
+    "classroom-figure",
+    {},
+    { signal: cancel.signal },
+  ).catch((error: unknown) => error);
+  cancel.abort();
+  const error = await pending;
+  assert.equal(isInterruption(error), false);
+  assert.ok(error instanceof Error);
+});

@@ -186,3 +186,17 @@ test("a plan written while the learner moved on drops finished topics and keeps 
   assert.equal(route.order[1], "PY:T02");
   assert.deepEqual(route.testFirst, []);
 });
+
+test("a plan whose learning path was withdrawn meanwhile leaves the planner idle", async () => {
+  let withdraw = () => {};
+  const h = await harness((payload) => {
+    withdraw();
+    return keep(payload);
+  });
+  withdraw = () => delete h.l.learningPath;
+  const running = h.planner.request("result");
+  h.release();
+  assert.equal(await running, false);
+  assert.equal(h.planner.status(), "idle");
+  assert.equal(h.saves(), 0);
+});

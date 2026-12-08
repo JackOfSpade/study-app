@@ -4,6 +4,7 @@ import {
   SVG_LIMITS,
   parseSvg,
   safeSvg,
+  svgProblem,
   svgText,
 } from "../scripts/lib/svg-safe.mjs";
 
@@ -259,4 +260,196 @@ test("a long unterminated url( value is refused in linear time", () => {
   const many = `<svg viewBox="0 0 10 10"><rect fill="${"url(".repeat(3500)}" width="5" height="5"/></svg>`;
   assert.equal(parseSvg(many), null);
   assert.ok(performance.now() - started < 100, "linear, not quadratic");
+});
+
+test("harmless presentation attributes are accepted and kept by parseSvg", () => {
+  const cases: [string, string, Record<string, string>][] = [
+    [
+      '<text x="1" font-style="italic" letter-spacing="2" text-decoration="underline">a</text>',
+      "text",
+      {
+        x: "1",
+        "font-style": "italic",
+        "letter-spacing": "2",
+        "text-decoration": "underline",
+      },
+    ],
+    [
+      '<defs><marker id="a" markerUnits="strokeWidth" markerWidth="4" markerHeight="4"/></defs>',
+      "marker",
+      {
+        id: "a",
+        markerUnits: "strokeWidth",
+        markerWidth: "4",
+        markerHeight: "4",
+      },
+    ],
+    [
+      '<path d="M0 0L1 1" fill-rule="evenodd" clip-rule="evenodd" stroke-miterlimit="4" stroke-dashoffset="2"/>',
+      "path",
+      {
+        d: "M0 0L1 1",
+        "fill-rule": "evenodd",
+        "clip-rule": "evenodd",
+        "stroke-miterlimit": "4",
+        "stroke-dashoffset": "2",
+      },
+    ],
+    [
+      '<defs><linearGradient id="g" gradientTransform="rotate(90)"><stop offset="0"/></linearGradient></defs>',
+      "linearGradient",
+      { id: "g", gradientTransform: "rotate(90)" },
+    ],
+  ];
+  for (const [inner, tag, attrs] of cases) {
+    const svg = inSvg(inner);
+    assert.equal(safeSvg(svg), svg, inner);
+    assert.equal(svgProblem(svg), undefined, inner);
+    const root = parseSvg(svg);
+    assert.ok(root, inner);
+    const find = (node: {
+      tag: string;
+      attrs: Record<string, string>;
+      children: unknown[];
+    }): typeof node | undefined =>
+      node.tag === tag
+        ? node
+        : (node.children as (typeof node)[])
+            .filter((c) => typeof c !== "string")
+            .map(find)
+            .find(Boolean);
+    assert.deepEqual(find(root as never)?.attrs, attrs, inner);
+  }
+});
+
+test("style, class, href and event attributes are still refused", () => {
+  for (const attr of [
+    'style="fill:red"',
+    'class="x"',
+    'href="#a"',
+    'xlink:href="#a"',
+    'onclick="x()"',
+    'onmouseover="x()"',
+  ])
+    assert.equal(safeSvg(inSvg(`<rect ${attr}/>`)), null, attr);
+  // A value that is not allowed is still refused on a newly allowed name.
+  assert.equal(safeSvg(inSvg('<text font-style="a;b">x</text>')), null);
+  assert.equal(
+    safeSvg(inSvg('<path gradientTransform="url(https://x.example/a)"/>')),
+    null,
+  );
+});
+
+test("svgProblem is undefined exactly when safeSvg accepts the value", () => {
+  const corpus: unknown[] = [
+    SVG,
+    `<?xml version="1.0"?>${SVG}`,
+    inSvg("<rect/>"),
+    inSvg('<rect style="x"/>'),
+    inSvg("<script>alert(1)</script>"),
+    inSvg('<rect onclick="x()"/>'),
+    inSvg('<image href="https://x.example/a.png"/>'),
+    inSvg('<rect fill="url(https://x.example/#a)"/>'),
+    inSvg("<!-- c -->"),
+    inSvg("<g><rect></g></rect>"),
+    inSvg("<text>a &bogus; b</text>"),
+    '<svg viewBox="0 0 0 10"></svg>',
+    '<svg xmlns="http://evil.example/ns" viewBox="0 0 1 1"></svg>',
+    `<svg viewBox="0 0 1 1">${"<g>".repeat(13)}${"</g>".repeat(13)}</svg>`,
+    "<svg><rect/></svg>",
+    "not svg",
+    "",
+    null,
+    undefined,
+    42,
+    {},
+  ];
+  for (const value of corpus) {
+    const problem = svgProblem(value);
+    if (safeSvg(value) === null) {
+      assert.equal(typeof problem, "string", String(value));
+      assert.ok(
+        problem !== "" && (problem as string).length <= 120,
+        `${problem}`,
+      );
+    } else assert.equal(problem, undefined, String(value));
+  }
+});
+
+test("svgProblem names the refused attribute or element and nothing else", () => {
+  const reason = (value: unknown) => svgProblem(value);
+  assert.equal(
+    reason(inSvg('<marker markerFoo="strokeWidth"/>')),
+    'the attribute "markerFoo" on <marker> is not allowed',
+  );
+  assert.equal(
+    reason(inSvg('<rect class="x"/>')),
+    'the attribute "class" on <rect> is not allowed',
+  );
+  assert.equal(
+    reason(inSvg('<rect x="1" x="2"/>')),
+    'the attribute "x" on <rect> is given twice',
+  );
+  assert.equal(
+    reason(inSvg('<rect onclick="x()"/>')),
+    'the attribute "onclick" is not allowed',
+  );
+  assert.equal(
+    reason(inSvg('<rect href="https://x.example"/>')),
+    'the attribute "href" is not allowed',
+  );
+  assert.equal(reason(inSvg("<image/>")), "the element <image> is not allowed");
+  assert.equal(
+    reason(inSvg("<style>rect{}</style>")),
+    "the element <style> is not allowed",
+  );
+  assert.equal(
+    reason('<svg width="10" height="10"><rect/></svg>'),
+    "there is no viewBox",
+  );
+  assert.equal(
+    reason(inSvg(`<text>${"a".repeat(SVG_LIMITS.chars)}</text>`)),
+    "it is longer than the limit",
+  );
+  assert.equal(
+    reason(inSvg('<rect fill="url(https://x.example/#a)"/>')),
+    "it refers to something outside the figure",
+  );
+  assert.equal(reason("not svg"), "it is not one well-formed <svg> element");
+  assert.equal(
+    reason(inSvg("<g><rect></g></rect>")),
+    "it is not one well-formed <svg> element",
+  );
+  assert.equal(
+    reason('<svg viewBox="0 0 0 10"></svg>'),
+    "the viewBox is not four numbers with a positive width and height",
+  );
+  assert.equal(
+    reason(inSvg(`<${"a".repeat(60)}/>`)),
+    `the element <${"a".repeat(40)}> is not allowed`,
+  );
+});
+
+test("svgProblem never echoes an attribute value or text", () => {
+  const planted = [
+    inSvg('<rect style="javascript:alert(1)"/>'),
+    inSvg('<rect class="javascript:alert(1)"/>'),
+    inSvg('<rect href="javascript:alert(1)"/>'),
+    inSvg('<rect fill="javascript:alert(1)"/>'),
+    inSvg('<rect fill="secretvalue;alert(1)"/>'),
+    inSvg('<rect secretname="secretvalue"/>'),
+    inSvg("<text>javascript:alert(1)</text><image/>"),
+    inSvg('<rect x="1" x="secretvalue"/>'),
+  ];
+  for (const svg of planted) {
+    const problem = svgProblem(svg);
+    assert.equal(typeof problem, "string", svg);
+    for (const leaked of ["javascript", "alert", "secretvalue"])
+      assert.equal((problem as string).includes(leaked), false, `${svg}`);
+  }
+  // The planted case that names a refused attribute still names it.
+  assert.equal(
+    svgProblem(inSvg('<rect class="secretvalue"/>')),
+    'the attribute "class" on <rect> is not allowed',
+  );
 });

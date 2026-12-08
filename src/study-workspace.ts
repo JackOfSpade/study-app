@@ -1,7 +1,6 @@
 import { forgetQuestionKnowledge } from "./ai";
-import { learningHomeHtml } from "./learning-home";
 import { eligible, syncLearningView } from "./curriculum";
-import { encounterKey, interruptLearningAttempt, localDate } from "./learner";
+import { encounterKey, interruptLearningAttempt } from "./learner";
 import {
   allEncounters,
   type Assessment,
@@ -220,13 +219,4 @@ export function workspaceSelectedQuestion(g: StudyRecord) {
   return allEncounters(g).find(
     (e) => encounterKey(e) === g.studyWorkspace?.encounter,
   );
-}
-
-/** The home screen's markup; counts come from the learner ledger. */
-export function workspaceProgressHtml(
-  g: StudyRecord,
-  roadmap: Roadmap,
-  offerTsTrack = false,
-): string {
-  return learningHomeHtml(g, roadmap, "home", localDate(), { offerTsTrack });
 }

@@ -1,21 +1,35 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
   cheapestFirst,
   latestRows,
+  median,
   parseArgs,
   parseList,
   parseSetting,
+  percentile,
   readCases,
   readLadderRows,
+  readRejectedRows,
   runLadder,
   summarizeLadder,
   unsafeOutReason,
 } from "../scripts/ai-ladder.mjs";
-import { taskProfile } from "../scripts/claude-gateway.mjs";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import {
+  createClaudeGateway,
+  taskProfile,
+} from "../scripts/claude-gateway.mjs";
 
 const store = () => mkdtempSync(join(tmpdir(), "ai-ladder-"));
 const cases = [
@@ -47,7 +61,19 @@ function scriptedFactory({ fail = () => null } = {}) {
         const scripted = fail(operation, payload, profile);
         if (scripted === "invalid") {
           options.usageLog({ ...base, outcome: "rejected" });
+          options.onRejected?.({
+            operation,
+            attempt: 0,
+            problem: "first reason",
+            text: "{bad",
+          });
           options.usageLog({ ...base, attempt: 1, outcome: "rejected" });
+          options.onRejected?.({
+            operation,
+            attempt: 1,
+            problem: "second reason",
+            text: "{worse",
+          });
           const error = Error("bad answer");
           error.code = "CLAUDE_INVALID_ANSWER";
           throw error;
@@ -154,6 +180,98 @@ test("each case and setting gets a fresh gateway and one measured row", async ()
   assert.equal(b.costUsd, 0.5 + 0.5);
   assert.equal(b.durationMs, 200);
   assert.deepEqual(b.model, ["claude-sonnet-5-5"]);
+  assert.deepEqual(b.correctionReasons, ["first reason", "second reason"]);
+  assert.equal(a.correctionReasons, undefined);
+});
+
+test("the production setting runs the app's own profile", async () => {
+  assert.deepEqual(parseSetting("production"), {
+    production: true,
+    setting: "production",
+  });
+  const { factory, arms } = scriptedFactory({ fail: () => null });
+  await runLadder({
+    cases,
+    settings: ["production"],
+    out: join(store(), "run"),
+    ephemeral: true,
+    parallel: 1,
+    gatewayFactory: factory,
+  });
+  const profileFor = arms[0].options.profileFor;
+  assert.deepEqual(
+    profileFor("classroom-turn", { kind: "check" }),
+    taskProfile("classroom-turn"),
+  );
+  assert.deepEqual(profileFor("lesson", {}), taskProfile("lesson"));
+});
+
+test("with rawDir each rejected reply is kept, named by its arm", async () => {
+  const { factory } = scriptedFactory({
+    fail: (operation) => (operation === "assess" ? "invalid" : null),
+  });
+  const root = store();
+  const rawDir = join(root, "raw");
+  await runLadder({
+    cases,
+    settings: ["sonnet:high"],
+    out: join(root, "run"),
+    ephemeral: true,
+    rawDir,
+    gatewayFactory: factory,
+  });
+  assert.deepEqual(readdirSync(rawDir).sort(), [
+    "b-sonnet_high-r0-a0-rejected.txt",
+    "b-sonnet_high-r0-a1-rejected.txt",
+  ]);
+});
+
+test("every rejected reply is kept in rejected.jsonl with its reason", async () => {
+  const { factory } = scriptedFactory({
+    fail: (operation) => (operation === "assess" ? "invalid" : null),
+  });
+  const out = join(store(), "run");
+  await runLadder({
+    cases: [
+      cases[0],
+      { id: "b", operation: "assess", payload: { kind: "check" } },
+    ],
+    settings: ["sonnet:high"],
+    out,
+    ephemeral: true,
+    runId: "run-r",
+    now: () => Date.parse("2026-01-01T00:00:00.000Z"),
+    gatewayFactory: factory,
+  });
+  const common = {
+    v: 1,
+    at: "2026-01-01T00:00:00.000Z",
+    runId: "run-r",
+    caseId: "b",
+    operation: "assess",
+    setting: "sonnet:high",
+    kind: "check",
+    rep: 0,
+  };
+  assert.deepEqual(readRejectedRows(out), [
+    { ...common, attempt: 0, reason: "first reason", text: "{bad" },
+    { ...common, attempt: 1, reason: "second reason", text: "{worse" },
+  ]);
+  // Owner-only, like results.jsonl; no payload is copied in.
+  assert.equal(statSync(join(out, "rejected.jsonl")).mode & 0o777, 0o600);
+  assert.equal(readRejectedRows(join(store(), "none")).length, 0);
+});
+
+test("p50 is a true median and p95 stays nearest-rank", () => {
+  assert.equal(median([3691, 3388, 3539.5 * 2 - 3691, 4000]), 3539.5);
+  assert.equal(median([1, 2, 3, 4]), 2.5);
+  assert.equal(median([5, 1, 3]), 3);
+  assert.equal(median([null, 7, Number.NaN, "x"]), 7);
+  assert.equal(median([]), null);
+  const twenty = Array.from({ length: 20 }, (_, i) => i + 1);
+  assert.equal(percentile(twenty, 95), 19);
+  assert.equal(percentile([100, 300], 95), 300);
+  assert.equal(percentile([], 95), null);
 });
 
 test("a second run resumes by skipping every finished row", async () => {
@@ -387,8 +505,10 @@ test("the summary reports exact reliability, cost and speed figures", () => {
     validRate: 0.5,
     firstTryRate: 0.5,
     meanCostUsd: (0.2 + 0.6) / 2,
-    p50DurationMs: 100,
+    // Two rows: p50 is the mean of both, p95 the nearest-rank upper one.
+    p50DurationMs: 200,
     p95DurationMs: 300,
+    p50FirstTextMs: 20,
     p95FirstTextMs: 30,
   });
   assert.deepEqual(summary[1], {
@@ -400,6 +520,7 @@ test("the summary reports exact reliability, cost and speed figures", () => {
     meanCostUsd: 2,
     p50DurationMs: 500,
     p95DurationMs: 500,
+    p50FirstTextMs: null,
     p95FirstTextMs: null,
   });
   assert.deepEqual(cheapestFirst(summary), [
@@ -493,4 +614,128 @@ test("a setting may name a second stage, and a plain setting has none", async ()
   assert.equal(parseSetting("opus:high").review, undefined);
   assert.throws(() => parseSetting("opus:high+sonnet:max"), /effort/);
   assert.throws(() => parseSetting("opus:high+a:b+c:d"), /at most one/);
+});
+
+/** A CLI double that streams its reply in two text deltas, 30 ms apart on
+ * the injected clock, when the call asks for partial messages. */
+function streamingSpawn(clock, calls) {
+  return (binary, args) => {
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => child.emit("close", null);
+    calls.push(args);
+    const reply = '{"text":"hello there"}';
+    const delta = (text) =>
+      `${JSON.stringify({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } })}\n`;
+    setImmediate(() => {
+      const model = args[args.indexOf("--model") + 1];
+      child.stdout.write(
+        `${JSON.stringify({ type: "system", subtype: "init", model: `claude-${model}-5-5` })}\n`,
+      );
+      if (args.includes("--include-partial-messages")) {
+        clock.t += 30;
+        child.stdout.write(delta(reply.slice(0, 15)));
+        clock.t += 30;
+        child.stdout.write(delta(reply.slice(15)));
+      }
+      clock.t += 40;
+      child.stdout.write(
+        `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: reply })}\n`,
+      );
+      child.stdout.end();
+      child.emit("close", 0);
+    });
+    return child;
+  };
+}
+
+test("--stream makes each arm stream and record when its first words appeared", async () => {
+  assert.equal(parseArgs(["run", "--stream", "--name", "x"]).stream, true);
+  const bin = mkdtempSync(join(tmpdir(), "ladder-claude-"));
+  writeFileSync(join(bin, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+  const runWith = async (stream) => {
+    const clock = { t: 1_000 };
+    const calls = [];
+    const out = join(store(), "run");
+    await runLadder({
+      cases: [
+        { id: "t", operation: "classroom-turn", payload: { kind: "check" } },
+      ],
+      settings: ["opus:low"],
+      out,
+      ephemeral: true,
+      runId: "run-s",
+      stream,
+      gatewayFactory: (options) =>
+        createClaudeGateway({
+          ...options,
+          env: { PATH: bin },
+          cwd: bin,
+          spawn: streamingSpawn(clock, calls),
+          validate: () => {},
+          now: () => clock.t,
+        }),
+    });
+    return { rows: readLadderRows(out), calls };
+  };
+  const streamed = await runWith(true);
+  assert.ok(streamed.calls[0].includes("--include-partial-messages"));
+  // The ladder's explicit setting beats the check kind's medium effort.
+  assert.equal(
+    streamed.calls[0][streamed.calls[0].indexOf("--effort") + 1],
+    "low",
+  );
+  assert.equal(streamed.rows[0].outcome, "valid");
+  assert.equal(streamed.rows[0].stream, true);
+  assert.equal(streamed.rows[0].firstTextMs, 30);
+  const plain = await runWith(false);
+  assert.ok(!plain.calls[0].includes("--include-partial-messages"));
+  assert.equal(plain.rows[0].firstTextMs, null);
+  assert.equal(plain.rows[0].stream, undefined);
+});
+
+test("cases carry the current payload policy, never a stale copy", async () => {
+  const { CLASSROOM_TURN_POLICY } =
+    await import("../scripts/lib/classroom-policy.mjs");
+  const dir = store();
+  const file = join(dir, "cases.json");
+  writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        id: "turn",
+        operation: "classroom-turn",
+        payload: { kind: "check", classroomPolicy: "an old policy" },
+      },
+      { id: "bare", operation: "classroom-turn", payload: { kind: "check" } },
+      {
+        id: "other",
+        operation: "review-environment",
+        payload: { classroomPolicy: "kept" },
+      },
+    ]),
+  );
+  const [turn, bare, other] = readCases(file);
+  assert.equal(turn.payload.classroomPolicy, CLASSROOM_TURN_POLICY);
+  assert.equal(turn.payload.kind, "check");
+  assert.equal("classroomPolicy" in bare.payload, false);
+  assert.equal(other.payload.classroomPolicy, "kept");
+});
+
+test("a resumed run ignores a null line in results.jsonl", async () => {
+  const out = join(store(), "run");
+  mkdirSync(out, { recursive: true, mode: 0o700 });
+  writeFileSync(join(out, "results.jsonl"), "null\n");
+  const result = await runLadder({
+    cases: [cases[0]],
+    settings: ["haiku:low"],
+    out,
+    ephemeral: true,
+    parallel: 1,
+    runId: "run-null",
+    gatewayFactory: scriptedFactory().factory,
+  });
+  assert.equal(result.rows.length, 1);
 });

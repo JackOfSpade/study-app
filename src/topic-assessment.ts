@@ -323,7 +323,8 @@ export function topicAssessmentContext(
       const columns = row.split(CELL_SEPARATOR).map((column) => column.trim());
       const gap = /^G\d+$/.test(columns[1]);
       const attempt = /^S\d{4}-A\d+$/.test(columns[1]);
-      const scope = columns[gap ? 2 : attempt ? 3 : 4];
+      // A truncated row has no scope cell; it names no objective.
+      const scope = columns[gap ? 2 : attempt ? 3 : 4] ?? "";
       const objectiveIds = [
         ...new Set(scope.match(/[TXI]\d{2}(?:\.\d+)?(?!\d)/g) ?? []),
       ].map((id) => `${track}:${id}`);

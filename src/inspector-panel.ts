@@ -183,46 +183,44 @@ export function createInspector(host: InspectorHost) {
       requestRecord: StudyRecord,
     ) {
       const output = $("#roadmap-review-result");
-      {
-        const report = await reviewRoadmap(roadmap, local, candidate);
-        if (host.studyRecord() !== requestRecord)
-          throw Error(
-            "Your progress changed during review; reopen the inspector to review current progress",
-          );
-        renderAdoption(
-          report.ancestry === "identical" ||
-            report.issues.some((i) => i.severity === "invalid")
-            ? undefined
-            : candidate,
+      const report = await reviewRoadmap(roadmap, local, candidate);
+      if (host.studyRecord() !== requestRecord)
+        throw Error(
+          "Your progress changed during review; reopen the inspector to review current progress",
         );
-        output.innerHTML = `<p><strong>${report.issues.some((i) => i.severity === "invalid") ? "Invalid roadmap" : "Review required"}</strong> · revision ${report.candidateRevision} · ${escape(report.ancestry)}</p><p>${report.changes.length} changed progress rows · ${report.changes.filter((c) => c.conflict).length} conflicts</p>${report.issues.map((i) => `<p>${escape(i.detail)}</p>`).join("")}<details><summary>Progress differences</summary>${report.changes.map((c) => `<p><strong>${escape(c.key)}${c.conflict ? " · CONFLICT" : ""}</strong></p><pre>${escape(`Source: ${c.before ?? "(absent)"}\nLocal: ${c.local ?? "(absent)"}\nIncoming: ${c.incoming ?? "(absent)"}`)}</pre>`).join("") || "<p>No progress row changes.</p>"}</details>${
-          report.resume
-            ? `<details><summary>Saved resume claims</summary><p>Ratio position: ${report.resume.ratioPosition === undefined ? "needs reconciliation" : `${report.resume.ratioPosition + 1} of PY → PE → PE`}. ${report.resume.retentionRecords} exact retention records; ${report.resume.suspendedQueues} suspended queues.</p>${BREADTH_TRACKS.map(
-                (t) => {
-                  const s = report.resume!.tracks[t];
-                  return `<p>${t}: Tier ${s.tier} / ${escape(s.phase)} / lap ${s.lap}; cleared through ${s.cleared}. Remaining: ${escape(s.remaining.join(", ") || "none")}.</p>`;
-                },
-              ).join(
-                "",
-              )}<p>Parsed claims only. Semantic evidence reconciliation and adoption are still required before changing live study.</p></details>`
-            : ""
-        }<details><summary>File fingerprints</summary><pre>${escape(`Source: ${report.sourceHash}\nLocal snapshot: ${report.localHash}\nIncoming: ${report.candidateHash}`)}</pre></details><p>Comparison is a snapshot taken when review started. Recheck after further study before reconciling.</p>`;
-        const differences = output.querySelector<HTMLDetailsElement>("details");
-        if (differences)
-          differences.ontoggle = () => {
-            if (differences.open)
-              presentRoadmapReview(
-                host.studyRecord(),
-                `${report.localHash}/${report.candidateHash}/upload-diff`,
-                report.changes
-                  .map(
-                    (c) =>
-                      `${c.key}\n${c.local ?? "(absent)"}\n${c.incoming ?? "(absent)"}`,
-                  )
-                  .join("\n"),
-              );
-          };
-      }
+      renderAdoption(
+        report.ancestry === "identical" ||
+          report.issues.some((i) => i.severity === "invalid")
+          ? undefined
+          : candidate,
+      );
+      output.innerHTML = `<p><strong>${report.issues.some((i) => i.severity === "invalid") ? "Invalid roadmap" : "Review required"}</strong> · revision ${report.candidateRevision} · ${escape(report.ancestry)}</p><p>${report.changes.length} changed progress rows · ${report.changes.filter((c) => c.conflict).length} conflicts</p>${report.issues.map((i) => `<p>${escape(i.detail)}</p>`).join("")}<details><summary>Progress differences</summary>${report.changes.map((c) => `<p><strong>${escape(c.key)}${c.conflict ? " · CONFLICT" : ""}</strong></p><pre>${escape(`Source: ${c.before ?? "(absent)"}\nLocal: ${c.local ?? "(absent)"}\nIncoming: ${c.incoming ?? "(absent)"}`)}</pre>`).join("") || "<p>No progress row changes.</p>"}</details>${
+        report.resume
+          ? `<details><summary>Saved resume claims</summary><p>Ratio position: ${report.resume.ratioPosition === undefined ? "needs reconciliation" : `${report.resume.ratioPosition + 1} of PY → PE → PE`}. ${report.resume.retentionRecords} exact retention records; ${report.resume.suspendedQueues} suspended queues.</p>${BREADTH_TRACKS.map(
+              (t) => {
+                const s = report.resume!.tracks[t];
+                return `<p>${t}: Tier ${s.tier} / ${escape(s.phase)} / lap ${s.lap}; cleared through ${s.cleared}. Remaining: ${escape(s.remaining.join(", ") || "none")}.</p>`;
+              },
+            ).join(
+              "",
+            )}<p>Parsed claims only. Semantic evidence reconciliation and adoption are still required before changing live study.</p></details>`
+          : ""
+      }<details><summary>File fingerprints</summary><pre>${escape(`Source: ${report.sourceHash}\nLocal snapshot: ${report.localHash}\nIncoming: ${report.candidateHash}`)}</pre></details><p>Comparison is a snapshot taken when review started. Recheck after further study before reconciling.</p>`;
+      const differences = output.querySelector<HTMLDetailsElement>("details");
+      if (differences)
+        differences.ontoggle = () => {
+          if (differences.open)
+            presentRoadmapReview(
+              host.studyRecord(),
+              `${report.localHash}/${report.candidateHash}/upload-diff`,
+              report.changes
+                .map(
+                  (c) =>
+                    `${c.key}\n${c.local ?? "(absent)"}\n${c.incoming ?? "(absent)"}`,
+                )
+                .join("\n"),
+            );
+        };
     }
     const historical =
       host.studyRecord().study.learner?.historicalReviews ?? [];
@@ -275,15 +273,21 @@ export function createInspector(host: InspectorHost) {
             void host.persist();
             return review;
           });
-        void pending.finally(() => {
-          void host.persist();
-          button.disabled = false;
-          setNodeText(
-            button,
-            requestRecord.study.assessments.find((item) => item.id === a.id)
-              ?.status ?? "Saved",
-          );
-        });
+        void pending
+          .finally(() => {
+            void host.persist();
+            button.disabled = false;
+            setNodeText(
+              button,
+              requestRecord.study.assessments.find((item) => item.id === a.id)
+                ?.status ?? "Saved",
+            );
+          })
+          .catch((error: unknown) => {
+            // A retry that could not start (the bridge is down) says so on
+            // the button instead of becoming an unhandled rejection.
+            setNodeText(button, `Retry failed: ${String(error).slice(0, 120)}`);
+          });
       };
     $("#progress-export").onclick = async () => {
       const button = $<HTMLButtonElement>("#progress-export"),

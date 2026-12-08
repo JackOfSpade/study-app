@@ -6,6 +6,7 @@ import {
   boardRecords,
   boardVersion,
   currentBoard,
+  drawingAnswers,
   drawingRequired,
   historyText,
   partHasDrawing,
@@ -200,6 +201,23 @@ test("partHasDrawing counts only learner messages sent while the open part was o
     partHasDrawing(encounter({ problem: { prompt: "p" }, tutor: [human(1)] })),
     false,
   );
+});
+
+test("drawingAnswers marks each drawing part by whether a learner drew while it was open", () => {
+  const tutor = [human(1, drawn), human(3), human(6)];
+  const e = encounter({ problem: staged([1, 2, 3]), partsDone: [2, 5] });
+  assert.deepEqual(drawingAnswers(e, tutor), [
+    { part: 1, drawn: true },
+    { part: 2, drawn: false },
+    { part: 3, drawn: false },
+  ]);
+  tutor.push(human(7, drawn));
+  assert.deepEqual(drawingAnswers(e, tutor)?.[2], { part: 3, drawn: true });
+  const tutorDrew = { ...human(4), kind: "tutor", drawing: drawn };
+  assert.deepEqual(drawingAnswers(e, [tutorDrew])?.[1], { part: 2, drawn: false }); // prettier-ignore
+  const whole = encounter({ problem: { prompt: "p", drawingParts: [1] } });
+  assert.deepEqual(drawingAnswers(whole, [human(1)]), [{ part: 1, drawn: false }]); // prettier-ignore
+  assert.equal(drawingAnswers(encounter({ problem: { prompt: "p" } }), tutor), undefined); // prettier-ignore
 });
 
 test("historyText puts the drawing description after the text, and stands alone without text", () => {

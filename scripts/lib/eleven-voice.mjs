@@ -6,13 +6,16 @@ import { isRecord } from "./is-record.mjs";
 export const KEYCHAIN_SERVICE = "infinite-canvas-elevenlabs-api-key";
 export const TTS_MODEL = "eleven_v4_turbo";
 export const SCRIBE_MODEL = "scribe_v2";
-export const MS_PER_WORD = 390;
 // A calm teaching voice. ElevenLabs defaults to stability 0.5 when nothing is
 // sent; a little steadier keeps long narration even. Interview Helper uses 0.3
 // for expressive calls, which is wrong for a lesson.
 export const DEFAULT_STABILITY = 0.55;
 export const DEFAULT_SIMILARITY = 0.75;
-export const DEFAULT_SPEED = 0.95;
+// A tutor speaks more slowly than conversation: good lecturers explaining new
+// material run at roughly 120-140 words a minute, well below the voice's own
+// pace, so the default sits near the slow end of the 0.7-1.2 range while
+// staying natural. The learner's playback speed still changes it per class.
+export const DEFAULT_SPEED = 0.88;
 
 const API = "https://api.elevenlabs.io";
 const KEY_RETRY_MS = 60_000;
@@ -222,12 +225,11 @@ export function createElevenVoice({
         error?.code === "no-key" || error?.code === "keychain-error"
           ? error.code
           : "error";
-      const mapped =
-        reason === "error"
-          ? new VoiceError("voice-failed", undefined, "error")
-          : new VoiceError("voice-unavailable", undefined, reason);
+      if (reason === "error")
+        throw new VoiceError("voice-failed", undefined, "error");
+      // A missing or unreadable key is not looked up again for a minute.
+      const mapped = new VoiceError("voice-unavailable", undefined, reason);
       keyFailure = { until: now() + KEY_RETRY_MS, error: mapped };
-      if (reason === "error") keyFailure = undefined;
       throw mapped;
     }
   }

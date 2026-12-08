@@ -66,17 +66,11 @@ export function pictureRefs(
   return out.reverse();
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let binary = "";
   for (let i = 0; i < bytes.length; i += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(binary);
-}
-export function base64ToBytes(data: string): Uint8Array {
-  const binary = atob(data);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
 }
 
 const hasDom = () =>
@@ -248,7 +242,7 @@ export async function drawingAttachments(
 
 /** A just-stored picture is kept however it is referenced, so a prune that
  * runs while a message is still being sent cannot remove its picture. */
-export const PICTURE_GRACE_MS = 10 * 60_000;
+const PICTURE_GRACE_MS = 10 * 60_000;
 
 type PictureEncounter = Pick<Encounter, "id" | "state" | "tutor"> &
   Partial<Pick<Encounter, "tutorRequests">>;

@@ -4,11 +4,8 @@ import {
   blockGeometry,
   blockSpans,
   clampBubble,
-  TYPING_DONE,
-  codeEdit,
-  keyDelayMs,
-  naturalTypingMs,
-  snapToWordEnd,
+  REVEAL_DONE,
+  newLineIndexes,
   currentBlock,
   keySeekTime,
   lightShare,
@@ -18,79 +15,43 @@ import {
   stageOf,
   timeOf,
   timelineTicks,
+  revealedLineCount,
   timelineTotal,
-  typedCount,
-  typingMask,
 } from "../src/classroom-typing";
 
-test("codeEdit keeps the common start and end and retypes the middle", () => {
-  assert.deepEqual(codeEdit("abcXYZdef", "abc12def"), {
-    at: 3,
-    remove: 3,
-    insert: "12",
-  });
-  assert.deepEqual(codeEdit("same", "same"), { at: 4, remove: 0, insert: "" });
-  assert.deepEqual(codeEdit("", "new"), { at: 0, remove: 0, insert: "new" });
-  assert.deepEqual(codeEdit("old", ""), { at: 0, remove: 3, insert: "" });
-  // Applying the edit always gives the target text.
-  for (const [a, b] of [
-    ["aaa", "aa"],
-    ["aa", "aaa"],
-    ["x = 1\nprint(x)", "x = 1\ny = 2\nprint(x)"],
-    ["abab", "ab"],
-  ]) {
-    const e = codeEdit(a, b);
-    assert.equal(a.slice(0, e.at) + e.insert + a.slice(e.at + e.remove), b);
-  }
-});
-
-test("typedCount is 0 before the span starts", () => {
-  assert.equal(typedCount(10, 20, 9.99, 50), 0);
-  assert.equal(typedCount(10, 20, 0, 50), 0);
-  assert.equal(typedCount(10, 20, 10, 50), 0);
-});
-
-test("typedCount is the whole text at 90% of the span and after", () => {
-  assert.equal(typedCount(10, 20, 19, 50), 50);
-  assert.equal(typedCount(10, 20, 19.5, 50), 50);
-  assert.equal(typedCount(10, 20, 500, 50), 50);
-  assert.ok(typedCount(10, 20, 18.9, 50) < 50);
-});
-
-test("typedCount never goes backwards and stays within the length", () => {
+test("revealedLineCount shows nothing before the span and every line by REVEAL_DONE", () => {
+  assert.equal(revealedLineCount(10, 20, 9.99, 4), 0);
+  assert.equal(revealedLineCount(10, 20, 10, 4), 1);
+  assert.equal(revealedLineCount(10, 20, 10 + 10 * REVEAL_DONE, 4), 4);
+  assert.equal(revealedLineCount(10, 20, 500, 4), 4);
+  assert.equal(
+    revealedLineCount(5, 5, 5, 3),
+    3,
+    "a zero-length span shows all",
+  );
+  assert.equal(revealedLineCount(10, 20, 15, 0), 0);
   let last = 0;
-  for (let t = 9; t <= 22; t += 0.05) {
-    const n = typedCount(10, 20, t, 37);
-    assert.ok(n >= last, `t=${t}: ${n} < ${last}`);
-    assert.ok(n >= 0 && n <= 37);
+  for (let t = 9; t <= 21; t += 0.05) {
+    const n = revealedLineCount(10, 20, t, 7);
+    assert.ok(n >= last && n <= 7);
     last = n;
   }
-  assert.equal(last, 37);
-  assert.ok(typedCount(10, 20, 14.5, 100) > 0, "typing is under way midway");
 });
 
-test("typedCount with a zero-length span shows everything from the start", () => {
-  assert.equal(typedCount(5, 5, 4.9, 12), 0);
-  assert.equal(typedCount(5, 5, 5, 12), 12);
-  assert.equal(typedCount(5, 5, 9, 12), 12);
-  assert.equal(typedCount(5, 5, 5, 0), 0);
-});
-
-test("typingMask types only the changed middle of a build", () => {
-  const from = "a = 1\nprint(a)";
-  const to = "a = 1\nb = 2\nprint(a)";
-  const span = { start: 10, end: 20 };
-  const early = typingMask(from, to, span, 10);
-  // A person adds the line after the end of "a = 1": "\nb = 2" is 6
-  // characters starting at 5; none typed yet.
-  assert.deepEqual(early, { hideFrom: 5, hideTo: 11, caret: 5 });
-  const done = typingMask(from, to, span, 19);
-  assert.equal(done.hideFrom, done.hideTo);
-  assert.equal(done.caret, null);
-  const before = typingMask(from, to, span, 9);
-  assert.equal(before.caret, null);
-  const whole = typingMask(undefined, "abc", span, 10);
-  assert.deepEqual(whole, { hideFrom: 0, hideTo: 3, caret: 0 });
+test("newLineIndexes marks only the lines a build adds", () => {
+  assert.deepEqual(newLineIndexes(undefined, ["a", "b"]), [0, 1]);
+  assert.deepEqual(newLineIndexes([], ["a"]), [0]);
+  assert.deepEqual(newLineIndexes(["a", "c"], ["a", "b", "c"]), [1]);
+  assert.deepEqual(
+    newLineIndexes(
+      ["def f():", "  return 1"],
+      ["def f():", "  x = 1", "  return x"],
+    ),
+    [1, 2],
+  );
+  // A line between two identical lines is matched once, not twice.
+  assert.deepEqual(newLineIndexes(["}", "}"], ["}", "x", "}"]), [1]);
+  assert.deepEqual(newLineIndexes(["a"], ["a"]), []);
 });
 
 test("blockSpans runs from each mark to the next mark or the end", () => {
@@ -228,128 +189,4 @@ test("lightShare is the narration before the first reveal", () => {
   assert.equal(lightShare([null], 10), 0);
   assert.equal(lightShare([20], 10), 1);
   assert.equal(lightShare([1], 0), 0);
-});
-
-// --- human typing pace ------------------------------------------------------
-
-const CODE = "def total(items):\n    return sum(items)\n";
-
-test("keyDelayMs: a new line is slower than a word, indentation is quick, brackets are slower than letters", () => {
-  assert.ok(keyDelayMs("r", "\n") > keyDelayMs("o", "r") * 2);
-  assert.ok(keyDelayMs(" ", " ") < 50);
-  assert.ok(keyDelayMs("(", "l") > keyDelayMs("o", "r"));
-  assert.ok(keyDelayMs("\n", "x") > keyDelayMs("x", "y"));
-});
-
-test("typing has an uneven rhythm, not a constant rate", () => {
-  const span = { start: 0, end: 1000 };
-  const gaps: number[] = [];
-  let last = 0;
-  let lastT = 0;
-  for (let t = 0; t <= 900; t += 0.05) {
-    const n = typedCount(span.start, span.end, t, CODE.length, CODE);
-    if (n !== last) {
-      gaps.push(t - lastT);
-      lastT = t;
-      last = n;
-    }
-  }
-  assert.ok(Math.max(...gaps) > 2.5 * Math.min(...gaps.slice(1)));
-});
-
-test("typedCount with text is monotonic, bounded and done by TYPING_DONE", () => {
-  for (const end of [3, 10, 40, 400]) {
-    let last = 0;
-    for (let t = -1; t <= end + 5; t += end / 500) {
-      const n = typedCount(0, end, t, CODE.length, CODE);
-      assert.ok(n >= last && n <= CODE.length, `end=${end} t=${t}`);
-      last = n;
-    }
-    assert.equal(
-      typedCount(0, end, end * TYPING_DONE, CODE.length, CODE),
-      CODE.length,
-    );
-    assert.ok(
-      typedCount(0, end, end * TYPING_DONE - 0.01, CODE.length, CODE) <=
-        CODE.length,
-    );
-  }
-});
-
-test("a long span is typed at natural speed then held, finishing early", () => {
-  const natural = naturalTypingMs(CODE) / 1000;
-  const end = 600;
-  const done = natural * 1.8;
-  assert.ok(done < end * TYPING_DONE * 0.5);
-  assert.equal(typedCount(0, end, done + 0.01, CODE.length, CODE), CODE.length);
-  assert.ok(typedCount(0, end, done * 0.5, CODE.length, CODE) < CODE.length);
-  // Not typed at a crawl across the whole span.
-  assert.ok(typedCount(0, end, end * 0.2, CODE.length, CODE) === CODE.length);
-});
-
-test("a short span still finishes by TYPING_DONE, hurried", () => {
-  const end = 2;
-  assert.ok(naturalTypingMs(CODE) / 1000 > end);
-  assert.equal(
-    typedCount(0, end, end * TYPING_DONE, CODE.length, CODE),
-    CODE.length,
-  );
-  assert.ok(typedCount(0, end, end * 0.85, CODE.length, CODE) < CODE.length);
-});
-
-test("codeEdit puts a line between two identical lines where a person types it", () => {
-  const e = codeEdit("foo\nend", "foo\nbar\nend");
-  assert.deepEqual(e, { at: 3, remove: 0, insert: "\nbar" });
-  const f = codeEdit("a\nb\nb\nc", "a\nb\nX\nb\nc");
-  assert.equal(
-    "a\nb\nb\nc".slice(0, f.at) + f.insert + "a\nb\nb\nc".slice(f.at),
-    "a\nb\nX\nb\nc",
-  );
-  assert.equal(
-    f.insert[0],
-    "\n",
-    "typed after the end of a line, not mid-line",
-  );
-  assert.deepEqual(codeEdit("one two", "one three two"), {
-    at: 4,
-    remove: 0,
-    insert: "three ",
-  });
-  assert.deepEqual(codeEdit("abc", "abcd"), { at: 3, remove: 0, insert: "d" });
-  assert.deepEqual(codeEdit("abcXYZdef", "abc12def"), {
-    at: 3,
-    remove: 3,
-    insert: "12",
-  });
-  // An added line above a line that starts the same way is not typed inside it.
-  const g = codeEdit("x\nend", "x\nensure\nend");
-  assert.ok(g.at <= 1 + 0 || g.insert[0] === "\n" || g.insert.endsWith("\n"));
-  assert.equal(
-    "x\nend".slice(0, g.at) + g.insert + "x\nend".slice(g.at),
-    "x\nensure\nend",
-  );
-});
-
-test("snapToWordEnd finishes the word being typed", () => {
-  assert.equal(snapToWordEnd("return total", 3), 6);
-  assert.equal(snapToWordEnd("return total", 6), 6);
-  assert.equal(snapToWordEnd("return total", 8), 12);
-  assert.equal(snapToWordEnd("a(b)", 2), 2);
-  assert.equal(snapToWordEnd("abc", 0), 0);
-  assert.equal(snapToWordEnd("abc", 99), 3);
-});
-
-test("typingMask with wordStop never rests mid-word", () => {
-  const to = "alpha beta gamma";
-  const span = { start: 0, end: 600 };
-  for (let t = 0; t < 40; t += 0.25) {
-    const plain = typingMask(undefined, to, span, t);
-    const stop = typingMask(undefined, to, span, t, true);
-    assert.ok(stop.hideFrom >= plain.hideFrom);
-    const n = stop.hideFrom;
-    assert.ok(
-      !(n > 0 && n < to.length && /\w/.test(to[n - 1]) && /\w/.test(to[n])),
-      `t=${t} n=${n}`,
-    );
-  }
 });

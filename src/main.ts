@@ -37,6 +37,7 @@ import {
   setText,
 } from "./dom";
 import { executionText } from "./execution-presentation";
+import { PREVIEW_MAX_CHARS, PREVIEW_URL } from "./execution";
 import studyShell from "./study-shell.html?raw";
 import { escapeHtml as escape } from "./html";
 import { createInspector } from "./inspector-panel";
@@ -160,8 +161,8 @@ function newSave() {
   return emptyRecord(study);
 }
 /** Apply the saved role profile, or the default one, to a study state. */
-function applyCareerFocus(study: StudyRecord["study"]) {
-  activateCareerFocus(roadmap, study, savedCareerFocus(study));
+function applyCareerFocus(study: StudyRecord["study"], live = roadmap) {
+  activateCareerFocus(live, study, savedCareerFocus(study));
 }
 moveToLiveStudy(studyRecord, roadmap);
 applyCareerFocus(studyRecord.study);
@@ -329,13 +330,14 @@ function resumeInterruptedWork() {
   if (saveRecoveryError || status().mode !== "claude-cli") return;
   const g = studyRecord;
   for (const { assessment, encounter } of resumableAssessments(g))
-    void assess(
-      g,
-      encounter,
-      roadmap,
-      assessment.evidenceCutoffSequence,
-      true,
-    ).finally(() => void persist());
+    void assess(g, encounter, roadmap, assessment.evidenceCutoffSequence, true)
+      .catch((error: unknown) =>
+        logEvent("assessment-resume-failed", {
+          encounter: encounter.id,
+          error: String(error).slice(0, 300),
+        }),
+      )
+      .finally(() => void persist());
   for (const e of Object.values(g.encounters)) {
     const job = resumableTutorRequest(e);
     if (job) settleTerminalRequest(retryTutorRequest(g, e, job.id, roadmap), e);
@@ -596,11 +598,16 @@ async function restoreBackup(file: File) {
   setText("#import-status", "");
   try {
     const next = recover(decode(await file.text()));
-    moveToLiveStudy(next, bundledRoadmap);
-    applyCareerFocus(next.study);
+    // The backup's own adopted tracks decide the live roadmap, as at start-up;
+    // a backup whose extension fails its check is rejected here.
+    const nextRoadmap = composeRoadmap(bundledRoadmap, next.study.learner);
+    moveToLiveStudy(next, nextRoadmap);
+    applyCareerFocus(next.study, nextRoadmap);
     lessonSurface.close();
     closeTerminal();
+    const trackChanged = !!nextRoadmap.tracks.TS !== !!roadmap.tracks.TS;
     studyRecord = next;
+    roadmap = nextRoadmap;
     saveRecoveryError = "";
     lastQuestion = latestStudyEncounter(studyRecord);
     resumeQuestions();
@@ -609,6 +616,11 @@ async function restoreBackup(file: File) {
       const message = `Import opened in this tab but could not be saved. Export a full backup before leaving, then retry the import when storage works. ${saveError}`;
       setText("#import-status", message);
       setText("#save-recovery-status", message);
+    } else if (trackChanged) {
+      // Views built at start-up hold the old track set; start over from the
+      // saved backup so every one of them agrees with it.
+      location.reload();
+      return;
     }
     showStudy();
   } catch (err) {
@@ -1519,8 +1531,6 @@ function renderAnswer(e: Encounter, force: boolean) {
   renderExecutionPreview(e);
 }
 /** Captured React output is shown only as a bounded inline JPEG. */
-const PREVIEW_URL = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
-const PREVIEW_MAX_CHARS = 180025;
 function renderExecutionPreview(e: Encounter) {
   const job = (e.executions ?? [])
     .slice()
@@ -1658,9 +1668,11 @@ function ui() {
     if (repaintedMode === "claude-cli") resumeQuestions();
   }
   scheduleResume();
-  $("#log-status").textContent =
+  setText(
+    "#log-status",
     runLogs.error ||
-    "Logs stay on this browser: newest 3 records, at most 256 KB each. Older diagnostics are deleted automatically; learning is retained.";
+      "Logs stay on this browser: newest 3 records, at most 256 KB each. Older diagnostics are deleted automatically; learning is retained.",
+  );
   syncLearningView(studyRecord.study);
   studySession.renderStatus();
   studySession.renderWorkspace();
@@ -1685,7 +1697,9 @@ Object.assign(window, {
     get record() {
       return studyRecord;
     },
-    roadmap,
+    get roadmap() {
+      return roadmap;
+    },
     /** Agent-only entry: diagnostics have no control in the interface. */
     openAgentMenu() {
       const open = $<HTMLDialogElement>("#menu").open;

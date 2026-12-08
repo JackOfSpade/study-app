@@ -165,3 +165,43 @@ test("mistakes must hold exactly one entry per stuck or improving point", () => 
   empty.sheet.mistakes = [];
   assert.equal(normalizeCheatSheet(empty, none).sheet.mistakes.length, 0);
 });
+
+test("lists written beside sheet are folded back into it", () => {
+  const whole = sheet();
+  const { patterns, mistakes, ...head } = whole;
+  const split = {
+    requestId: "r1",
+    sheet: head,
+    patterns,
+    mistakes,
+  };
+  const out = normalizeCheatSheet(split, payload);
+  assert.deepEqual(out, normalizeCheatSheet(answer(), payload));
+  assert.equal(out.sheet.patterns.length, 1);
+  assert.equal(out.sheet.mistakes.length, 1);
+});
+
+test("a sheet key present both beside and inside sheet is still refused", () => {
+  refuses(
+    answer({ patterns: sheet().patterns }),
+    /Return only requestId and sheet; remove "patterns"/,
+  );
+});
+
+test("an unknown top-level key is refused even when keys are folded", () => {
+  const { mistakes, ...head } = sheet();
+  refuses(
+    { requestId: "r1", sheet: head, mistakes, extra: 1 },
+    /Return only requestId and sheet; remove "extra"/,
+  );
+});
+
+test("folding does not mutate the answer it is given", () => {
+  const { mistakes, ...head } = sheet();
+  const input = { requestId: "r1", sheet: head, mistakes };
+  const before = structuredClone(input);
+  normalizeCheatSheet(input, payload);
+  assert.deepEqual(input, before);
+  assert.equal("mistakes" in input.sheet, false);
+  assert.equal(input.mistakes, mistakes);
+});

@@ -345,7 +345,7 @@ export function figurePayload(job: FigureJob) {
 
 /** The svg a `classroom-figure` reply holds: "" for no figure, the checked
  * markup, or null when the reply is not usable or its svg is not safe. */
-export function figureSvgOf(
+function figureSvgOf(
   reply: unknown,
   requestId: string,
 ): { svg: string } | { problem: "failed" | "unsafe" } {
@@ -420,10 +420,14 @@ export async function makeFigures(
     const keyOf = (p: { slide: number; block: number }) =>
       `${p.slide}:${p.block}`;
     const isPhotoKey = new Set(photos.map(keyOf));
-    const note = (slide: number, outcome: FigureOutcome) => {
+    const report = (
+      p: { slide: number; block: number },
+      outcome: FigureOutcome,
+    ) => {
       try {
         onEvent({
-          slide,
+          slide: p.slide,
+          ...(isPhotoKey.has(keyOf(p)) ? { kind: "photo" as const } : {}),
           outcome,
           ms: now() - started,
         });
@@ -431,15 +435,6 @@ export async function makeFigures(
         // Reporting is best effort.
       }
     };
-    const notePhoto = (slide: number, outcome: FigureOutcome) => {
-      try {
-        onEvent({ slide, kind: "photo", outcome, ms: now() - started });
-      } catch {
-        // Reporting is best effort.
-      }
-    };
-    const report = (p: { slide: number; block: number }, o: FigureOutcome) =>
-      isPhotoKey.has(keyOf(p)) ? notePhoto(p.slide, o) : note(p.slide, o);
     const wanted: Want[] = [
       ...svgs.slice(0, Math.max(0, max)).map((p) => ({ ...p, photo: false })),
       ...(requestPhoto && storePicture

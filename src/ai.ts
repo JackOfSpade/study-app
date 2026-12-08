@@ -4,6 +4,7 @@ import {
   helpGateProblem,
   unlockedHelp,
   validHelp,
+  withAssistedFluency,
 } from "../scripts/lib/help-gate.mjs";
 import {
   closesPart,
@@ -15,14 +16,17 @@ import {
 import {
   boardReplyProblem,
   drawingAnswerProblem,
+  isEmptyBoardChange,
+  withoutUndrawnCredit,
 } from "../scripts/lib/board-answer.mjs";
-import { normalizeChange } from "../scripts/lib/board-schema.mjs";
+import { FIGURE_OPS, normalizeChange } from "../scripts/lib/board-schema.mjs";
 import type { BoardDrawing } from "../scripts/lib/board-schema.mjs";
 import {
   applyTutorBoard,
   boardPayload,
   drawingRequired,
   historyText,
+  partHasDrawing,
   prepareDrawing,
 } from "./board-state";
 import { drawingThumbElements } from "./board-panel";
@@ -199,7 +203,7 @@ function validateProblem(
   if (p.board !== undefined) {
     const { change, problems } = normalizeChange(p.board, [], {
       author: "question",
-      allowedOps: ["add", "sequence", "boxes"],
+      allowedOps: FIGURE_OPS,
     });
     if (change && !problems.length) p.board = change;
     else delete p.board;
@@ -229,7 +233,7 @@ const generationCurrent = (g: StudyRecord, e: Encounter, id: string) =>
   e.state !== "consumed" &&
   !e.problem;
 const QUESTION_GENERATION_POLICY =
-  "Diagnose before teaching. Write a standalone question: the prompt and the part on screen together must supply the essential scenario, interface, implementation, data, timing and business-rule facts needed to answer without using the chat. For classification, list the concrete items to classify and their relevant behavior, lifetime and source without supplying their classifications. For tracing, debugging or critique, supply the relevant code, event sequence or evidence. Distinguish fixed facts from intentional design choices; if the learner may choose an example or an approach, say so explicitly rather than expecting them to infer an unspecified implementation. Ask a bounded task that matches the supplied scenario; never paste a capability statement into an unrelated generic story. Every requirement in the rubric must be visible in the question; do not grade unstated assumptions or add unrelated decisions, unrelated personal history or edge cases the objective does not assess (the learner's own project is the subject where the objective is about it). Before returning the question, check that each part can be answered from the prompt, that part and the confirmed results of the parts before it and repair missing context without revealing the solution. For D1, keep the learner workspace starter empty; put essential scenario or code-reading material in the prompt without supplying the key explanation, endpoint update, worked result or a leading solution hint. Do not interpret an objective's implementation verb as a D1 implementation requirement. Preserve legitimate prior context and assistance attribution without presenting supplied steps as fresh independent understanding. Use probeRecords: build the question around open gaps inside the eligible scope with the facet they blocked as the apex; only a gap marked reuseInScopeDefinitions may add its exact facet id to scopeDefinitions, and existing stable scope definitions are copied exactly; do not spend the question on established facets unless the scope requires them; re-ask what a closed gap blocked. The prompt is read by the learner: never mention the scheduled scope, objective IDs, tiers, depth, scheduling or that this is a formal visit; ask the question in plain language. Keep it minimal: write the smallest self-contained diagnostic that exercises the objective, with one main problem, and a follow-up only when it tests something the main problem does not. Include only the essential facts, not pasted project context or a full-project audit. For code review, include the actual code under review, including any required helper and its authorization semantics; a prose proposal supports design review only. Prefer short snippets, traces or evidence, and never turn an objective's scope verbs into a D1 implementation task. The visible task and rubric must match, without leaking the solution. An honestly integrative objective may stay integrative on a small feature. A narrow example never establishes unrelated facets or mastery. When payload.previousQuestions is present, write a question that differs from every one of them in scenario, data and wording, while testing the same objective at the same depth.";
+  "Diagnose before teaching. Write a standalone question: the prompt, its figure (when it has one) and the part on screen together must supply the essential scenario, interface, implementation, data, timing and business-rule facts needed to answer without using the chat. For classification, list the concrete items to classify and their relevant behavior, lifetime and source without supplying their classifications. For tracing, debugging or critique, supply the relevant code, event sequence or evidence. Distinguish fixed facts from intentional design choices; if the learner may choose an example or an approach, say so explicitly rather than expecting them to infer an unspecified implementation. Ask a bounded task that matches the supplied scenario; never paste a capability statement into an unrelated generic story. Every requirement in the rubric must be visible in the question; do not grade unstated assumptions or add unrelated decisions, unrelated personal history or edge cases the objective does not assess (the learner's own project is the subject where the objective is about it). Before returning the question, check that each part can be answered from the prompt, its figure, that part and the confirmed results of the parts before it and repair missing context without revealing the solution. For D1, keep the learner workspace starter empty; put essential scenario or code-reading material in the prompt without supplying the key explanation, endpoint update, worked result or a leading solution hint. Do not interpret an objective's implementation verb as a D1 implementation requirement. Preserve legitimate prior context and assistance attribution without presenting supplied steps as fresh independent understanding. Use probeRecords: build the question around open gaps inside the eligible scope with the facet they blocked as the apex; only a gap marked reuseInScopeDefinitions may add its exact facet id to scopeDefinitions, and existing stable scope definitions are copied exactly; do not spend the question on established facets unless the scope requires them; re-ask what a closed gap blocked. The prompt is read by the learner: never mention the scheduled scope, objective IDs, tiers, depth, scheduling or that this is a formal visit; ask the question in plain language. Keep it minimal: write the smallest self-contained diagnostic that exercises the objective, with one main problem, and a follow-up only when it tests something the main problem does not. Include only the essential facts, not pasted project context or a full-project audit. For code review, include the actual code under review, including any required helper and its authorization semantics; a prose proposal supports design review only. Prefer short snippets, traces or evidence, and never turn an objective's scope verbs into a D1 implementation task. The visible task and rubric must match, without leaking the solution. An honestly integrative objective may stay integrative on a small feature. A narrow example never establishes unrelated facets or mastery. When payload.previousQuestions is present, write a question that differs from every one of them in scenario, data and wording, while testing the same objective at the same depth.";
 const QUESTION_RUNTIME_SUPPORT = {
   scripts: ["python", "typescript"],
   react:
@@ -866,7 +870,7 @@ export function retryTutorRequest(
         ? await drawingAttachments(payload.messages)
         : [];
       if (attachments.length) checkSnapshot();
-      const answer = await request("tutor", payload, {
+      const reply = await request("tutor", payload, {
         ...(attachments.length ? { attachments } : {}),
         onText: (text) => {
           if (job.state !== "pending") return;
@@ -874,6 +878,14 @@ export function retryTutorRequest(
           onStreamingReply?.();
         },
       }).finally(() => streamingReplies.delete(job));
+      // Words alone answer no part that needs a drawing: the relay refuses
+      // a reply that credits one of its facets while it can still retry, and
+      // a reply that still does arrives here without that credit.
+      // A 'fluent' signal after earlier help in the open part is read as
+      // 'partial' (the relay does the same).
+      const answer = dialogue
+        ? withAssistedFluency(payload, withoutUndrawnCredit(payload, reply))
+        : reply;
       if (
         typeof answer.text !== "string" ||
         !answer.text.trim() ||
@@ -959,7 +971,13 @@ export function retryTutorRequest(
       job.responseMessageId = delivered.id;
       // The relay already rejects an unusable board change; one that still
       // has problems here is dropped, and the reply's text is kept.
-      if ((dialogue || review) && answer.board !== undefined) {
+      // An empty change (null, or no ops) means the board stays as it is: it
+      // is neither applied nor reported as dropped.
+      if (
+        (dialogue || review) &&
+        answer.board !== undefined &&
+        !isEmptyBoardChange(answer.board)
+      ) {
         // Checked against the board the request carried (as the relay does),
         // then against the board as it stands now.
         const carried = boardReplyProblem(payload, answer);
@@ -1014,6 +1032,8 @@ export function retryTutorRequest(
             ? concessionFeedback(
                 gaps.map((gap) => gap.facet.description),
                 answer.text,
+                undefined,
+                drawingRequired(e) && !partHasDrawing(e),
               )
             : answer.text;
         // Validate before recording a pending submission, so a rejected

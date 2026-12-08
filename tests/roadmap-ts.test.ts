@@ -9,6 +9,7 @@ import {
   sha256Sync,
   tsPartDigest,
   tsPartOf,
+  tsTaughtAt,
 } from "../src/roadmap-ts";
 import { tsRoadmapText } from "./helpers/ts-roadmap";
 
@@ -90,4 +91,27 @@ test("composeRoadmap throws on a tampered part and on a wrong digest", () => {
     () => composeRoadmap(source, withTs(source, p, "0".repeat(64))),
     /digest/,
   );
+});
+
+test("tsTaughtAt prefers the D2 review time over the D1 one when there is no evidence", () => {
+  const ledger = withTs(pinned(), part());
+  const roadmap = composeRoadmap(pinned(), ledger);
+  const ts = roadmap.tracks.TS!;
+  const topic = ts.order![0];
+  const ids = ts.objectives
+    .filter((o) => o.id.split(":")[1].split(".")[0] === topic)
+    .map((o) => o.id);
+  const cells: Record<string, { states: string[] }> = {};
+  const reviews: Record<string, { lastIndependentAt: string }> = {};
+  for (const id of ids) {
+    cells[id] = { states: ["P", "P", "—", "—"] };
+    reviews[`${id}/D1`] = { lastIndependentAt: "2026-01-01T00:00:00Z" };
+    reviews[`${id}/D2`] = { lastIndependentAt: "2026-02-02T00:00:00Z" };
+  }
+  const l = { cells, evidence: [], reviews } as unknown as Parameters<
+    typeof tsTaughtAt
+  >[0];
+  assert.equal(tsTaughtAt(l, topic), "2026-02-02T00:00:00Z");
+  for (const id of ids) delete reviews[`${id}/D2`];
+  assert.equal(tsTaughtAt(l, topic), "2026-01-01T00:00:00Z");
 });

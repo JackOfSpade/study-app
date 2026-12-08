@@ -8,6 +8,7 @@ import type {
 import {
   VOICE_NOTICE,
   createPlayer,
+  settleMs,
   TEACHER_ERROR,
 } from "../src/classroom-player";
 import type {
@@ -20,6 +21,7 @@ import {
   alignToSpoken,
   heardSplit,
   resumeTime,
+  MS_PER_WORD,
   revealTimes,
   silentAlignment,
   spokenWords,
@@ -651,7 +653,11 @@ test("the class is finished after the last slide", async () => {
   ctx.speaker.end();
   await flush();
   assert.equal(ctx.player.state().phase, "playing");
-  assert.ok(ctx.timers.pending().some((t) => t.ms === 600));
+  assert.ok(
+    ctx.timers
+      .pending()
+      .some((t) => t.ms >= settleMs(0) && t.ms <= settleMs(3)),
+  );
   ctx.timers.fire();
   await flush();
   assert.equal(ctx.player.state().phase, "finished");
@@ -777,7 +783,7 @@ test("slideDurations estimate from spoken words, then the real duration", async 
   const estimate = ctx.player.state().slideDurations;
   assert.equal(estimate.length, DECK.slides.length);
   DECK.slides.forEach((_, i) =>
-    assert.ok(Math.abs(estimate[i] - (words(i) * 390) / 1000) < 1e-9),
+    assert.ok(Math.abs(estimate[i] - (words(i) * MS_PER_WORD) / 1000) < 1e-9),
   );
   // snapshot() hands out a copy.
   estimate[0] = 999;
@@ -786,7 +792,7 @@ test("slideDurations estimate from spoken words, then the real duration", async 
   await flush();
   const real = ctx.player.state().slideDurations;
   assert.equal(real[0], ctx.speaker.loads[0].duration);
-  assert.notEqual(real[0], (words(0) * 390) / 1000);
+  assert.notEqual(real[0], (words(0) * MS_PER_WORD) / 1000);
   // The slide not yet loaded keeps its estimate (it may be prefetched only).
   assert.ok(real[3] > 0);
 });
@@ -1537,4 +1543,24 @@ test("a hand raised while a slide loads stops it before it starts", async () => 
   assert.equal(ctx.speaker.plays.length, 0, "the narration never plays");
   ctx.player.cancelHand();
   assert.equal(ctx.player.state().phase, "playing");
+});
+
+test("the pause after a slide grows with what it showed and shrinks with speed", () => {
+  assert.equal(settleMs(0), 1200);
+  assert.equal(settleMs(1), 1700);
+  assert.equal(settleMs(9), 2700, "capped at three blocks");
+  assert.equal(settleMs(0, 2), 600);
+  assert.equal(settleMs(2, 0), settleMs(2), "a bad rate counts as 1");
+});
+
+test("a start slide that is NaN or out of range falls back to a real slide", async () => {
+  const nan = setup({ startSlide: Number.NaN });
+  assert.equal(nan.player.state().slide, 0);
+  await nan.player.start();
+  await flush();
+  assert.equal(nan.player.state().slide, 0);
+  const far = setup({ startSlide: 99 });
+  await far.player.start();
+  await flush();
+  assert.equal(far.player.state().slide, far.player.state().slideCount - 1);
 });

@@ -20,10 +20,10 @@ import { buildTsTrackCandidate } from "./ts-track-candidate";
 const RATIONALE =
   "Adds the TypeScript track the app ships, built locally from the current roadmap. PY, PE, the merge rules and all recorded progress are unchanged.";
 
-/** The local stand-in for a reviewer: the app-built revision is the result. */
 const CONFLICT_RATIONALE =
   "The app built the incoming revision from this exact local file, so the incoming row already carries the local row's state plus the TypeScript addition.";
 
+/** The local stand-in for a reviewer: the app-built revision is the result. */
 const makeLocalReply =
   (r: Roadmap) => async (p: RoadmapReconciliationPayload) => {
     const review = await reviewRoadmap(r, p.local, p.candidate);

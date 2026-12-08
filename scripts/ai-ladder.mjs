@@ -5,9 +5,11 @@
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readFileSync,
   readdirSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -17,10 +19,27 @@ import {
   failureOutcome,
   taskProfile,
 } from "./claude-gateway.mjs";
-import { isNumber, mean, percentile, sumKnown } from "./lib/measure.mjs";
+import { validateAttachments } from "./lib/attachments.mjs";
+import {
+  isNumber,
+  mean,
+  median,
+  percentile,
+  sumKnown,
+} from "./lib/measure.mjs";
+import { CHEAT_SHEET_POLICY } from "./lib/cheat-sheet-schema.mjs";
+import {
+  CLASSROOM_FIGURE_POLICY,
+  CLASSROOM_POLICY,
+  CLASSROOM_TURN_POLICY,
+  INTAKE_POLICY,
+} from "./lib/classroom-policy.mjs";
+import { LESSON_POLICY } from "./lib/lesson-policy.mjs";
+import { PLAN_POLICY } from "./lib/path-plan.mjs";
+import { MAX_CANDIDATES, MAX_TOTAL_BYTES } from "./lib/picture-search.mjs";
 import { privateDirectory } from "./lib/private-fs.mjs";
 
-export { percentile };
+export { median, percentile };
 
 const MODELS = ["haiku", "sonnet", "opus"];
 const EFFORTS = ["low", "medium", "high", "xhigh"];
@@ -91,6 +110,9 @@ function parseOne(text, whole) {
  * plain setting has no second stage even when production configures one. */
 export function parseSetting(value) {
   const text = String(value ?? "").trim();
+  // The app's own profile, so an arm measures
+  // exactly what a learner's call runs.
+  if (text === "production") return { production: true, setting: "production" };
   const [first, second, extra] = text.split("+");
   if (extra !== undefined)
     throw Error(`Invalid setting "${text}": at most one + stage`);
@@ -162,6 +184,75 @@ export function assertSafeOut(out, { ephemeral = false } = {}) {
     );
 }
 
+const PICTURE_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const BASE64 =
+  /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** A classroom-picture case's candidate images, in the shape the picture route
+ * passes to the gateway: {label, mediaType, data}, one per payload candidate,
+ * within the route's count and total-size caps. */
+export function pictureCandidates(payload, attachments) {
+  const refuse = (problem) => ({ images: [], problem });
+  const listed = Array.isArray(payload?.candidates) ? payload.candidates : [];
+  if (attachments === undefined && listed.length === 0) return { images: [] };
+  if (!Array.isArray(attachments))
+    return refuse("The candidate pictures must be a list.");
+  if (attachments.length > MAX_CANDIDATES)
+    return refuse(`At most ${MAX_CANDIDATES} candidate pictures are sent.`);
+  if (attachments.length !== listed.length)
+    return refuse("Each payload candidate needs exactly one picture.");
+  let total = 0;
+  const images = [];
+  for (const item of attachments) {
+    if (
+      !item ||
+      typeof item !== "object" ||
+      Object.keys(item).sort().join() !== "data,label,mediaType"
+    )
+      return refuse(
+        "Each candidate must carry only label, mediaType and data.",
+      );
+    const { label, mediaType, data } = item;
+    if (typeof label !== "string" || !label.trim())
+      return refuse("Each candidate needs a label.");
+    if (!PICTURE_TYPES.includes(mediaType))
+      return refuse("Candidates must be JPEG, PNG or WebP.");
+    if (typeof data !== "string" || !data || !BASE64.test(data))
+      return refuse("A candidate's data must be base64.");
+    total += Buffer.from(data, "base64").length;
+    images.push({ label, mediaType, data });
+  }
+  if (total > MAX_TOTAL_BYTES)
+    return refuse(`The candidates exceed ${MAX_TOTAL_BYTES} bytes in all.`);
+  return { images };
+}
+
+/** The policy each operation's payload carries, as the app sends it at this
+ * revision (src/classroom.ts, src/lesson.ts and the like). A case file freezes
+ * the payload when it is built, so a policy edited after that would otherwise
+ * reach the model twice in two versions: the current one in the system
+ * contract and the stale one in the payload. */
+export const CURRENT_PAYLOAD_POLICIES = Object.freeze({
+  classroom: { classroomPolicy: CLASSROOM_POLICY },
+  "classroom-turn": { classroomPolicy: CLASSROOM_TURN_POLICY },
+  "classroom-figure": { figurePolicy: CLASSROOM_FIGURE_POLICY },
+  "topic-intake": { intakePolicy: INTAKE_POLICY },
+  lesson: { lessonPolicy: LESSON_POLICY },
+  "cheat-sheet": { cheatSheetPolicy: CHEAT_SHEET_POLICY },
+  "plan-path": { planPolicy: PLAN_POLICY },
+});
+
+/** The payload with every policy it already carries replaced by the current
+ * one. A field the case does not carry is not added. */
+export function withCurrentPolicies(operation, payload) {
+  const current = CURRENT_PAYLOAD_POLICIES[operation];
+  if (!current) return payload;
+  const fresh = { ...payload };
+  for (const [key, value] of Object.entries(current))
+    if (key in fresh) fresh[key] = value;
+  return fresh;
+}
+
 function normalizeCase(item, fallbackId) {
   if (!item || typeof item !== "object")
     throw Error(`Case ${fallbackId} must be an object`);
@@ -171,7 +262,22 @@ function normalizeCase(item, fallbackId) {
   const id = typeof item.id === "string" && item.id ? item.id : fallbackId;
   if (!item.payload || typeof item.payload !== "object")
     throw Error(`Case ${id} needs a payload object`);
-  return { id, operation, payload: item.payload };
+  // Learner-drawing pictures travel beside the payload, as the bridge sends
+  // them (docs/BOARD.md); they are checked the way the bridge checks them, so
+  // a case the relay would refuse fails here instead of in every arm. Photo
+  // candidates for classroom-picture are built by the relay itself
+  // (scripts/picture-route.mjs), so they get that route's own limits.
+  const { images, problem } =
+    operation === "classroom-picture"
+      ? pictureCandidates(item.payload, item.attachments)
+      : validateAttachments(operation, item.payload, item.attachments);
+  if (problem) throw Error(`Case ${id} has unusable attachments: ${problem}`);
+  return {
+    id,
+    operation,
+    payload: withCurrentPolicies(operation, item.payload),
+    ...(images.length ? { attachments: images } : {}),
+  };
 }
 
 export function readCaseFile(file) {
@@ -205,7 +311,11 @@ export function readReplayCases(directory) {
       }
       const payload = sample?.payload;
       if (!payload || typeof payload !== "object") continue;
-      cases.push({ id: name.replace(/\.json$/, ""), operation, payload });
+      cases.push({
+        id: name.replace(/\.json$/, ""),
+        operation,
+        payload: withCurrentPolicies(operation, payload),
+      });
     }
   }
   return cases;
@@ -239,6 +349,62 @@ export function readLadderRows(out) {
 const outcomeOf = (error) =>
   error?.code === "CLAUDE_INVALID_ANSWER" ? "invalid" : failureOutcome(error);
 
+/** Keeps one rejected raw reply (owner-only) under rawDir, named by arm. */
+function keepRejected(rawDir, { entry, setting, rep, attempt, text }) {
+  if (!rawDir || typeof text !== "string") return;
+  mkdirSync(rawDir, { recursive: true, mode: 0o700 });
+  const safe = (value) => String(value).replace(/[^A-Za-z0-9._-]+/g, "_");
+  const name = `${safe(entry.id)}-${safe(setting.setting)}-r${rep}-a${attempt}-rejected.txt`;
+  writeFileSync(join(rawDir, name), text, { mode: 0o600 });
+}
+
+/** One line of <run>/rejected.jsonl: a reply the gateway refused, with the
+ * arm, the attempt and the correction reason, so a judge can render or check
+ * it later. Only the model's own reply text is kept (the case payload stays in
+ * the case file); nothing from the environment or the learner's store. */
+export function rejectedRow({
+  runId,
+  entry,
+  setting,
+  rep,
+  attempt,
+  problem,
+  text,
+  at,
+}) {
+  return {
+    v: 1,
+    at,
+    runId,
+    caseId: entry.id,
+    operation: entry.operation,
+    setting: setting.setting,
+    ...(typeof entry.payload?.kind === "string"
+      ? { kind: entry.payload.kind }
+      : {}),
+    rep,
+    attempt,
+    reason: typeof problem === "string" ? problem : String(problem ?? ""),
+    text: typeof text === "string" ? text : null,
+  };
+}
+
+/** Reads <run>/rejected.jsonl, skipping unreadable lines. */
+export function readRejectedRows(out) {
+  const file = join(out, "rejected.jsonl");
+  if (!existsSync(file)) return [];
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return [];
+      }
+    });
+}
+
 /** Runs every case under every setting, one fresh gateway per arm, appending
  * each row at once so an interrupted run resumes where it stopped. */
 export async function runLadder({
@@ -251,6 +417,9 @@ export async function runLadder({
   only,
   ephemeral = false,
   transport = "cli",
+  // Stream each reply as the live bridge does, so firstTextMs is measured.
+  stream = false,
+  rawDir,
   name,
   runId,
   now = Date.now,
@@ -265,11 +434,10 @@ export async function runLadder({
   const limit = Math.max(1, Math.floor(Number(parallel)) || 1);
   privateDirectory(out);
   const resultsFile = join(out, "results.jsonl");
-  const done = new Set(
-    readLadderRows(out)
-      .filter((row) => !HOST_FAILURES.has(row.outcome))
-      .map(rowKey),
-  );
+  const rejectedFile = join(out, "rejected.jsonl");
+  // latestRows skips host failures and any line that is not a row object, so a
+  // stray `null` line in results.jsonl cannot stop a resumed run.
+  const done = new Set(latestRows(readLadderRows(out)).map(rowKey));
   const wanted = new Set(parseList(only));
   const stamp = new Date(now()).toISOString().replace(/[:.]/g, "-");
   const ladderId = runId ?? `${name ?? "ladder"}-${stamp}`;
@@ -284,19 +452,53 @@ export async function runLadder({
     stopped = false;
   const runArm = async ({ entry, setting, rep }) => {
     const usageRows = [];
+    const correctionReasons = [];
     const gateway = gatewayFactory({
-      profileFor: (operation, payload) => ({
-        ...taskProfile(operation, payload),
-        model: setting.model,
-        effort: setting.effort,
-        review: setting.review,
-      }),
+      profileFor: (operation) =>
+        setting.production
+          ? taskProfile(operation)
+          : {
+              ...taskProfile(operation),
+              model: setting.model,
+              effort: setting.effort,
+              review: setting.review,
+            },
       usageLog: (row) => usageRows.push(row),
+      // Why each correction was asked for, so a first-try drop can be
+      // attributed. Every rejected reply goes to <run>/rejected.jsonl so a
+      // judge can render it; rawDir also keeps it as a loose file.
+      onRejected: ({ attempt, problem, text }) => {
+        correctionReasons.push(problem);
+        const row = rejectedRow({
+          runId: ladderId,
+          entry,
+          setting,
+          rep,
+          attempt,
+          problem,
+          text,
+          at: new Date(now()).toISOString(),
+        });
+        appendFileSync(rejectedFile, `${JSON.stringify(row)}\n`, {
+          mode: 0o600,
+        });
+        keepRejected(rawDir, { entry, setting, rep, attempt, text });
+      },
     });
     const answers = [];
     let outcome = "valid";
+    const runOptions = {
+      ...(entry.attachments?.length ? { attachments: entry.attachments } : {}),
+      // The streamed text itself is not kept; asking for it is what makes
+      // the call stream and record when its first words appeared.
+      ...(stream ? { onText: () => {} } : {}),
+    };
     try {
-      answers.push(await gateway.run(entry.operation, entry.payload));
+      answers.push(
+        await (Object.keys(runOptions).length
+          ? gateway.run(entry.operation, entry.payload, runOptions)
+          : gateway.run(entry.operation, entry.payload)),
+      );
     } catch (error) {
       outcome = outcomeOf(error);
     }
@@ -307,16 +509,28 @@ export async function runLadder({
       caseId: entry.id,
       operation: entry.operation,
       setting: setting.setting,
+      ...(typeof entry.payload?.kind === "string"
+        ? { kind: entry.payload.kind }
+        : {}),
       rep,
       outcome,
       ...(transport === "cli" ? {} : { transport }),
+      ...(stream ? { stream: true } : {}),
       answers,
       attempts: usageRows.length,
       corrections: usageRows.filter((row) => row.attempt === 1).length,
+      ...(correctionReasons.length ? { correctionReasons } : {}),
       costUsd: sumKnown(usageRows.map((row) => row.costUsd)),
       durationMs: sumKnown(usageRows.map((row) => row.durationMs)),
       firstTextMs:
         usageRows.map((row) => row.firstTextMs).find(isNumber) ?? null,
+      effort: [
+        ...new Set(
+          usageRows
+            .map((row) => row.effort)
+            .filter((effort) => typeof effort === "string" && effort),
+        ),
+      ],
       model: [
         ...new Set(
           usageRows
@@ -390,8 +604,9 @@ export function summarizeLadder(rows) {
         group.filter((row) => row.outcome === "valid" && row.corrections === 0)
           .length / n,
       meanCostUsd: mean(costs),
-      p50DurationMs: percentile(durations, 50),
+      p50DurationMs: median(durations),
       p95DurationMs: percentile(durations, 95),
+      p50FirstTextMs: median(firsts),
       p95FirstTextMs: percentile(firsts, 95),
     });
   }
@@ -440,6 +655,7 @@ export function formatSummary(summary) {
     "mean$",
     "p50ms",
     "p95ms",
+    "p50first",
     "p95first",
   ];
   const table = summary.map((entry) => [
@@ -451,6 +667,7 @@ export function formatSummary(summary) {
     money(entry.meanCostUsd),
     number(entry.p50DurationMs),
     number(entry.p95DurationMs),
+    number(entry.p50FirstTextMs),
     number(entry.p95FirstTextMs),
   ]);
   const widths = headers.map((header, column) =>
@@ -474,7 +691,7 @@ export function parseArgs(argv) {
     const at = body.indexOf("=");
     const flag = at === -1 ? body : body.slice(0, at);
     const inline = at === -1 ? undefined : body.slice(at + 1);
-    if (["json", "ephemeral"].includes(flag)) {
+    if (["json", "ephemeral", "stream"].includes(flag)) {
       args[flag] = true;
       continue;
     }
@@ -489,7 +706,8 @@ export function parseArgs(argv) {
  * STUDY_LADDER_API_KEY instead of the signed-in CLI. It checks prompt
  * quality only; never use its rows to choose a setting. */
 async function transportOptions(transport = "cli") {
-  if (transport === "cli") return {};
+  // CLI runs keep only rejected replies (the API transport keeps every one).
+  if (transport === "cli") return { rawDir: process.env.STUDY_LADDER_RAW_DIR };
   if (transport !== "api")
     throw Error(`Invalid --transport "${transport}": expected cli or api`);
   const { createApiSpawn } = await import("./lib/api-transport.mjs");
@@ -520,6 +738,7 @@ async function main(argv) {
       parallel: args.parallel === undefined ? 2 : Number(args.parallel),
       only: args.only,
       ephemeral: !!args.ephemeral,
+      stream: !!args.stream,
       ...(await transportOptions(args.transport)),
     });
     console.log(formatSummary(summarizeLadder(readLadderRows(result.out))));
@@ -544,7 +763,7 @@ async function main(argv) {
     return;
   }
   throw Error(
-    "Usage: ai-ladder.mjs run --cases <file|dir> --settings a,b [--name name] | summarize [--name name] [--json]",
+    "Usage: ai-ladder.mjs run --cases <file|dir> --settings a,b [--name name] [--stream] | summarize [--name name] [--json]",
   );
 }
 

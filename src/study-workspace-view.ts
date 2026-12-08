@@ -23,7 +23,7 @@ interface WorkspaceViewState {
 }
 
 /** What the home's buttons call back into. */
-export interface WorkspaceViewHost {
+interface WorkspaceViewHost {
   /** Offers the "Add the TypeScript track" card while the roadmap has none. */
   onAddTsTrack?(): void;
   /** "Quiz me" on a done topic's key ("PY:T05"). */

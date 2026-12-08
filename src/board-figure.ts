@@ -10,6 +10,7 @@ import {
   BOARD_CANVAS,
   BOARD_COLORS,
   connectorEnds,
+  connectorLabelCentre,
   edgePoint,
   elementBox as schemaElementBox,
   isInvisible,
@@ -82,9 +83,12 @@ export interface ConnectorLayout {
   my: number;
 }
 export interface CalloutLayout {
-  /** Left of the text, vertical middle. */
+  /** The text's anchor point, vertical middle. The text is anchored on the
+   * side facing its target, so the edge the leader meets is where the text
+   * really ends (the estimated width runs wider than most drawn text). */
   x: number;
   y: number;
+  anchor: "start" | "middle" | "end";
   box: BoardBox;
   leader: { x1: number; y1: number; x2: number; y2: number };
 }
@@ -131,11 +135,28 @@ function candidates(target: BoardBox, tw: number, th: number, d: number) {
   ];
 }
 
-const insideCanvas = (b: BoardBox) =>
-  b.x >= 0 &&
-  b.y >= 0 &&
-  b.x + b.w <= BOARD_CANVAS.width &&
-  b.y + b.h <= BOARD_CANVAS.height;
+/** How far a callout keeps from the canvas edge. */
+const CALLOUT_MARGIN = 8;
+/** Points sampled along each arrow or line a callout must not cover, and the
+ * cost of covering one. */
+const ROUTE_SAMPLES = 32;
+const ROUTE_COST = 60;
+/** Share of a callout's estimated width its drawn text surely covers. */
+const CALLOUT_SURE_W = 0.75;
+
+/** Each candidate, followed by the same box slid inside `room` when it
+ * reaches past it (a note above a box at the canvas edge moves along, not
+ * off the canvas). */
+function withinRoom(list: BoardBox[], room: BoardBox): BoardBox[] {
+  const out: BoardBox[] = [];
+  for (const b of list) {
+    out.push(b);
+    const x = Math.max(room.x, Math.min(b.x, room.x + room.w - b.w));
+    const y = Math.max(room.y, Math.min(b.y, room.y + room.h - b.h));
+    if (x !== b.x || y !== b.y) out.push({ ...b, x, y });
+  }
+  return out;
+}
 
 /** The point of the segment nearest to (px, py). */
 function nearestOnSegment(
@@ -204,6 +225,9 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
     box: elementBox(element, byId),
   }));
   const placedText: BoardBox[] = [];
+  // Labels of lines and connectors so far, which a later connector's label
+  // keeps clear of (the lint places them the same way).
+  const routeLabels: BoardBox[] = [];
   for (const item of items) {
     const el = item.element;
     const box = item.box;
@@ -218,11 +242,13 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
       const len = Math.hypot(dx, dy) || 1;
       const curve = el.curve ?? 0;
       const layout: ConnectorLayout = { ...ends, mx: mx0, my: my0 };
-      let nx = -dy / len;
-      let ny = dx / len;
+      const nx = -dy / len;
+      const ny = dx / len;
+      let control: { x: number; y: number } | undefined;
       if (curve !== 0) {
         const kx = mx0 + nx * curve * len * 0.4;
         const ky = my0 + ny * curve * len * 0.4;
+        control = { x: kx, y: ky };
         layout.d = `M ${num(ends.x1)} ${num(ends.y1)} Q ${num(kx)} ${num(ky)} ${num(ends.x2)} ${num(ends.y2)}`;
         layout.mx = 0.25 * ends.x1 + 0.5 * kx + 0.25 * ends.x2;
         layout.my = 0.25 * ends.y1 + 0.5 * ky + 0.25 * ends.y2;
@@ -235,18 +261,26 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
         h: Math.abs(dy),
       };
       if (el.label) {
-        if (ny > 0) {
-          nx = -nx;
-          ny = -ny;
-        }
         const lines = wrapLabel(el.label, 24, 2);
-        const lift = 10 + (lines.length * LINE_H) / 2;
+        const centre = connectorLabelCentre(
+          el,
+          byId,
+          {
+            a: { x: ends.x1, y: ends.y1 },
+            b: { x: ends.x2, y: ends.y2 },
+            k: control,
+          },
+          Math.max(...lines.map((l) => l.length), 1) * CHAR_W,
+          lines.length * LINE_H,
+          routeLabels,
+        );
         item.label = labelBlock(
           lines,
-          layout.mx + nx * lift,
-          layout.my + ny * lift,
+          centre?.x ?? layout.mx,
+          centre?.y ?? layout.my,
         );
         placedText.push(item.label.box);
+        routeLabels.push(item.label.box);
       }
       continue;
     }
@@ -269,6 +303,7 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
         (el.y1 + el.y2) / 2 + ny * lift,
       );
       placedText.push(item.label.box);
+      routeLabels.push(item.label.box);
     } else if (
       (el.type === "rect" || el.type === "ellipse" || el.type === "polygon") &&
       el.label
@@ -290,9 +325,34 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
         i.box &&
         i.element.type !== "callout" &&
         i.element.type !== "connector" &&
+        i.element.type !== "line" &&
         !isInvisible(i.element),
     )
     .map((i) => i.box as BoardBox);
+  // Arrows and lines a callout must not sit on, as points along each.
+  const routePoints: { x: number; y: number }[] = [];
+  for (const i of items) {
+    const ends =
+      i.connector ??
+      (i.element.type === "line" && !isInvisible(i.element)
+        ? i.element
+        : undefined);
+    if (!ends) continue;
+    for (let k = 0; k <= ROUTE_SAMPLES; k++) {
+      const t = k / ROUTE_SAMPLES;
+      routePoints.push({
+        x: ends.x1 + (ends.x2 - ends.x1) * t,
+        y: ends.y1 + (ends.y2 - ends.y1) * t,
+      });
+    }
+  }
+  // A callout keeps a margin from the canvas edge.
+  const room: BoardBox = {
+    x: CALLOUT_MARGIN,
+    y: CALLOUT_MARGIN,
+    w: BOARD_CANVAS.width - 2 * CALLOUT_MARGIN,
+    h: BOARD_CANVAS.height - 2 * CALLOUT_MARGIN,
+  };
   for (const item of items) {
     const el = item.element;
     if (el.type !== "callout") continue;
@@ -305,38 +365,61 @@ export function layoutBoard(elements: readonly BoardElement[]): BoardLayout {
     let best: BoardBox | undefined;
     let bestScore = Infinity;
     search: for (const d of DISTANCES) {
-      for (const cand of candidates(tbox, tw, th, d)) {
-        let score =
-          tw * th -
-          overlapArea(cand, {
-            x: 0,
-            y: 0,
-            w: BOARD_CANVAS.width,
-            h: BOARD_CANVAS.height,
-          });
+      for (const cand of withinRoom(candidates(tbox, tw, th, d), room)) {
+        let score = tw * th - overlapArea(cand, room);
         for (const o of obstacles) score += overlapArea(cand, o);
         for (const t of placedText) score += overlapArea(cand, t);
+        for (const p of routePoints)
+          if (
+            p.x > cand.x - 3 &&
+            p.x < cand.x + cand.w + 3 &&
+            p.y > cand.y - 3 &&
+            p.y < cand.y + cand.h + 3
+          )
+            score += ROUTE_COST;
         if (score < bestScore) {
           best = cand;
           bestScore = score;
         }
-        if (score < 0.5 && insideCanvas(cand)) break search;
+        if (score < 0.5) break search;
       }
     }
     if (!best) continue;
     placedText.push(best);
-    const start = edgePoint(
-      target.element,
-      tbox,
-      best.x + best.w / 2,
-      best.y + best.h / 2,
-    );
-    const endX = Math.max(best.x, Math.min(start.x, best.x + best.w));
-    const endY = Math.max(best.y, Math.min(start.y, best.y + best.h));
+    // Text left of its target ends at the box's right edge, text right of it
+    // starts at the left edge, text above or below is centred: the edge
+    // facing the target is where the drawn text really is.
+    const anchor =
+      best.x + best.w <= tbox.x
+        ? "end"
+        : best.x >= tbox.x + tbox.w
+          ? "start"
+          : "middle";
+    // The estimated width runs wider than most drawn text, so the leader
+    // aims inside the part of the box the text surely covers, at the point
+    // nearest the target's centre, and starts on the target's edge facing it.
+    const sure = CALLOUT_SURE_W * best.w;
+    const sureX =
+      anchor === "end"
+        ? best.x + best.w - sure
+        : anchor === "middle"
+          ? best.x + (best.w - sure) / 2
+          : best.x;
+    const tcx = tbox.x + tbox.w / 2;
+    const tcy = tbox.y + tbox.h / 2;
+    const endX = Math.max(sureX, Math.min(tcx, sureX + sure));
+    const endY = Math.max(best.y, Math.min(tcy, best.y + best.h));
+    const start = edgePoint(target.element, tbox, endX, endY);
     item.box = best;
     item.callout = {
-      x: best.x,
+      x:
+        anchor === "end"
+          ? best.x + best.w
+          : anchor === "middle"
+            ? best.x + best.w / 2
+            : best.x,
       y: best.y + best.h / 2,
+      anchor,
       box: best,
       leader: { x1: start.x, y1: start.y, x2: endX, y2: endY },
     };
@@ -374,7 +457,7 @@ function paint(value: unknown, kind: "fill" | "stroke" | "text"): Paint {
   return {};
 }
 
-const hiddenIndexes = (
+const hiddenIds = (
   elements: readonly BoardElement[],
   step: number | undefined,
 ) => {
@@ -401,6 +484,17 @@ const hiddenIndexes = (
   }
   return hidden;
 };
+
+/** The elements the figure shows at a step: the same ones boardSvg draws, so
+ * the text version never names what the picture hides (a connector whose end
+ * is still hidden, a callout on a hidden element). */
+export function elementsAtStep(
+  elements: readonly BoardElement[],
+  step: number | undefined,
+): BoardElement[] {
+  const hidden = hiddenIds(elements, step);
+  return elements.filter((el) => !hidden.has(el.id));
+}
 
 const arrowAttrs = (arrow: string | undefined, markerId: string) => {
   const out: Record<string, string> = {};
@@ -597,7 +691,7 @@ function elementNodes(item: ItemLayout, markerId: string): ElementNodes {
             class: "board-callout-text",
             x: num(c.x),
             y: num(c.y),
-            "text-anchor": "start",
+            "text-anchor": c.anchor,
             "dominant-baseline": "middle",
             "font-size": num(FONT),
           },
@@ -679,7 +773,7 @@ export function boardSvg(
 ): LessonNode {
   const layout = layoutBoard(elements);
   const markerId = `${safeUid(opts.uid)}-arrow`;
-  const hidden = hiddenIndexes(elements, opts.step);
+  const hidden = hiddenIds(elements, opts.step);
   const highlight = new Set(opts.highlightIds ?? []);
   // Two passes: every element's shapes first, then every element's text, so
   // no line is ever drawn over text. Both groups of an element carry its
@@ -746,7 +840,10 @@ export function boardSvg(
               markerHeight: "9",
               refX: "8",
               refY: "4.5",
-              orient: "auto",
+              // One marker serves both ends: at the start of a line it is
+              // turned round, so a two-ended arrow reads <-----> rather
+              // than >----->.
+              orient: "auto-start-reverse",
               markerUnits: "userSpaceOnUse",
             },
             {
@@ -804,10 +901,10 @@ export function boardTextVersion(
     let line: string;
     switch (el.type) {
       case "rect":
-        line = `Box ${name(el, "(unlabelled)")}${where(el)}, ${Math.round(el.w)} by ${Math.round(el.h)}`;
+        line = `Box ${name(el, el.id)}${where(el)}, ${Math.round(el.w)} by ${Math.round(el.h)}`;
         break;
       case "ellipse":
-        line = `Ellipse ${name(el, "(unlabelled)")}${where(el)}`;
+        line = `Ellipse ${name(el, el.id)}${where(el)}`;
         break;
       case "line":
         line = `${el.arrow && el.arrow !== "none" ? "Arrow" : "Line"}${el.label ? ` "${el.label}"` : ""}${where(el)}`;
@@ -816,7 +913,7 @@ export function boardTextVersion(
         line = `Drawn path${where(el)}`;
         break;
       case "polygon":
-        line = `${el.closed === false ? "Open line" : "Shape"} ${name(el, "(unlabelled)")}${where(el)}`;
+        line = `${el.closed === false ? "Open line" : "Shape"} ${name(el, el.id)}${where(el)}`;
         break;
       case "text":
         line = `Text "${el.text}"${where(el)}`;

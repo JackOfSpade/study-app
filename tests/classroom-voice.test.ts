@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  VoiceRequestError,
-  createRecorder,
-  createVoiceClient,
-} from "../src/classroom-voice";
+import { VoiceRequestError, createVoiceClient } from "../src/classroom-voice";
 
 interface Call {
   url: string;
@@ -228,106 +224,22 @@ test("transcribe maps errors", async () => {
   );
 });
 
-// --- recorder ---------------------------------------------------------------
-
-function fakeMedia(supportedTypes: string[]) {
-  const stopped: string[] = [];
-  const tried: string[] = [];
-  const made: FakeRecorder[] = [];
-  const stream = {
-    getTracks: () => [
-      { stop: () => stopped.push("a") },
-      { stop: () => stopped.push("b") },
-    ],
-  } as unknown as MediaStream;
-  class FakeRecorder {
-    static isTypeSupported(type: string) {
-      tried.push(type);
-      return supportedTypes.includes(type);
-    }
-    state = "inactive";
-    mimeType: string;
-    ondataavailable: ((e: { data: Blob }) => void) | null = null;
-    onstop: (() => void) | null = null;
-    constructor(
-      public stream: MediaStream,
-      public options?: { mimeType?: string },
-    ) {
-      this.mimeType = options?.mimeType ?? "";
-      made.push(this);
-    }
-    start() {
-      this.state = "recording";
-    }
-    stop() {
-      this.state = "inactive";
-      this.ondataavailable?.({
-        data: new Blob(["abc"], { type: this.mimeType }),
-      });
-      this.onstop?.();
-    }
-  }
-  return {
-    stopped,
-    tried,
-    made,
-    deps: {
-      getUserMedia: async () => stream,
-      MediaRecorder: FakeRecorder as unknown as typeof MediaRecorder,
-    },
-  };
-}
-
-test("a recording starts, stops into a blob and releases the microphone", async () => {
-  const m = fakeMedia(["audio/webm", "audio/mp4"]);
-  const rec = createRecorder(m.deps);
-  assert.equal(rec.supported(), true);
-  assert.equal(rec.recording(), false);
-  await rec.start();
-  assert.equal(rec.recording(), true);
-  // The first supported type wins, in the listed order.
-  assert.deepEqual(m.tried, ["audio/webm;codecs=opus", "audio/webm"]);
-  assert.equal(m.made[0].options?.mimeType, "audio/webm");
-  const blob = await rec.stop();
-  assert.equal(blob.type, "audio/webm");
-  assert.equal(await blob.text(), "abc");
-  assert.deepEqual(m.stopped, ["a", "b"]);
-  assert.equal(rec.recording(), false);
-});
-
-test("the opus webm type is preferred when supported", async () => {
-  const m = fakeMedia(["audio/webm;codecs=opus", "audio/webm"]);
-  const rec = createRecorder(m.deps);
-  await rec.start();
-  assert.equal(m.made[0].options?.mimeType, "audio/webm;codecs=opus");
-  assert.equal((await rec.stop()).type, "audio/webm");
-});
-
-test("cancel stops the tracks and discards the recording", async () => {
-  const m = fakeMedia(["audio/webm"]);
-  const rec = createRecorder(m.deps);
-  await rec.start();
-  rec.cancel();
-  assert.deepEqual(m.stopped, ["a", "b"]);
-  assert.equal(rec.recording(), false);
-  await assert.rejects(rec.stop());
-  rec.cancel();
-});
-
-test("a recording stops itself after maxMs and still yields its blob", async () => {
-  const m = fakeMedia(["audio/webm"]);
-  const rec = createRecorder({ ...m.deps, maxMs: 5 });
-  await rec.start();
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(rec.recording(), false);
-  assert.deepEqual(m.stopped, ["a", "b"]);
-  assert.equal(await (await rec.stop()).text(), "abc");
-});
-
-test("the recorder is unsupported without MediaRecorder", async () => {
-  const rec = createRecorder({
-    getUserMedia: async () => ({}) as MediaStream,
+test("a speak after everyone left an aborted request starts a fresh one", async () => {
+  let n = 0;
+  const h = setup((call) => {
+    n++;
+    if (n > 1) return json(speakReply());
+    return new Promise<Response>((_, reject) => {
+      call.init?.signal?.addEventListener("abort", () =>
+        reject(new DOMException("aborted", "AbortError")),
+      );
+    });
   });
-  assert.equal(rec.supported(), false);
-  await assert.rejects(rec.start());
+  const controller = new AbortController();
+  const first = h.client.speak("hi", controller.signal);
+  controller.abort();
+  await assert.rejects(first);
+  const second = await h.client.speak("hi");
+  assert.equal(second.mediaType, "audio/mpeg");
+  assert.equal(h.calls.length, 2);
 });

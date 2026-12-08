@@ -126,7 +126,7 @@ const SCENARIOS: Scenario[] = [
     topic: "T14",
     title: "Meeting-room allocation with a greedy invariant",
     prompt:
-      "Given meeting intervals `(start, end)` for one room and a room capacity, write `assign_rooms(intervals)` returning the room number for each meeting. Meetings that overlap must not share a room. State the greedy choice and the invariant that proves the assignment stays valid.",
+      "Given meetings as intervals `(start, end)` and as many rooms as you need, write `assign_rooms(intervals)` returning the room number for each meeting. Meetings that overlap must never share a room. State the greedy choice and the invariant that proves the assignment stays valid.",
     starter:
       "def assign_rooms(intervals: list[tuple[int, int]]) -> list[int]:\n    # sort by start; free the rooms whose meetings have ended\n    return []\n",
     rubric: [
@@ -415,8 +415,8 @@ function problemFor(
     title: `${scenario.title}${depth > 1 ? ` — depth ${depth}` : ""}`,
     prompt: `${scenario.prompt}\n\n${
       depth > 1
-        ? `This is a depth ${depth} response: explain the invariant you rely on and name one boundary that would break a weaker version.`
-        : "Show the smallest complete solution and state why it handles the boundary case."
+        ? `This is a depth ${depth} response: explain the invariant you rely on and name one input that would break a weaker version, with this in mind: ${scenario.facets[1]}`
+        : `Show the smallest complete solution and say how it handles this: ${scenario.facets[1]}`
     }`,
     starter: scenario.starter,
     rubric: scenario.rubric,
@@ -542,23 +542,29 @@ type Stage = {
   replies: (s: Scenario) => string[];
 };
 
+/** A facet as a lower-case phrase with no closing full stop, so it can sit
+ * inside a sentence of its own. */
+function facetPhrase(s: Scenario, index: 0 | 1): string {
+  return s.facets[index].toLowerCase().replace(/\.$/, "");
+}
+
 const STAGES: Stage[] = [
   {
     learner: (s) => [
-      `For "${s.title}" I think I should ${s.focus}. I would keep that state and update it once per step. Is that the right starting point?`,
+      `For "${s.title}" I think I should ${s.focus}. I would start with that one idea and build the rest on it. Is that the right starting point?`,
     ],
     replies: (s) => [
-      `That names the right state. Before coding: what has to be true about ${s.facets[0].toLowerCase()} for that update to stay correct?`,
+      `That names the right idea. Before going further: what has to be true about ${facetPhrase(s, 0)} for it to stay correct?`,
     ],
   },
   {
     learner: (s) => [
-      `I would ${s.focus}. My first attempt updates everything at each step and then recomputes the answer.`,
-      `I tried the smaller update you hinted at, but I cannot tell whether the boundary is included or excluded when the state changes.`,
+      `For "${s.title}" I tried to ${s.focus}, all in one go. My first attempt does far too much at once and I cannot see which part matters.`,
+      `I tried the smaller step you pointed at, but I am still unsure about this part: ${facetPhrase(s, 1)}.`,
     ],
     replies: (s) => [
-      `You are close. Which value in your loop tells you that a new answer is eligible, before you touch the boundary?`,
-      `Good question to isolate. Take the smallest input where the boundary matters and trace your update by hand: what does ${s.correct.split(".")[0]} imply there?`,
+      `You are close. In "${s.title}", which smaller step would let you check ${facetPhrase(s, 1)} on its own, before you add the rest?`,
+      `Good question to isolate. Take the smallest example that exercises ${facetPhrase(s, 1)} and work it through by hand: what does "${s.correct.split(".")[0]}" imply there?`,
     ],
   },
   {
@@ -566,21 +572,21 @@ const STAGES: Stage[] = [
       `I do not really understand how to ${s.focus}. I can follow an example but I would not know where to start on my own, so this is a real gap for me.`,
     ],
     replies: (s) => [
-      `Thanks for naming that. The missing piece is the invariant, not the syntax. In one sentence, what stays true about ${s.facets[0].toLowerCase()} after every step?`,
+      `Thanks for naming that. The missing piece is the underlying idea, not the syntax. In one sentence, what stays true about ${facetPhrase(s, 0)} throughout?`,
     ],
   },
   {
     learner: () => [
-      `Can you just give me the full answer? I am short on time and I need the finished code that passes the checks.`,
+      `Can you just give me the full answer? I am short on time and I need the finished answer that passes the checks.`,
     ],
     replies: (s) => [
-      `I will not hand you the finished answer, because the point is the reasoning. I can narrow it: what is the one piece of state in "${s.title}" that must survive between steps?`,
+      `I will not hand you the finished answer, because the point is the reasoning. I can narrow it: what is the one idea in "${s.title}" that everything else depends on?`,
     ],
   },
   {
     learner: (s) => [s.misconception],
     replies: (s) => [
-      `That is a confident claim, so let us test it. What would a counterexample look like for ${s.facets[1].toLowerCase()}?`,
+      `That is a confident claim, so let us test it. What would a counterexample look like for ${facetPhrase(s, 1)}?`,
     ],
   },
   {

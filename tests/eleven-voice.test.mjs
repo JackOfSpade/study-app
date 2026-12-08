@@ -189,7 +189,7 @@ test("speak builds the request, maps the alignment and caches", async () => {
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     text: "hi",
     model_id: TTS_MODEL,
-    voice_settings: { stability: 0.55, similarity_boost: 0.75, speed: 0.95 },
+    voice_settings: { stability: 0.55, similarity_boost: 0.75, speed: 0.88 },
   });
   assert.deepEqual(await voice.speak("hi"), result);
   assert.equal(calls.length, 1);

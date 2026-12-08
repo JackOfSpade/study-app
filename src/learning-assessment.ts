@@ -1,3 +1,4 @@
+import { withoutUndrawnAssessment } from "../scripts/lib/board-answer.mjs";
 import { isProvider } from "./model";
 import { bridgeRequest, isInterruption, status } from "./bridge-client";
 import { evidencePacket, syncLearningView } from "./curriculum";
@@ -200,7 +201,7 @@ async function runAssessment(
       >
     >("assess", payload, attachments.length ? { attachments } : undefined);
     checkSnapshot();
-    a.findings = response.findings;
+    a.findings = withoutUndrawnAssessment(payload, response).findings;
     a.historicalMappings = response.historicalMappings;
     a.visitOutcome = response.visitOutcome;
     a.scopeReviews = response.scopeReviews;

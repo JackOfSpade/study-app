@@ -89,7 +89,7 @@ test("live generation payload carries the minimal concrete problem policy and ke
     // Earlier policy remains intact; refinements are appended.
     assert.match(
       policy,
-      /prompt and the part on screen together must supply.*without using the chat/,
+      /prompt, its figure \(when it has one\) and the part on screen together must supply.*without using the chat/,
     );
     assert.match(
       policy,
@@ -167,7 +167,7 @@ test("generate instructions require minimal concrete problems with unchanged con
   );
   assert.match(
     job.instructions,
-    /prompt together with the part on screen, must stand on its own/,
+    /prompt together with its figure \(when it has one\) and the part on screen, must stand on its own/,
   );
   assert.doesNotMatch(job.instructions, /establishes the most at once/);
 });
@@ -400,7 +400,7 @@ test("a question has no total time limit, but each part does", () => {
     // Short reading.
     /a few terse facts, only those a correct answer turns on/,
     /the prompt never previews, lists or defines what the parts ask/,
-    /If removing a sentence, list or code block would change no part's correct answer, remove it/,
+    /Cut any sentence, list or code block whose removal changes no part's answer; draw facts with a shape/,
     // One of each kind.
     /ask about one item of a kind \(the most revealing, or the learner's pick\) and one of each different kind, no more/,
     /A scope listing several kinds does not oblige one per entry/,
@@ -414,7 +414,7 @@ test("a question has no total time limit, but each part does", () => {
     /never the same point restated, turned round \(why the rejected option fails\) or already guaranteed by an earlier answer/,
     /An ask to audit the learner's own answer[^.]*kept only when the objective assesses that judgement, and then as its own last part/,
     // Answer check.
-    /answer each part yourself, as the learner would, from prompt and that part alone, and make sure its words ask for the answer the rubric expects/,
+    /answer each part as the learner would, from prompt, figure and that part alone, and make sure its words ask for the answer the rubric expects/,
     /a phrase with two readings[^.]*names the one meant/,
     /never presumes an earlier verdict/,
     /An ask claiming exactly one of something \('the bug'\) must be true/,

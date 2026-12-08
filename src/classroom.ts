@@ -16,6 +16,7 @@ import {
   CLASSROOM_METHODS,
   normalizeDeck,
   normalizeTeacherReply,
+  parseScript,
 } from "../scripts/lib/classroom-schema.mjs";
 import type { AttemptRecord } from "./attempt-record";
 import type {
@@ -130,6 +131,37 @@ export function failedSinceClass(
   return Date.parse(failedAt) > Date.parse(taughtAt);
 }
 
+/** What a regenerated class is told about the class it replaces, so the new
+ * one can open, flow and be titled differently. */
+export interface PreviousClass {
+  title: string;
+  /** The opening slide's narration, without its marks. */
+  opening: string;
+  /** Every slide title, in order. */
+  outline: string[];
+}
+
+/** Longest opening narration sent back with a regeneration request. */
+const PREVIOUS_OPENING_MAX = 600;
+
+/** The `previousClass` field for a class that is being replaced. */
+export function previousClassOf(deck: ClassroomDeck): PreviousClass {
+  let opening = "";
+  const first = deck.slides[0];
+  if (first) {
+    try {
+      opening = parseScript(first.script).spoken;
+    } catch {
+      opening = first.script.replace(/\[\[[^\]]*\]\]/g, " ");
+    }
+  }
+  return {
+    title: deck.title,
+    opening: opening.replace(/\s+/g, " ").trim().slice(0, PREVIOUS_OPENING_MAX),
+    outline: deck.slides.map((s) => s.title),
+  };
+}
+
 /** The `classroom` request, as docs/CLASSROOM.md gives it. The learner's own
  * words and the tutor's profile are optional; the legacy rating is sent only
  * when there is no profile. */
@@ -138,7 +170,7 @@ export function classroomPayload(
   rating: Rating | undefined,
   requestId: string,
   curriculum: string,
-  previousTitle?: string,
+  previousClass?: PreviousClass,
   learner: {
     words?: string;
     profile?: TopicProfile;
@@ -182,7 +214,7 @@ export function classroomPayload(
     ...(learner.words ? { learnerWords: learner.words } : {}),
     ...(learner.profile ? { learnerProfile: learner.profile } : {}),
     ...(learner.style ? { learnerStyle: learner.style } : {}),
-    ...(previousTitle !== undefined ? { previousTitle } : {}),
+    ...(previousClass !== undefined ? { previousClass } : {}),
     classroomPolicy: CLASSROOM_POLICY,
     curriculum,
   };
@@ -698,9 +730,9 @@ export function createClassroom(host: ClassroomHost) {
         }),
       );
     tools.appendChild(
-      button("New class", "classroom-action", () => {
+      button("Regenerate class", "classroom-action", () => {
         const m = ++seq;
-        void generate(t, rating, deck.title, m);
+        void generate(t, rating, previousClassOf(deck), m);
       }),
     );
     if (isDevServer())
@@ -845,7 +877,7 @@ export function createClassroom(host: ClassroomHost) {
   async function generate(
     t: ClassroomTopic,
     rate: Rating | undefined,
-    previousTitle: string | undefined,
+    previous: PreviousClass | undefined,
     mine: number,
     lead?: string,
   ) {
@@ -872,14 +904,29 @@ export function createClassroom(host: ClassroomHost) {
     }
     if (mine !== seq) return;
     await save(base);
-    if (mine !== seq) return;
+    // A run given up after its pending record is written (the classroom was
+    // closed, or the learner started another run) puts back the class it was
+    // replacing, so Regenerate followed by Close never loses the old class.
+    // Only while the topic still holds this run's own pending record: a newer
+    // run's record is never overwritten.
+    const abandon = async () => {
+      if (!replaced) return;
+      try {
+        const stored = await host.store.deck(base.key);
+        if (stored?.state === "pending" && stored.requestId === requestId)
+          await save(replaced);
+      } catch (error) {
+        host.log("classroom-read-failed", String(error));
+      }
+    };
+    if (mine !== seq) return void abandon();
     let methodsTried: string[] = [];
     try {
       methodsTried = (await host.store.methodsTried?.(topicKey(t))) ?? [];
     } catch (error) {
       host.log("classroom-methods-read-failed", String(error));
     }
-    if (mine !== seq) return;
+    if (mine !== seq) return void abandon();
     let deck: ClassroomDeck;
     try {
       const reply = await host.request(
@@ -889,7 +936,7 @@ export function createClassroom(host: ClassroomHost) {
           rate,
           requestId,
           host.curriculum(t.track),
-          previousTitle,
+          previous,
           learner,
           {
             attemptRecord: host.attemptRecord?.(t),
@@ -903,7 +950,7 @@ export function createClassroom(host: ClassroomHost) {
           },
         },
       );
-      if (mine !== seq) return;
+      if (mine !== seq) return void abandon();
       prep.checking();
       deck = acceptDeck(reply, requestId);
       deck = await drawFigures(deck, prep, mine, base.key);
@@ -913,7 +960,7 @@ export function createClassroom(host: ClassroomHost) {
         return;
       }
     } catch (error) {
-      if (mine !== seq) return;
+      if (mine !== seq) return void abandon();
       const text =
         error instanceof Error && error.message
           ? error.message.slice(0, 300)
@@ -931,7 +978,7 @@ export function createClassroom(host: ClassroomHost) {
           label: "Retry",
           run: () => {
             const m = ++seq;
-            void generate(t, rate, previousTitle, m, lead);
+            void generate(t, rate, previous, m, lead);
           },
         },
         { label: "Close", run: close },
@@ -945,6 +992,7 @@ export function createClassroom(host: ClassroomHost) {
     const superseded = () => {
       if (mine === seq) return false;
       releasePictures(deck);
+      void abandon();
       return true;
     };
     const detours = classDetours(deck, topicKey(t), host.pathTopics?.());
@@ -1092,8 +1140,10 @@ export function createClassroom(host: ClassroomHost) {
         void readNote(t, mine, () => host.intake.answer(t, words));
       }),
       button("Skip question", "classroom-action", () => {
+        // A second click takes a newer turn, so only the last one goes on.
+        const m = ++seq;
         void host.intake.answer(t, undefined).then(() => {
-          if (mine === seq) void generate(t, rating, undefined, mine, summary);
+          if (m === seq) void generate(t, rating, undefined, m, summary);
         });
       }),
     );
@@ -1122,13 +1172,13 @@ export function createClassroom(host: ClassroomHost) {
     }
     if (mine !== seq) return;
     // A failure newer than the stored class means it did not work: write a
-    // new class (with a different title) instead of replaying it.
+    // new class (different from the stored one) instead of replaying it.
     if (
       existing?.state === "ready" &&
       existing.deck &&
       failedSinceClass(host.attemptRecord?.(t), existing)
     ) {
-      await generate(t, rating, existing.deck.title, mine);
+      await generate(t, rating, previousClassOf(existing.deck), mine);
       return;
     }
     if (existing?.state === "ready" && existing.deck) {

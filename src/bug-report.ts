@@ -296,8 +296,10 @@ export function mountBugReport({ collect, log }: Wiring) {
             "error",
           );
         } else {
-          const copied = await navigator.clipboard
-            .writeText(fallback)
+          // writeText throws at once where there is no clipboard (an
+          // insecure page), so it starts inside a promise.
+          const copied = await Promise.resolve()
+            .then(() => navigator.clipboard.writeText(fallback))
             .then(() => true)
             .catch(() => false);
           if (!copied) downloadReport(fallback);

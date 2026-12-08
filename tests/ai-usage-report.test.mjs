@@ -168,3 +168,12 @@ test("the plain-text report is an aligned table with a totals line", () => {
     "1 calls across 1 group(s) in 1 file(s); 1 malformed line(s)",
   );
 });
+
+test("an even count reports the true median as p50", () => {
+  const rows = [100, 400, 200, 300].map((durationMs) =>
+    row({ attempt: 0, outcome: "accepted", durationMs, costUsd: 0.1 }),
+  );
+  const [group] = summarizeUsage(rows).summary;
+  assert.equal(group.p50DurationMs, 250);
+  assert.equal(group.p95DurationMs, 400);
+});

@@ -15,5 +15,9 @@ export declare function safeSvg(value: unknown): string | null;
  * or null when it is not safe or not parsable. */
 export declare function parseSvg(svg: string): SvgNode | null;
 
+/** Undefined when safeSvg accepts the value, else one short reason naming the
+ * first element or attribute refused (never a value or text). */
+export declare function svgProblem(value: unknown): string | undefined;
+
 /** The plain text of title, desc, text and tspan, joined with spaces. */
 export declare function svgText(svg: string): string;

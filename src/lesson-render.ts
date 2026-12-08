@@ -38,7 +38,7 @@ import { markdownToHtml } from "./markdown";
 
 export type { LessonNode } from "./lesson-figures";
 
-export const LESSON_NOTICE =
+const LESSON_NOTICE =
   "Written by AI and may contain errors. Reading it gives no credit: this gap stays open until a question shows you have it.";
 
 // ---------------------------------------------------------------------------
@@ -69,7 +69,7 @@ const HTML_ATTRS = new Set([
   "decoding",
 ]);
 export const SVG_ATTRS: ReadonlySet<string> = new Set(
-  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end marker-start rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits fill stroke stroke-width stroke-dasharray opacity font-size font-weight stroke-linecap stroke-linejoin fill-opacity stroke-opacity font-family marker-mid offset stop-color stop-opacity gradientUnits preserveAspectRatio dx dy rotate".split(
+  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end marker-start rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits fill stroke stroke-width stroke-dasharray opacity font-size font-weight stroke-linecap stroke-linejoin fill-opacity stroke-opacity font-family marker-mid offset stop-color stop-opacity gradientUnits preserveAspectRatio dx dy rotate font-style fill-rule clip-rule stroke-miterlimit stroke-dashoffset letter-spacing text-decoration gradientTransform".split(
     " ",
   ),
 );
@@ -215,7 +215,7 @@ const CALLOUTS: Record<string, { label: string; cls: string }> = {
 };
 
 /** Recall's comparison unlocks once the learner has written enough to compare. */
-export const recallReady = (text: string) => text.trim().length >= MIN_RECALL;
+const recallReady = (text: string) => text.trim().length >= MIN_RECALL;
 
 /** What a predict block shows once an option is chosen. Words are neutral. */
 export function predictOutcome(
@@ -901,6 +901,24 @@ class StepsView {
   }
 }
 
+/** Left and right arrows step the step-through figure the key was pressed in.
+ * Says whether the key was used. */
+function stepOnKey(raw: Event, steps: Map<Element, StepsView>): boolean {
+  const event = raw as KeyboardEvent;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
+    return false;
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return false;
+  const target = event.target instanceof Element ? event.target : null;
+  // The code panel scrolls sideways with the arrow keys; leave them to it.
+  if (target?.closest(".lesson-pre, textarea, input")) return false;
+  const figure = target?.closest("figure.lesson-steps");
+  const view = figure ? steps.get(figure) : undefined;
+  if (!view) return false;
+  event.preventDefault();
+  view.step(event.key === "ArrowRight" ? 1 : -1);
+  return true;
+}
+
 /** Mounts the lesson once. After this every interaction edits existing nodes:
  * the app repaints often, and a rebuild would lose scroll, focus and selection. */
 export function mountLesson(
@@ -1045,20 +1063,7 @@ export function mountLesson(
     if (parts.hint) parts.hint.hidden = ready;
     if (parts.compare && !parts.compare.hidden) setText(parts.written, value);
   };
-  const onKey = (raw: Event) => {
-    const event = raw as KeyboardEvent;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-      return;
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const target = event.target instanceof Element ? event.target : null;
-    // The code panel scrolls sideways with the arrow keys; leave them to it.
-    if (target?.closest(".lesson-pre, textarea, input")) return;
-    const figure = target?.closest("figure.lesson-steps");
-    const view = figure ? steps.get(figure) : undefined;
-    if (!view) return;
-    event.preventDefault();
-    view.step(event.key === "ArrowRight" ? 1 : -1);
-  };
+  const onKey = (event: Event) => void stepOnKey(event, steps);
 
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
@@ -1146,19 +1151,8 @@ export function mountBlocks(
     else if (hit.on === "step-next") view?.step(1);
     else if (hit.on === "step-reset") view?.go(0);
   };
-  const onKey = (raw: Event) => {
-    const event = raw as KeyboardEvent;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
-      return;
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (target?.closest(".lesson-pre, textarea, input")) return;
-    const figure = target?.closest("figure.lesson-steps");
-    const view = figure ? steps.get(figure) : undefined;
-    if (!view) return;
-    event.preventDefault();
-    event.stopPropagation();
-    view.step(event.key === "ArrowRight" ? 1 : -1);
+  const onKey = (event: Event) => {
+    if (stepOnKey(event, steps)) event.stopPropagation();
   };
   container.addEventListener("click", onClick);
   container.addEventListener("keydown", onKey);

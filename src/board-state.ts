@@ -15,6 +15,7 @@ import type {
   BoardDrawing,
   BoardElement,
 } from "../scripts/lib/board-schema.mjs";
+import { stagedParts } from "../scripts/lib/question-parts.mjs";
 import type { Encounter } from "./model";
 import { openPart, openPartSince } from "./question-parts";
 
@@ -117,6 +118,34 @@ export function partHasDrawing(
       m.drawing !== undefined &&
       (since === undefined || m.seq > since),
   );
+}
+
+/** For each part that must be answered with a drawing, whether a learner
+ * message written with that part on screen carries one, among `messages`
+ * (the conversation up to an assessment's cutoff). Undefined when no part
+ * asks for a drawing. Part n's messages follow partsDone[n-2] up to and
+ * including partsDone[n-1]; a question shown whole is part 1. */
+export function drawingAnswers(
+  e: Pick<Answering, "problem" | "partsDone">,
+  messages: Answering["tutor"],
+): { part: number; drawn: boolean }[] | undefined {
+  const parts = e.problem?.drawingParts;
+  if (!parts?.length) return undefined;
+  const ends = stagedParts(e.problem) ? (e.partsDone ?? []) : [];
+  return parts.map((part) => {
+    const after = ends[part - 2];
+    const until = ends[part - 1];
+    return {
+      part,
+      drawn: messages.some(
+        (m) =>
+          m.kind === "human" &&
+          m.drawing !== undefined &&
+          (after === undefined || m.seq > after) &&
+          (until === undefined || m.seq <= until),
+      ),
+    };
+  });
 }
 
 /** A message's text for the history: the words, then the drawing's description. */

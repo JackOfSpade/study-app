@@ -150,8 +150,9 @@ export const TERMINAL_DIALOGUE_FORMAT = {
       },
     ],
     signal: {
-      fluency: "fluent|partial|guessing|declared-gap",
-      note: "how the latest answer was given",
+      fluency:
+        "fluent|partial|guessing|declared-gap: how the learner reached the answer you are judging. fluent: correct and assured with no nudge, hint or step from you since this part opened; partial: correct only in part, or reached after such help; guessing: unsure or unsupported; declared-gap: they said they do not know it",
+      note: "the evidence for that rating",
     },
   },
 } as const;
@@ -257,17 +258,20 @@ export const encounterProbeContract = (
 export { FEEDBACK_LIMIT };
 /**
  * The feedback recorded on the submission when the question is closed on a
- * declared gap. It always fits the completion verdict's bound: the gap list
- * shrinks first, then the tail of the tutor's reply. The reply itself is
- * delivered whole as the tutor message; only this record is bounded.
+ * gap: one the learner declared, or, with `undrawn`, a part that had to be
+ * answered with a drawing and the learner chose not to draw. It always fits
+ * the completion verdict's bound: the gap list shrinks first, then the tail
+ * of the tutor's reply. The reply itself is delivered whole as the tutor
+ * message; only this record is bounded.
  */
 export function concessionFeedback(
   gapDescriptions: string[],
   text: string,
   limit = FEEDBACK_LIMIT,
+  undrawn = false,
 ) {
   const head = (list: string) =>
-    `Question closed on a declared knowledge gap (${list}). Recorded for later study; no mastery claimed.`;
+    `${undrawn ? "Question closed without the drawing it asked for" : "Question closed on a declared knowledge gap"} (${list}). Recorded for later study; no mastery claimed.`;
   const full = gapDescriptions.length
     ? gapDescriptions.join("; ")
     : "recorded earlier";

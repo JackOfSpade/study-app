@@ -278,3 +278,15 @@ test("rowsFromText reads a raw reply, a fenced reply and a jsonl file", () => {
   ].join("\n");
   assert.equal(rowsFromText(lines, "results.jsonl").length, 2);
 });
+
+test("summarize gives the true median pace over an even number of steps", () => {
+  // The pace median was nearest-rank (the lower middle value), not the mean
+  // of the two middle values.
+  const slow = goodDeck();
+  const fast = goodDeck();
+  fast.slides[1].script = `${say(5)} [[show 0]] ${say(28)} [[show 1]] ${say(3)}`;
+  const rows = [deckMetrics(slow), deckMetrics(fast)];
+  const [a, b] = rows.map((row: J) => row.codeSteps[0].wordsPerChar);
+  assert.notEqual(a, b);
+  assert.equal(summarize(rows).wordsPerChar.median, (a + b) / 2);
+});

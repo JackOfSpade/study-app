@@ -34,6 +34,8 @@ export interface Speaker {
   pause(): void;
   time(): number;
   onEnded(cb: () => void): void;
+  /** The learner's playback speed, when the speaker has one. */
+  rate?(): number;
 }
 
 export interface CaptionWord {
@@ -163,12 +165,22 @@ export interface Player {
 export const VOICE_NOTICE =
   "The voice is unavailable; the class continues without it.";
 export const TEACHER_ERROR = "The teacher could not answer. Try again.";
-export const SEND_ERROR =
-  "That message was not sent. It is back in the box: try again.";
 export const TICK_MS = 100;
 /** Most look-ahead narration requests allowed in flight at once. */
 const MAX_WARMING = 3;
-export const ADVANCE_MS = 600;
+/** The pause after a slide before the next one starts, at speed 1: a short
+ * beat to let a spoken idea land, longer when the slide put code or figures
+ * on screen to take in. Lecture research favours purposeful pauses at logical
+ * breaks (the checks are the long, active ones), not long silent gaps, so
+ * this stays a few seconds at most. */
+export const SETTLE_MS = { base: 1200, perBlock: 500, blocks: 3 } as const;
+
+/** The pause after slide narration ends, in ms, at playback `rate`. */
+export function settleMs(blockCount: number, rate = 1): number {
+  const blocks = Math.min(Math.max(0, blockCount), SETTLE_MS.blocks);
+  const ms = SETTLE_MS.base + blocks * SETTLE_MS.perBlock;
+  return Math.round(ms / (rate > 0 ? rate : 1));
+}
 
 /** The words of the sentence being said at `t`, marked said, now or next. */
 export function captionWords(
@@ -271,10 +283,15 @@ export function createPlayer(deps: PlayerDeps): Player {
   const { deck, speaker } = deps;
   const count = deck.slides.length;
   const log = (type: string, data?: unknown) => deps.log?.(type, data);
+  // A saved position that is missing, NaN or out of range starts at a slide.
+  const startAt = Math.max(
+    0,
+    Math.min(count - 1, Math.trunc(deps.startSlide || 0)),
+  );
   const durations = deck.slides.map((s) => estimateDuration(s.script));
   const st: PlayerState = {
     phase: "loading",
-    slide: Math.max(0, Math.min(count - 1, Math.trunc(deps.startSlide ?? 0))),
+    slide: startAt,
     slideCount: count,
     time: 0,
     slideDurations: durations,
@@ -331,7 +348,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       slideDurations: [...durations],
       // Read from the current clip on every snapshot, so a new clip, the
       // silent rebase and a slide change are all reflected at once.
-      revealAt: deck.slides[st.slide].blocks.map(
+      revealAt: (deck.slides[st.slide]?.blocks ?? []).map(
         (_, block) => slideClip?.reveal.get(block) ?? null,
       ),
       narrationEnd: slideClip?.duration ?? durations[st.slide] ?? 0,
@@ -582,11 +599,14 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   function armAdvance() {
     advanceDue = true;
-    autoId = deps.setTimer(() => {
-      autoId = undefined;
-      advanceDue = false;
-      void advance();
-    }, ADVANCE_MS);
+    autoId = deps.setTimer(
+      () => {
+        autoId = undefined;
+        advanceDue = false;
+        void advance();
+      },
+      settleMs(deck.slides[st.slide]?.blocks.length ?? 0, speaker.rate?.()),
+    );
   }
 
   function slideEnded() {
@@ -1317,7 +1337,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   prefetch(st.slide + 1);
 
   return {
-    start: () => goTo(deps.startSlide ?? 0),
+    start: () => goTo(startAt),
     pause,
     resume,
     togglePause() {

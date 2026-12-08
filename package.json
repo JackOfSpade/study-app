@@ -23,6 +23,7 @@
     "ai:ladder": "node scripts/ai-ladder.mjs",
     "ai:judge": "node scripts/ai-judge.mjs",
     "ai:judge-classroom": "node scripts/ai-capture/judge-classroom.mjs",
+    "ai:triage": "node scripts/ai-triage.mjs",
     "bridge:status": "node scripts/bridge-service.mjs status",
     "bridge:stop": "node scripts/bridge-service.mjs stop"
   },

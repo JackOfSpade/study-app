@@ -301,3 +301,123 @@ test("a lesson-chat reply is accepted or refused on its own small contract", () 
     payload: { requestId: "c1", sectionIds: "idea" },
   });
 });
+
+test("a lesson board may place values with bars; an axis drawn by hand is sent back", () => {
+  const answer = lessonAnswer();
+  answer.lesson.sections[1].blocks.push({
+    kind: "board",
+    alt: "Two trains on one timeline.",
+    change: {
+      ops: [
+        {
+          op: "bars",
+          id: "t",
+          rows: [
+            {
+              id: "p1",
+              label: "P1",
+              spans: [{ start: 0, end: 30, label: "A" }],
+            },
+            {
+              id: "p2",
+              label: "P2",
+              spans: [{ start: 5, end: 15, label: "B" }],
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.doesNotThrow(() =>
+    validateAnswer(lessonJob(), answer, { final: false }),
+  );
+  const hand = lessonAnswer();
+  hand.lesson.sections[1].blocks.push({
+    kind: "board",
+    alt: "Two trains on one timeline.",
+    change: {
+      ops: [
+        {
+          op: "add",
+          elements: [
+            { id: "axis", type: "line", x1: 100, y1: 350, x2: 900, y2: 350 },
+            {
+              id: "t0",
+              type: "text",
+              x: 100,
+              y: 372,
+              text: "0",
+              anchor: "middle",
+            },
+            {
+              id: "t15",
+              type: "text",
+              x: 500,
+              y: 372,
+              text: "15",
+              anchor: "middle",
+            },
+            {
+              id: "t30",
+              type: "text",
+              x: 900,
+              y: 372,
+              text: "30",
+              anchor: "middle",
+            },
+          ],
+        },
+      ],
+    },
+  });
+  assert.throws(
+    () => validateAnswer(lessonJob(), hand, { final: false }),
+    /set out by hand along line axis/,
+  );
+  assert.doesNotThrow(() => validateAnswer(lessonJob(), hand, { final: true }));
+});
+
+test("a lesson board whose box labels are cut off is sent back, except on the last try", () => {
+  const withBoard = (label: string): J => {
+    const answer = lessonAnswer();
+    answer.lesson.sections[1].blocks.push({
+      kind: "board",
+      alt: "Two heaps feed the median.",
+      change: {
+        ops: [
+          {
+            op: "boxes",
+            id: "heaps",
+            nodes: [
+              { id: "median", label, col: 2, row: 0 },
+              { id: "low", label: "low: 5", col: 1, row: 1 },
+            ],
+            edges: [{ from: "low", to: "median" }],
+          },
+        ],
+      },
+    });
+    return answer;
+  };
+  const long = withBoard("median = (5 + 8) / 2 = 6.5, the two roots");
+  assert.throws(
+    () => validateAnswer(lessonJob(), long, { final: false }),
+    /board figure cannot be read: the board idea\/1: the label of rect heaps\.median[\s\S]*Keep the board and what it shows/,
+  );
+  // The last try keeps the lesson; a caller without attempts gets no lint.
+  assert.doesNotThrow(() => validateAnswer(lessonJob(), long, { final: true }));
+  assert.doesNotThrow(() => validateAnswer(lessonJob(), long));
+  assert.doesNotThrow(() =>
+    validateAnswer(lessonJob(), withBoard("median 6.5"), { final: false }),
+  );
+  // A board the app would drop is sent back too, with its label faults.
+  const longAlt = withBoard("median = (5 + 8) / 2 = 6.5, the two roots");
+  longAlt.lesson.sections[1].blocks[1].alt = "x".repeat(241);
+  assert.throws(
+    () => validateAnswer(lessonJob(), longAlt, { final: false }),
+    /idea\/1 is dropped \(board alt must be 1-240 characters\); the board idea\/1: the label/,
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(lessonJob(), longAlt, { final: true }),
+  );
+});

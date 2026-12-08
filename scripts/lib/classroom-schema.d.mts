@@ -13,8 +13,8 @@ import type {
 } from "./lesson-schema.mjs";
 
 /** A slide's code block. With `builds: true` it is the next version of the
- * previous code block on the slide (same language) and only the changed part
- * is typed. */
+ * previous code block on the slide (same language): it replaces it, and only
+ * its new lines are revealed, one at a time. */
 export type SlideCodeBlock = CodeBlock & { builds?: true };
 
 /** The lesson block kinds a slide may show. */
@@ -247,6 +247,10 @@ export declare function normalizeTeacherReply(
   value: unknown,
   kind: "question" | "check",
 ): TeacherReply;
+
+/** Code written as symbols in a reply that is spoken aloud (a backtick, a code
+ * operator, an empty [] or {}, a call such as size(null)), each once. */
+export declare function spokenCodeSlips(text: string): string[];
 
 /** A deck's narration and shown text as plain text, for a turn request. */
 export declare function slidePlainText(

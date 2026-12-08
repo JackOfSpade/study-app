@@ -106,7 +106,7 @@ function bubbleWithDrawing(bubble: string, thumb: string): string {
 
 /** The line after a tutor message whose reply changed the board, with a
  * button that shows that version. */
-export function boardMarker(e: Encounter, m: Message): string {
+function boardMarker(e: Encounter, m: Message): string {
   if (m.kind !== "tutor") return "";
   const change = e.board?.changes.find((c) => c.messageId === m.id);
   if (!change) return "";

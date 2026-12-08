@@ -1,172 +1,64 @@
 /**
- * Pure helpers for the classroom view: how much of a code block has been
- * typed at a given time, which part of it changes from an earlier block, and
- * the arithmetic of the whole-class timeline. No DOM. See docs/CLASSROOM.md.
+ * Pure helpers for the classroom view: how many lines of a code block are
+ * revealed at a given time, which lines are new against the block it builds
+ * on, and the arithmetic of the whole-class timeline. No DOM. See
+ * docs/CLASSROOM.md.
  */
 
 // ---------------------------------------------------------------------------
-// Typing code in step with the voice
+// Revealing code in step with the voice
 // ---------------------------------------------------------------------------
 
 /** The share of a block's span after which all of its code is on screen. */
-export const TYPING_DONE = 0.9;
+export const REVEAL_DONE = 0.9;
 
-const WORD_CHAR = /[\p{L}\p{N}_]/u;
-const isWordChar = (char: string | undefined): boolean =>
-  typeof char === "string" && char !== "" && WORD_CHAR.test(char);
-
-/** How far back an insertion is looked at for a better place to type it. */
-const INSERT_SHIFT_MAX = 400;
-
-/** How good a place `at` in `a` is for typing `text` in: 0 the end of a line
- * (Enter, then the new lines), 1 the start of a line with whole lines typed
- * above it, 2 anywhere not inside a word, 3 inside a word. */
-function insertRank(a: string, at: number, text: string): number {
-  if (text[0] === "\n") return 0;
-  if ((at === 0 || a[at - 1] === "\n") && text.endsWith("\n")) return 1;
-  return isWordChar(a[at - 1]) && isWordChar(a[at]) ? 3 : 2;
-}
-
-/** What changed between two texts: keep the common start and end, retype the
- * middle. `to` is `from` with `remove` characters at `at` replaced by
- * `insert`. Text that is only added can often go in at several places with the
- * same result (a line between two identical lines, a repeated word); the
- * place a person would type at is taken: the end of the line above, else the
- * start of a line, else somewhere outside a word. */
-export function codeEdit(
-  from: string,
-  to: string,
-): { at: number; remove: number; insert: string } {
-  const shortest = Math.min(from.length, to.length);
-  let start = 0;
-  while (start < shortest && from[start] === to[start]) start++;
-  let tail = 0;
-  while (
-    tail < shortest - start &&
-    from[from.length - 1 - tail] === to[to.length - 1 - tail]
-  )
-    tail++;
-  const remove = from.length - start - tail;
-  const insert = to.slice(start, to.length - tail);
-  if (remove || !insert) return { at: start, remove, insert };
-  let best = { at: start, insert, rank: insertRank(from, start, insert) };
-  let at = start;
-  let text = insert;
-  for (
-    let shift = 0;
-    best.rank > 0 &&
-    shift < INSERT_SHIFT_MAX &&
-    at > 0 &&
-    from[at - 1] === text[text.length - 1];
-    shift++
-  ) {
-    text = `${from[at - 1]}${text.slice(0, -1)}`;
-    at -= 1;
-    const rank = insertRank(from, at, text);
-    if (rank < best.rank) best = { at, insert: text, rank };
-  }
-  return { at: best.at, remove: 0, insert: best.insert };
-}
-
-/** A beat a character takes to type (ms) for someone writing code as they go:
- * a new line's content after a pause, a word start after a smaller one,
- * punctuation a little slower, indentation quick, a line end a pause.
- * `jitter` is 0..1 and, here, deterministic. */
-export function keyDelayMs(char: string, previous = "", jitter = 0.5): number {
-  const j = Math.max(0, Math.min(1, Number(jitter) || 0));
-  if (char === "\n") return previous === "\n" ? 400 + j * 300 : 250 + j * 300;
-  if (char === " " && previous === " ") return 20;
-  if (previous === "\n") return 380 + j * 420;
-  if (/[(){}[\]:,.=;<>+\-*/%!&|"'`]/u.test(char)) return 150 + j * 120;
-  if (isWordChar(char) && !isWordChar(previous)) return 190 + j * 200;
-  return 90 + j * 80;
-}
-
-/** A fixed 0..1 value from the text and position, so the rhythm is uneven but
- * the same every time (seeking back and forth never changes it). */
-function jitterAt(text: string, i: number): number {
-  let h = 2166136261 ^ i;
-  h = Math.imul(h ^ text.charCodeAt(i), 16777619);
-  h ^= h >>> 13;
-  h = Math.imul(h, 1274126177);
-  h ^= h >>> 16;
-  return (h >>> 0) / 4294967295;
-}
-
-const weightCache = new Map<string, Float64Array>();
-
-/** Cumulative typing time (ms) after 0..text.length characters; entry i is the
- * time at which i characters are on screen. Always increasing. Without text, a
- * flat 120 ms a character is assumed. */
-function cumulativeMs(text: string | undefined, length: number): Float64Array {
-  if (text === undefined || text.length !== length) {
-    const flat = new Float64Array(length + 1);
-    for (let i = 1; i <= length; i++) flat[i] = i * 120;
-    return flat;
-  }
-  const hit = weightCache.get(text);
-  if (hit) return hit;
-  const cum = new Float64Array(length + 1);
-  for (let i = 0; i < length; i++)
-    cum[i + 1] =
-      cum[i] + keyDelayMs(text[i], text[i - 1] ?? "", jitterAt(text, i));
-  if (weightCache.size > 200) weightCache.clear();
-  weightCache.set(text, cum);
-  return cum;
-}
-
-/** Natural time (ms) for a person to type `text`. */
-export function naturalTypingMs(text: string): number {
-  const cum = cumulativeMs(text, text.length);
-  return cum[text.length];
-}
-
-/** The most a typing window is stretched past natural speed. */
-export const TYPING_PACE_MAX = 1.8;
-
-/** Extend a typed count to the end of the word it stops in, so typing cut
- * short never rests mid-identifier. Capped at the text's length. */
-export function snapToWordEnd(text: string, count: number): number {
-  let n = Math.max(0, Math.min(text.length, Math.trunc(count)));
-  if (n <= 0) return n;
-  while (n < text.length && isWordChar(text[n - 1]) && isWordChar(text[n])) n++;
-  return n;
-}
-
-/** How many of `length` characters are typed at time `t` for a block whose
- * narration runs from `spanStart` to `spanEnd`: none before the start, all of
- * them once 90% of the span has passed. In between the keys come at a human
- * rhythm (given `text`, the characters themselves; else evenly), at natural
- * speed at the slowest 1.8 times over: a short snippet under a long span is
- * typed at a natural pace and then held, not stretched. A zero-length span
- * shows everything. */
-export function typedCount(
-  spanStart: number,
-  spanEnd: number,
+/** Number of complete code lines visible during a block's narration span. */
+export function revealedLineCount(
+  start: number,
+  end: number,
   t: number,
-  length: number,
-  text?: string,
+  lines: number,
 ): number {
-  const total = Math.max(0, Math.trunc(length));
-  if (total === 0 || !(t >= spanStart)) return 0;
-  const span = spanEnd - spanStart;
-  if (!(span > 0)) return total;
-  const elapsed = t - spanStart;
-  if (elapsed >= span * TYPING_DONE) return total;
-  const cum = cumulativeMs(text, total);
-  const natural = cum[total] / 1000;
-  const window = Math.min(span * TYPING_DONE, natural * TYPING_PACE_MAX);
-  if (elapsed >= window) return total;
-  const target = (elapsed / window) * cum[total];
-  // Largest i with cum[i] <= target.
-  let lo = 0;
-  let hi = total;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (cum[mid] <= target) lo = mid;
-    else hi = mid - 1;
+  const count = Math.max(0, Math.trunc(lines));
+  if (count === 0 || !(t >= start)) return 0;
+  const span = end - start;
+  if (!(span > 0)) return count;
+  const progress = Math.min(1, (t - start) / (span * REVEAL_DONE));
+  return Math.min(count, Math.floor(progress * count) + 1);
+}
+
+/** Which lines of `to` are new relative to `from` (the code block it builds
+ * on): every line not matched by a longest common subsequence of whole lines.
+ * Without `from` every line is new. Indexes are ascending. */
+export function newLineIndexes(
+  from: readonly string[] | undefined,
+  to: readonly string[],
+): number[] {
+  if (!from?.length) return to.map((_, i) => i);
+  const n = from.length;
+  const m = to.length;
+  // lcs[i][j]: the longest common subsequence of from[i..] and to[j..].
+  const lcs: Uint16Array[] = Array.from(
+    { length: n + 1 },
+    () => new Uint16Array(m + 1),
+  );
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      lcs[i][j] =
+        from[i] === to[j]
+          ? lcs[i + 1][j + 1] + 1
+          : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const fresh: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (j < m) {
+    if (i < n && from[i] === to[j]) {
+      i++;
+      j++;
+    } else if (i < n && lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else fresh.push(j++);
   }
-  return Math.min(total, Math.max(0, lo));
+  return fresh;
 }
 
 export interface Span {
@@ -204,39 +96,6 @@ export function currentBlock(
     }
   });
   return best;
-}
-
-export interface TypingMask {
-  /** Characters in [hideFrom, hideTo) are not typed yet. Equal: none hidden. */
-  hideFrom: number;
-  hideTo: number;
-  /** Where the caret sits (an index into the text), or null for no caret. */
-  caret: number | null;
-}
-
-/** Which characters of `to` are hidden at time `t`. With `from` (the earlier
- * block this one builds on) only the changed middle is typed; the unchanged
- * start and end are there at once. The caret shows while typing is under way. */
-export function typingMask(
-  from: string | undefined,
-  to: string,
-  span: Span,
-  t: number,
-  /** Stop at the end of the word being typed (for a pause or a raised hand). */
-  wordStop = false,
-): TypingMask {
-  const edit = from === undefined ? undefined : codeEdit(from, to);
-  const at = edit ? edit.at : 0;
-  const length = edit ? edit.insert.length : to.length;
-  const typed = edit ? edit.insert : to;
-  let done = typedCount(span.start, span.end, t, length, typed);
-  if (wordStop && done > 0) done = snapToWordEnd(typed, done);
-  const active = t >= span.start && done < length;
-  return {
-    hideFrom: at + done,
-    hideTo: at + length,
-    caret: active ? at + done : null,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -308,7 +167,7 @@ export function pointerTime(
 }
 
 export interface TimelineTick {
-  kind: "check" | "detour";
+  kind: "check" | "detour" | "hand";
   slide: number;
   /** Seconds from the class start. */
   at: number;

@@ -100,7 +100,6 @@
 .lesson-steps:focus-visible,
 .lesson-figure-body:focus-visible,
 .lesson-pre:focus-visible,
-.lesson-text-version summary:focus-visible,
 .lesson-section-title:focus-visible {
   outline: 2px solid var(--accent, #8bb8f2);
   outline-offset: 3px;
@@ -321,109 +320,15 @@
   background: var(--study-inset, #141b25);
 }
 
-/* Board figures (and old diagram figures, drawn as boards): the svg scales to
-   the figure but never gets too small to read, so a wide one scrolls. */
-.lesson-board .board-svg,
-.lesson-diagram .board-svg {
+/* Board figures (old diagram figures are drawn as boards too): the svg scales
+   to the figure but never gets too small to read, so a wide one scrolls. */
+.lesson-board .board-svg {
   display: block;
   width: 100%;
   height: auto;
   margin: 0 auto;
   min-width: 28rem;
   max-width: 56rem;
-}
-
-/* Diagrams */
-.lesson-diagram-svg {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin: 0 auto;
-  font-family:
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
-  /* Keep the text readable: a wide diagram scrolls inside its figure instead
-     of shrinking. */
-  --cols: 1;
-  min-width: calc(var(--cols) * 9.5rem);
-  max-width: calc(var(--cols) * 14rem);
-}
-.lesson-diagram-svg.cols-2 {
-  --cols: 2;
-}
-.lesson-diagram-svg.cols-3 {
-  --cols: 3;
-}
-.lesson-diagram-svg.cols-4 {
-  --cols: 4;
-}
-.lesson-diagram-svg.cols-5 {
-  --cols: 5;
-}
-.lesson-diagram-svg.cols-6 {
-  --cols: 6;
-}
-.lesson-node-box {
-  fill: var(--study-inset, #141b25);
-  stroke: var(--muted, #a0adbf);
-  stroke-width: 1.5;
-}
-.lesson-node.is-accent .lesson-node-box {
-  fill: color-mix(
-    in srgb,
-    var(--accent, #8bb8f2) 18%,
-    var(--study-inset, #141b25)
-  );
-  stroke: var(--accent, #8bb8f2);
-  stroke-width: 2.5;
-}
-.lesson-node.is-good .lesson-node-box {
-  stroke: var(--study-success, #8cd1aa);
-  stroke-width: 2.5;
-}
-.lesson-node.is-bad .lesson-node-box {
-  stroke: var(--lesson-bad);
-  stroke-width: 2.5;
-  stroke-dasharray: 6 4;
-}
-.lesson-node-text,
-.lesson-edge-label {
-  fill: var(--ink, #e1e7f0);
-  font-size: 13px;
-}
-.lesson-edge-label {
-  font-size: 11.5px;
-}
-.lesson-edge-label-bg {
-  fill: var(--bg, #11151d);
-  fill-opacity: 0.9;
-}
-.lesson-edge-line {
-  stroke: var(--muted, #a0adbf);
-  stroke-width: 1.6;
-}
-.lesson-arrow-head {
-  fill: var(--muted, #a0adbf);
-}
-.lesson-text-version {
-  margin-top: 0.5rem;
-  font-size: 0.8125rem;
-}
-.lesson-text-version summary {
-  min-height: 44px;
-  padding: 0.6em 0;
-  color: var(--accent, #8bb8f2);
-  cursor: pointer;
-}
-.lesson-text-label {
-  margin: 0.4rem 0 0.2rem;
-  font-weight: 700;
-}
-.lesson-text-list {
-  margin: 0 0 0.5rem;
-  padding-left: 1.3em;
 }
 
 /* Step-through figures */

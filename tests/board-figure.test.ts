@@ -5,10 +5,11 @@ import {
   boardMarkup,
   boardSvg,
   boardTextVersion,
+  elementsAtStep,
   layoutBoard,
 } from "../src/board-figure";
 import type { LessonNode } from "../src/lesson-figures";
-import { applyChange } from "../scripts/lib/board-schema.mjs";
+import { applyChange, lintBoard } from "../scripts/lib/board-schema.mjs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type J = any;
@@ -78,6 +79,47 @@ test("layoutBoard: connector ends sit on the two box edges", () => {
   ).items[2].connector!;
   assert.match(curved.d!, /^M 100 50 Q 200 \S+ 300 50$/);
   assert.notEqual(curved.my, 50);
+});
+
+test("layoutBoard: a label wider than the gap between two boxes sits clear of both", () => {
+  // The classroom-6 board: five boxes in one row of the boxes grid, about 44px apart.
+  const nodes = ["value is 42", "isText false", "isText true", "toUpperCase()", "TypeError"]; // prettier-ignore
+  const labels = ["check", "reassign", "if passes", "runs on 42"];
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "flip",
+          nodes: nodes.map((label, col) => ({ id: `n${col}`, label, col, row: 2 })), // prettier-ignore
+          edges: labels.map((label, i) => ({ from: `n${i}`, to: `n${i + 1}`, label })), // prettier-ignore
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const layout = layoutBoard(board);
+  const boxes = layout.items.filter((i) => i.element.type === "rect");
+  const chips = layout.items.filter((i) => i.label && i.element.type === "connector"); // prettier-ignore
+  assert.equal(chips.length, 4);
+  for (const chip of chips) {
+    const l = chip.label!.box;
+    for (const { box } of boxes)
+      assert.ok(
+        l.y + l.h <= box!.y || l.x + l.w <= box!.x || l.x >= box!.x + box!.w,
+        `"${(chip.element as J).label}" covers a box`,
+      );
+  }
+  // A short label that fits the gap keeps its usual place just above the arrow.
+  const near = layoutBoard(
+    scene(
+      rect("a", { x: 0, y: 0, w: 100, h: 100 }),
+      rect("b", { x: 300, y: 0, w: 100, h: 100 }),
+      { id: "c", type: "connector", from: "a", to: "b", label: "go" },
+    ),
+  ).items[2].label!;
+  assert.equal(near.y, 50 - 18);
 });
 
 test("layoutBoard: connectors clip to an ellipse", () => {
@@ -206,6 +248,10 @@ test("boardSvg: arrows use markers", () => {
   assert.equal(l.attrs!["marker-end"], "url(#u1-arrow)");
   assert.equal(l.attrs!["marker-start"], "url(#u1-arrow)");
   assert.equal(m.attrs!["marker-end"], undefined);
+  // bl3-gen-r2: with orient="auto" the start head of a two-ended arrow
+  // pointed inward (>----->). The start end is turned round.
+  const marker = find(svg, (n) => n.tag === "marker")[0];
+  assert.equal(marker.attrs!.orient, "auto-start-reverse");
 });
 
 test("boardSvg hides elements of later steps", () => {
@@ -640,4 +686,341 @@ test("boardSvg: a text group carries its element's index and classes", () => {
     );
   assert.deepEqual(shown(1), ["0"]);
   assert.deepEqual(shown(2), ["0", "1", "1"]);
+});
+
+// ---------------------------------------------------------------------------
+// Layout faults the judges found in today's figures.
+
+type Box = { x: number; y: number; w: number; h: number };
+const crosses = (a: Box, b: Box) =>
+  a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+test("layoutBoard: labels on short arrows between neighbours stay off every box and off each other", () => {
+  // lf2-draw-r1 lesson-graph-bfs-layers: 'already in dist' covered the
+  // corner of server 3 and hid the arrowhead; 'discovers 3' was pushed far
+  // from its own arrow.
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "net",
+          nodes: [
+            { id: "s0", label: "server 0", col: 0, row: 2 },
+            { id: "s1", label: "server 1", col: 1, row: 1 },
+            { id: "s2", label: "server 2", col: 1, row: 3 },
+            { id: "s3", label: "server 3", col: 2, row: 2, tone: "accent" },
+            { id: "s4", label: "server 4", col: 3, row: 2 },
+          ],
+          edges: [
+            { from: "s0", to: "s1" },
+            { from: "s0", to: "s2" },
+            { from: "s1", to: "s3", label: "discovers 3" },
+            { from: "s2", to: "s3", label: "already in dist" },
+            { from: "s3", to: "s4" },
+          ],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const { items } = layoutBoard(board);
+  const boxes = items.filter((i) => i.element.type === "rect").map((i) => i.box!); // prettier-ignore
+  const chips = items.filter((i) => i.label && i.element.type === "connector");
+  assert.equal(chips.length, 2);
+  for (const chip of chips) {
+    const l = chip.label!.box;
+    for (const b of boxes) assert.ok(!crosses(l, b), `${chip.element.id} covers a box`); // prettier-ignore
+    // Beside its own arrow: the label's edge within 30 units of it.
+    const c = chip.connector!;
+    const gap = (px: number, py: number) =>
+      Math.hypot(
+        Math.max(l.x - px, 0, px - l.x - l.w),
+        Math.max(l.y - py, 0, py - l.y - l.h),
+      );
+    const near = Math.min(
+      ...Array.from({ length: 21 }, (_, k) =>
+        gap(c.x1 + ((c.x2 - c.x1) * k) / 20, c.y1 + ((c.y2 - c.y1) * k) / 20),
+      ),
+    );
+    assert.ok(near < 30, `${chip.element.id} is ${near} from its arrow`);
+  }
+  assert.ok(!crosses(chips[0].label!.box, chips[1].label!.box));
+  // The lint measures the same places, so it has nothing to say.
+  assert.deepEqual(lintBoard(board), []);
+});
+
+test("layoutBoard: a connector's label stays off every other arrow and nearest its own", () => {
+  // bl3-les-r1 lesson-11: in a fan of arrows out of one box, "selectedId,
+  // onSelect" (to Swatches) was placed on the SizeGuide arrow and "price" on
+  // the Gallery arrow, blanking them out and reading as their labels.
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "tree",
+          nodes: [
+            { id: "pv", label: "ProductView", col: 2, row: 0, tone: "accent" },
+            { id: "cols", label: "Columns", col: 0, row: 0 },
+            { id: "gal", label: "Gallery", col: 0, row: 3 },
+            { id: "price", label: "PriceTag", col: 1, row: 3 },
+            { id: "sw", label: "Swatches", col: 3, row: 3 },
+            { id: "sg", label: "SizeGuide", col: 5, row: 3, tone: "good" },
+          ],
+          edges: [
+            { from: "pv", to: "cols", label: "layout only" },
+            { from: "pv", to: "gal", label: "photos" },
+            { from: "pv", to: "price", label: "price" },
+            { from: "pv", to: "sw", label: "selectedId, onSelect" },
+            { from: "pv", to: "sg", label: "no props" },
+          ],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const { items } = layoutBoard(board);
+  const arrows = items.filter((i) => i.connector);
+  const gap = (l: J, c: J) =>
+    Math.min(
+      ...Array.from({ length: 41 }, (_, k) => {
+        const px = c.x1 + ((c.x2 - c.x1) * k) / 40;
+        const py = c.y1 + ((c.y2 - c.y1) * k) / 40;
+        return Math.hypot(
+          Math.max(l.x - px, 0, px - l.x - l.w),
+          Math.max(l.y - py, 0, py - l.y - l.h),
+        );
+      }),
+    );
+  for (const chip of arrows) {
+    const l = chip.label!.box;
+    const own = gap(l, chip.connector!);
+    for (const other of arrows) {
+      if (other === chip) continue;
+      const d = gap(l, other.connector!);
+      assert.ok(d > 0, `${chip.element.id} sits on ${other.element.id}`);
+      assert.ok(d > own, `${chip.element.id} is nearer ${other.element.id}`);
+    }
+  }
+  assert.deepEqual(lintBoard(board), []);
+});
+
+test("layoutBoard: a callout keeps a margin from the canvas edge and stays off arrows", () => {
+  // lf2-l2-r1-a lesson-11: the note on the Thumbnail Strip was placed flush
+  // with the left edge and over the arrow coming into the box.
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "tree",
+          nodes: [
+            { id: "gallery", label: "Gallery", col: 2, row: 0, tone: "accent" },
+            { id: "strip", label: "Thumbnail Strip", col: 0, row: 2 },
+            { id: "viewer", label: "Viewer", col: 2, row: 2, tone: "good" },
+            { id: "editor", label: "Caption Editor", col: 4, row: 2 },
+          ],
+          edges: [
+            { from: "gallery", to: "strip", label: "selectedId, onSelect" },
+            { from: "gallery", to: "viewer", label: "photo" },
+            { from: "gallery", to: "editor", label: "caption, onSave" },
+          ],
+        },
+        {
+          op: "add",
+          elements: [
+            { id: "n1", type: "callout", target: "tree.gallery", text: "owns selectedId" }, // prettier-ignore
+            { id: "n2", type: "callout", target: "tree.strip", text: "owns nothing; reports clicks" }, // prettier-ignore
+            { id: "n3", type: "callout", target: "tree.viewer", text: "owns zoom" }, // prettier-ignore
+            { id: "n4", type: "callout", target: "tree.editor", text: "owns draft until Save" }, // prettier-ignore
+          ],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const { items } = layoutBoard(board);
+  const segments = items.filter((i) => i.connector).map((i) => i.connector!);
+  for (const item of items.filter((i) => i.callout)) {
+    const b = item.callout!.box;
+    assert.ok(b.x >= 8 && b.y >= 8, `${item.element.id} is in the margin`);
+    assert.ok(b.x + b.w <= 952 && b.y + b.h <= 592);
+    for (const c of segments)
+      for (let k = 0; k <= 20; k++) {
+        const p = { x: c.x1 + ((c.x2 - c.x1) * k) / 20, y: c.y1 + ((c.y2 - c.y1) * k) / 20 }; // prettier-ignore
+        assert.ok(
+          !(p.x > b.x && p.x < b.x + b.w && p.y > b.y && p.y < b.y + b.h),
+          `${item.element.id} sits on an arrow`,
+        );
+      }
+  }
+});
+
+test("boardSvg: a sequence message label over a middle lifeline is backed, so the lifeline never crosses it", () => {
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "sequence",
+          id: "s",
+          parties: [
+            { id: "a", label: "AlbumHeader" },
+            { id: "b", label: "RenamePanel" },
+            { id: "c", label: "Server" },
+          ],
+          messages: [{ from: "a", to: "c", label: "GET /api/albums/a1" }],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const life = board.find((e: J) => e.id === "s.life-b") as J;
+  const { items } = layoutBoard(board);
+  const label = items.find((i) => i.element.id === "s.msg-1")!.label!;
+  // The label is centred over the middle lifeline...
+  assert.ok(label.box.x < life.x1 && label.box.x + label.box.w > life.x1);
+  // ...and drawn on a knock-out backing after it.
+  const svg = boardSvg(board, opts);
+  const nodes = everyNode(svg);
+  const text = nodes.find((n) => n.tag === "text" && n.text === "GET /api/albums/a1")!; // prettier-ignore
+  const bg = nodes[nodes.indexOf(text) - 1];
+  assert.equal(bg.attrs?.class, "board-label-bg");
+  const lifeNode = nodes.find(
+    (n) => n.tag === "line" && n.attrs?.x1 === String(life.x1) && n.attrs?.["stroke-dasharray"] === "6 4", // prettier-ignore
+  )!;
+  assert.ok(nodes.indexOf(lifeNode) < nodes.indexOf(bg));
+  assert.ok(Number(bg.attrs!.x) < life.x1 && Number(bg.attrs!.x) + Number(bg.attrs!.width) > life.x1); // prettier-ignore
+});
+
+test("layoutBoard: every label of a boxes row sits just above its own arrow, wide or narrow", () => {
+  // bl3-les-r2 lesson-7: "not it" was wider than the gap between boxes and
+  // was lifted ~50 units above its arrow while "found" sat beside its own.
+  // Ops the app accepts now carry layout 2 (labels size the boxes).
+  const board = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "lst",
+          layout: 2,
+          nodes: [
+            { id: "a", label: "ana: 12", col: 0, row: 1 },
+            { id: "b", label: "bo: 7", col: 1, row: 1 },
+            { id: "c", label: "cy: 30", col: 2, row: 1 },
+            { id: "d", label: "dee: 4", col: 3, row: 1, tone: "accent" },
+          ],
+          edges: [
+            { from: "a", to: "b", label: "not it" },
+            { from: "b", to: "c", label: "not it" },
+            { from: "c", to: "d", label: "found" },
+          ],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const { items } = layoutBoard(board);
+  const chips = items.filter((i) => i.label && i.element.type === "connector");
+  assert.equal(chips.length, 3);
+  const lifts = chips.map((chip) => chip.connector!.y1 - chip.label!.y);
+  for (const lift of lifts) assert.ok(lift > 0 && lift < 25, `lift ${lift}`);
+  assert.equal(new Set(lifts.map((l) => Math.round(l))).size, 1);
+  // The narrowed boxes still hold their labels on one line, all one width.
+  const rects = board.filter((e) => e.type === "rect");
+  assert.equal(new Set(rects.map((r) => r.w)).size, 1);
+  assert.deepEqual(lintBoard(board), []);
+  // bl3-les-r1 lesson-7: labels too wide for one-line boxes; the boxes take
+  // their labels on two lines, whole words, and the labels stay by their
+  // arrows.
+  const wide = applyChange(
+    [],
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "lst",
+          layout: 2,
+          nodes: [
+            { id: "q", label: "list: B-207", col: 0, row: 0 },
+            { id: "a", label: "[0] B-101", col: 1, row: 0 },
+            { id: "b", label: "[1] B-150", col: 2, row: 0 },
+            { id: "c", label: "[2] B-207", col: 3, row: 0, tone: "accent" },
+            { id: "r", label: "Mei record", col: 4, row: 0, tone: "good" },
+          ],
+          edges: [
+            { from: "q", to: "a", label: "compare" },
+            { from: "a", to: "b", label: "no match" },
+            { from: "b", to: "c", label: "no match" },
+            { from: "c", to: "r", label: "match" },
+          ],
+        },
+      ],
+    } as J,
+    "tutor",
+  );
+  const wideChips = layoutBoard(wide).items.filter(
+    (i) => i.label && i.element.type === "connector",
+  );
+  for (const chip of wideChips) {
+    const lift = chip.connector!.y1 - chip.label!.y;
+    assert.ok(lift > 0 && lift < 25, `${chip.element.id} lift ${lift}`);
+  }
+  assert.deepEqual(lintBoard(wide), []);
+});
+
+test("layoutBoard: a callout's leader runs from its target to the text it names", () => {
+  // bl3-gen-r2 sweep-04 T05.1: text left of its target was drawn from the
+  // left of its estimated box and ended ~40 units short of the leader, and
+  // a note slid in from the canvas edge got a stub off the box corner that
+  // missed its text.
+  // prettier-ignore
+  const raw = {"ops": [{"op": "boxes", "id": "tree", "nodes": [{"id": "a-page", "label": "PhotoPage", "col": 0, "row": 1}, {"id": "a-upper", "label": "UpperPanel", "col": 1, "row": 0}, {"id": "a-lower", "label": "LowerPanel", "col": 1, "row": 3}, {"id": "a-like", "label": "LikeButton", "col": 2, "row": 0}, {"id": "a-count", "label": "CountHeader", "col": 2, "row": 1}, {"id": "a-list", "label": "CommentList", "col": 2, "row": 3}, {"id": "a-composer", "label": "Composer", "col": 2, "row": 4}, {"id": "b-page", "label": "PhotoPage", "col": 3, "row": 1}, {"id": "b-like", "label": "LikeButton", "col": 4, "row": 0}, {"id": "b-comments", "label": "Comments", "col": 4, "row": 3}, {"id": "b-count", "label": "CountHeader", "col": 5, "row": 2}, {"id": "b-list", "label": "CommentList", "col": 5, "row": 3}, {"id": "b-composer", "label": "Composer", "col": 5, "row": 4}], "edges": [{"from": "a-page", "to": "a-upper"}, {"from": "a-page", "to": "a-lower"}, {"from": "a-upper", "to": "a-like"}, {"from": "a-upper", "to": "a-count"}, {"from": "a-lower", "to": "a-list"}, {"from": "a-lower", "to": "a-composer"}, {"from": "b-page", "to": "b-like"}, {"from": "b-page", "to": "b-comments"}, {"from": "b-comments", "to": "b-count"}, {"from": "b-comments", "to": "b-list"}, {"from": "b-comments", "to": "b-composer"}]}, {"op": "add", "elements": [{"id": "title-a", "type": "text", "x": 260, "y": 20, "text": "Split A", "size": "m", "anchor": "middle", "bold": true}, {"id": "title-b", "type": "text", "x": 700, "y": 20, "text": "Split B", "size": "m", "anchor": "middle", "bold": true}, {"id": "divider", "type": "line", "x1": 480, "y1": 40, "x2": 480, "y2": 560, "dash": true, "stroke": "gray"}, {"id": "note-a-upper", "type": "callout", "target": "tree.a-upper", "text": "state: liked, likeCount, commentCount"}, {"id": "note-a-lower", "type": "callout", "target": "tree.a-lower", "text": "state: comments, draftText"}, {"id": "note-b-like", "type": "callout", "target": "tree.b-like", "text": "state: liked, likeCount"}, {"id": "note-b-comments", "type": "callout", "target": "tree.b-comments", "text": "state: comments"}, {"id": "note-b-composer", "type": "callout", "target": "tree.b-composer", "text": "state: draftText"}]}], "summary": "Two proposed component trees for the photo detail page, with the state each component owns"};
+  const board = applyChange([], raw as J, "question");
+  const { items } = layoutBoard(board);
+  const notes = items.filter((i) => i.callout);
+  assert.equal(notes.length, 5);
+  for (const note of notes) {
+    const c = note.callout!;
+    const { x2, y2 } = c.leader;
+    const w = c.box.w;
+    // The leader ends on the text box, within the part the drawn text
+    // surely covers, measured from the anchor on the side facing the target.
+    assert.ok(y2 >= c.box.y && y2 <= c.box.y + c.box.h);
+    if (c.anchor === "start") assert.ok(x2 >= c.x && x2 <= c.x + 0.75 * w);
+    else if (c.anchor === "end") assert.ok(x2 <= c.x && x2 >= c.x - 0.75 * w);
+    else
+      assert.ok(Math.abs(x2 - c.x) <= 0.375 * w + 0.01, `${note.element.id}`);
+  }
+  const at = (id: string) => notes.find((n) => n.element.id === id)!.callout!;
+  // Left of its target: the text ends where the leader meets it.
+  assert.equal(at("note-b-comments").anchor, "end");
+  assert.equal(at("note-b-comments").x, at("note-b-comments").leader.x2);
+  assert.equal(at("note-a-lower").anchor, "middle");
+  const svg = boardSvg(board, opts);
+  const texts = find(svg, (n) => n.attrs?.class === "board-callout-text");
+  assert.ok(texts.some((t) => t.attrs!["text-anchor"] === "end"));
+});
+
+test("elementsAtStep drops what boardSvg hides, including links to it", () => {
+  const board = scene(
+    rect("a"),
+    rect("b", { step: 2 }),
+    { id: "link", type: "connector", from: "a", to: "b" },
+    { id: "note", type: "callout", target: "b", text: "hi" },
+  );
+  assert.deepEqual(
+    elementsAtStep(board, 1).map((e: J) => e.id),
+    ["a"],
+  );
+  assert.deepEqual(
+    elementsAtStep(board, 2).map((e: J) => e.id),
+    ["a", "b", "link", "note"],
+  );
+  assert.equal(elementsAtStep(board, undefined).length, 4);
 });

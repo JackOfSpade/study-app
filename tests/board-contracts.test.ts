@@ -4,6 +4,11 @@ import test from "node:test";
 import {
   boardReplyProblem,
   drawingAnswerProblem,
+  isEmptyBoardChange,
+  undrawnAssessmentProblem,
+  undrawnFacetProblem,
+  withoutUndrawnAssessment,
+  withoutUndrawnCredit,
 } from "../scripts/lib/board-answer.mjs";
 // @ts-expect-error Direct .mjs contract test.
 import { taskInstructions, validateAnswer } from "../scripts/lib/ai-contracts.mjs"; // prettier-ignore
@@ -62,6 +67,13 @@ test("the tutor and generate instructions carry the board guidance and format", 
   assert.ok(generate.includes(BOARD_QUESTION_GUIDANCE));
   assert.ok(BOARD_QUESTION_GUIDANCE.includes(BOARD_FORMAT));
   assert.ok(!generate.includes(BOARD_TUTOR_GUIDANCE));
+  // The figure is decided before the text rules, and board comes before
+  // prompt in the reply, so it is not weighed last against cutting the reading.
+  assert.ok(
+    generate.indexOf(BOARD_QUESTION_GUIDANCE) <
+      generate.indexOf((policy as any).QUESTION_DESIGN_GUIDANCE),
+  );
+  assert.match(generate, /\{title,board,prompt,parts,drawingParts,/);
   for (const format of [TERMINAL_DIALOGUE_FORMAT, TERMINAL_REVIEW_FORMAT])
     assert.match((format as any).board, /whiteboard/);
 });
@@ -111,6 +123,49 @@ test("boardReplyProblem reads the board the request carried", () => {
   );
 });
 
+test("an empty board change is no change; every other invalid one is still a problem", () => {
+  const payload = {
+    board: {
+      version: 0,
+      elements: [{ ...rect("fig-a", "Client"), author: "question" }],
+    },
+  };
+  for (const board of [{ ops: [] }, { ops: [], summary: "No change" }, null]) {
+    assert.equal(isEmptyBoardChange(board), true, JSON.stringify(board));
+    assert.equal(
+      boardReplyProblem(payload, { text: "x", board }),
+      undefined,
+      JSON.stringify(board),
+    );
+    assert.equal(boardReplyProblem({}, { board }), undefined);
+  }
+  for (const board of [
+    {},
+    { ops: "x" },
+    { ops: null },
+    { ops: {} },
+    "x",
+    7,
+    [],
+    { ops: [{ op: "nope" }] },
+    { ops: [{ op: "remove", ids: ["missing"] }] },
+    { ops: [{ op: "add", elements: [] }] },
+  ]) {
+    assert.equal(isEmptyBoardChange(board), false, JSON.stringify(board));
+    assert.match(
+      boardReplyProblem(payload, { board }) ?? "",
+      /^The board change cannot be used: /,
+      JSON.stringify(board),
+    );
+  }
+  // Absent is not an empty change, and no reply object means no problem.
+  assert.equal(isEmptyBoardChange(undefined), false);
+  assert.equal(boardReplyProblem(payload, { text: "x" }), undefined);
+  // Only an own ops array counts.
+  const inherited = Object.create({ ops: [] });
+  assert.equal(isEmptyBoardChange(inherited), false);
+});
+
 test("drawingAnswerProblem blocks closing a drawing-required part without a drawing and allows a gap", () => {
   const human = (seq: number, withDrawing = false) => ({
     kind: "human",
@@ -138,6 +193,70 @@ test("drawingAnswerProblem blocks closing a drawing-required part without a draw
   assert.equal(drawingAnswerProblem(later, solved), undefined);
   // The relay validator applies it to dialogue replies.
   assert.throws(() => validateAnswer(tutorJob(payload()), reply({ complete: true, outcome: "solved" })), /drawing/); // prettier-ignore
+});
+
+test("a tutor reply credits no facet of a drawing-required part answered only in words", () => {
+  const human = (seq: number, withDrawing = false) => ({ kind: "human", seq, text: "35 is the left child of 40", ...(withDrawing ? { drawing } : {}) }); // prettier-ignore
+  const payload = (extra: object = {}) => ({ drawingRequired: true, messages: [human(1)], ...extra }); // prettier-ignore
+  const facets = [
+    { id: "boundary", status: "demonstrated" },
+    { id: "order", status: "implied", impliedBy: "boundary" },
+    { id: "placement", status: "gap" },
+  ];
+  const credited = { ...reply({}), knowledge: { facets } };
+  assert.match(undrawnFacetProblem(payload(), credited) ?? "", /"boundary", "order"/); // prettier-ignore
+  // A gap is still recorded; a drawing since the part opened, or a part that
+  // needs none, lifts the check.
+  assert.equal(undrawnFacetProblem(payload(), reply({ knowledge: { facets: [facets[2]] } })), undefined); // prettier-ignore
+  assert.equal(undrawnFacetProblem(payload({ messages: [human(1), human(2, true)] }), credited), undefined); // prettier-ignore
+  assert.equal(undrawnFacetProblem(payload({ drawingRequired: false }), credited), undefined); // prettier-ignore
+  const later = payload({ messages: [human(1, true), human(5)], stage: { part: 2, of: 2, since: 4 } }); // prettier-ignore
+  assert.match(undrawnFacetProblem(later, credited) ?? "", /boundary/);
+  // The relay refuses it while it can retry; on the last attempt the app
+  // takes the credit out and keeps the rest of the reply.
+  assert.throws(() => validateAnswer(tutorJob(payload()), credited), /none of its facets/); // prettier-ignore
+  assert.doesNotThrow(() => validateAnswer(tutorJob(payload()), credited, { final: true })); // prettier-ignore
+  const kept = withoutUndrawnCredit(payload(), credited);
+  assert.deepEqual(kept.knowledge.facets, [facets[2]]);
+  assert.equal(kept.text, credited.text);
+  assert.equal(withoutUndrawnCredit(payload({ drawingRequired: false }), credited), credited); // prettier-ignore
+  assert.match(BOARD_TUTOR_GUIDANCE, /words alone show none of its facets/);
+});
+
+test("an assessment credits no facet of a question whose every drawing part went undrawn", () => {
+  const finding = (outcome: string) => ({ objectiveId: "PY:T10.4", depth: 1, facet: "core", outcome, evidence: [1], completeCheckpointScope: false, execution: "not-run", rationale: "r" }); // prettier-ignore
+  const answer = (outcome: string) => ({ findings: [finding(outcome)], visitOutcome: "usable", scopeReviews: [], helpAttributions: [] }); // prettier-ignore
+  const job = (
+    drawingAnswers: object[],
+    problem: object = { prompt: "p" },
+  ) => ({
+    operation: "assess",
+    payload: { requestId: "a", packet: { problem, drawingAnswers } },
+  });
+  const undrawn = job([{ part: 1, drawn: false }]);
+  for (const outcome of ["independent", "assisted"])
+    assert.match(undrawnAssessmentProblem(undrawn.payload, answer(outcome)) ?? "", /drawing/); // prettier-ignore
+  for (const outcome of ["unknown", "contradicted"])
+    assert.equal(undrawnAssessmentProblem(undrawn.payload, answer(outcome)), undefined); // prettier-ignore
+  assert.equal(undrawnAssessmentProblem(job([{ part: 1, drawn: true }]).payload, answer("independent")), undefined); // prettier-ignore
+  assert.equal(undrawnAssessmentProblem({ packet: {} }, answer("independent")), undefined); // prettier-ignore
+  // With a part that needed no drawing, the facets of the undrawn part are
+  // not known here: only the instruction governs it.
+  const staged = { prompt: "p", staged: { shared: "s", parts: ["a", "b"] } };
+  assert.equal(undrawnAssessmentProblem(job([{ part: 1, drawn: false }], staged).payload, answer("independent")), undefined); // prettier-ignore
+  assert.throws(() => validateAnswer(undrawn, answer("independent")), /drawing/); // prettier-ignore
+  assert.doesNotThrow(() => validateAnswer(undrawn, answer("unknown")));
+  // On the last attempt the app reads those findings as unknown and keeps
+  // the rest of the assessment.
+  const given = { ...answer("assisted"), findings: [{ ...finding("assisted"), assistance: "given" }, finding("contradicted")] }; // prettier-ignore
+  assert.doesNotThrow(() => validateAnswer(undrawn, given, { final: true }));
+  const read = withoutUndrawnAssessment(undrawn.payload, given);
+  assert.equal(read.findings[0].outcome, "unknown");
+  assert.equal("assistance" in read.findings[0], false);
+  assert.equal(read.findings[1], given.findings[1]);
+  assert.equal(read.visitOutcome, "usable");
+  assert.equal(withoutUndrawnAssessment(job([{ part: 1, drawn: true }]).payload, given), given); // prettier-ignore
+  assert.match(taskInstructions("assess"), /drawingAnswers/);
 });
 
 test("the generate validator checks board and drawingParts", () => {
@@ -177,6 +296,67 @@ test("the generate validator checks board and drawingParts", () => {
     () => validateAnswer(job, answer({ board: { ops: [{ op: "add", elements: [{ type: "rect" }] }] } })), // prettier-ignore
     /board/,
   );
+  // A box too small for its label hides a given fact: corrected, on the last
+  // attempt too (code BOARD_LAYOUT, for the gateway's one extra try), and only
+  // waived on that extra try.
+  const cramped = {
+    ops: [
+      {
+        op: "boxes",
+        id: "split",
+        w: 440,
+        h: 540,
+        nodes: [{ id: "bar", label: "Sidebar: filter thumbnails; state: filter", col: 1, row: 1 }], // prettier-ignore
+        edges: [],
+      },
+    ],
+  };
+  assert.throws(
+    () => validateAnswer(job, answer({ board: cramped }), { final: false }),
+    /board hides some of its text/,
+  );
+  assert.throws(
+    () => validateAnswer(job, answer({ board: cramped }), { final: true }),
+    (error: Error & { code?: string }) =>
+      error.code === "BOARD_LAYOUT" && /board hides some of its text/.test(error.message), // prettier-ignore
+  );
+  // The correction says to fix the named elements and keep the figure: a
+  // retry told only what was wrong has dropped the board instead.
+  assert.throws(
+    () => validateAnswer(job, answer({ board: cramped }), { final: true }),
+    /Keep the board and what it shows: fix only the layout of the elements named[\s\S]*do not remove the board/,
+  );
+  assert.doesNotThrow(
+    () =>
+    validateAnswer(job, answer({ board: cramped }), { final: true, layoutFinal: true }), // prettier-ignore
+  );
+  // Reported with a part's fault in one correction, never hidden behind it.
+  assert.throws(
+    () => validateAnswer(job, answer({ board: cramped, parts: ["Propose the contract you would use instead: list each endpoint's method, path and one-line purpose."] }), { final: false }), // prettier-ignore
+    /asks for more than one thing[\s\S]*board hides some of its text/,
+  );
+  // A scale set out by hand hides no text: corrected on a retryable try,
+  // waived on the last one rather than costing an extra generation.
+  const scale = {
+    ops: [
+      {
+        op: "add",
+        elements: [
+          { id: "axis", type: "line", x1: 100, y1: 350, x2: 900, y2: 350 },
+          { id: "t0", type: "text", x: 100, y: 372, text: "0", anchor: "middle" }, // prettier-ignore
+          { id: "t30", type: "text", x: 500, y: 372, text: "30", anchor: "middle" }, // prettier-ignore
+          { id: "t60", type: "text", x: 900, y: 372, text: "60", anchor: "middle" }, // prettier-ignore
+        ],
+      },
+    ],
+  };
+  assert.throws(
+    () => validateAnswer(job, answer({ board: scale }), { final: false }),
+    /board is hard to read[\s\S]*bars op[\s\S]*Keep the board/,
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(job, answer({ board: scale }), { final: true }),
+  );
   for (const bad of [[2], [0], [1, 1], "1", [1.5]])
     assert.throws(
       () => validateAnswer(job, answer({ drawingParts: bad })),
@@ -201,7 +381,11 @@ test("a review that returns board:null removes the figure and nothing else chang
   assert.deepEqual(shown.drawingParts, [2]);
   assert.match(reviewPrompt({}, written).system, /7\. Figure:/);
   const { board: _b, drawingParts: _d, ...fields } = written;
-  const revised = { verdict: "revised", changes: ["Removed the figure"], ...fields, board: null }; // prettier-ignore
+  const revised = { verdict: "revised", changes: ["Removed the figure"], ...fields, prompt: "P, with the client named in words", board: null }; // prettier-ignore
+  // Removing the figure without restating its facts in the prompt is refused,
+  // so the writer's question, figure and all, is kept.
+  assert.throws(() => applyReview(written, { ...revised, prompt: "P" }), /prompt/); // prettier-ignore
+  assert.match(reviewPrompt({}, written).system, /restate in the prompt/);
   const result = applyReview(written, revised);
   assert.equal("board" in result.answer, false);
   assert.deepEqual(result.answer.drawingParts, [2]);

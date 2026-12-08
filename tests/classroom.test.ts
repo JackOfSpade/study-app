@@ -13,6 +13,7 @@ import {
   classroomTurnPayload,
   createClassroom,
   failedSinceClass,
+  previousClassOf,
   validateDeck,
 } from "../src/classroom";
 import type { AttemptRecord } from "../src/attempt-record";
@@ -79,14 +80,20 @@ const deck = () => ({
   ],
 });
 
+const previous = {
+  title: "Old title",
+  opening: "Picture a line at a coffee shop.",
+  outline: ["Opening", "Recap"],
+};
+
 test("the classroom payload carries exactly what docs/CLASSROOM.md lists", () => {
   const docs = readFileSync("docs/CLASSROOM.md", "utf8").replace(/\s+/g, " ");
   assert.ok(
     docs.includes(
-      "`classroom` payload: `{ requestId, topic: { track, id, name, depth, objectives: [{ id, description }] }, rating?, learnerWords?, learnerProfile?, previousTitle?, classroomPolicy, curriculum }`",
+      "`classroom` payload: `{ requestId, pathTopics?, attemptRecord?, methodsTried?, contrastWith?, topic: { track, id, name, depth, objectives: [{ id, description }] }, rating?, learnerWords?, learnerProfile?, learnerStyle?, previousClass?: { title, opening, outline }, classroomPolicy, curriculum }`",
     ),
   );
-  const full = classroomPayload(topic, 1, "req-1", "CURRICULUM", "Old title");
+  const full = classroomPayload(topic, 1, "req-1", "CURRICULUM", previous);
   assert.deepEqual(full, {
     requestId: "req-1",
     topic: {
@@ -100,21 +107,45 @@ test("the classroom payload carries exactly what docs/CLASSROOM.md lists", () =>
       ],
     },
     rating: 1,
-    previousTitle: "Old title",
+    previousClass: previous,
     classroomPolicy: CLASSROOM_POLICY,
     curriculum: "CURRICULUM",
   });
   assert.deepEqual(Object.keys(full).sort(), [
     "classroomPolicy",
     "curriculum",
-    "previousTitle",
+    "previousClass",
     "rating",
     "requestId",
     "topic",
   ]);
 });
 
-test("rating and previousTitle are left out when not given, and a rating of 0 is kept", () => {
+test("a regenerated class is told the old title, opening and outline, without marks", () => {
+  const old = {
+    v: 1,
+    title: "Queues in a coffee line",
+    summary: "s",
+    minutes: 5,
+    methods: ["worked-example"],
+    slides: [
+      {
+        id: "intro",
+        title: "Opening",
+        blocks: [{ kind: "code", language: "python", code: "q = []" }],
+        script: "Picture a line. [[show 0]] This list is the line.",
+      },
+      { id: "recap", title: "Recap", blocks: [], script: "That is all." },
+    ],
+  } as unknown as Parameters<typeof previousClassOf>[0];
+  assert.deepEqual(previousClassOf(old), {
+    title: "Queues in a coffee line",
+    opening: "Picture a line. This list is the line.",
+    outline: ["Opening", "Recap"],
+  });
+});
+
+test("rating and previousClass are left out when not given, and a rating of 0 is kept", () => {
   const bare = classroomPayload(topic, undefined, "req-2", "C");
   assert.deepEqual(Object.keys(bare).sort(), [
     "classroomPolicy",
@@ -246,7 +277,7 @@ test("follow-up fields are sent only when given, with each list capped at 8", ()
     undefined,
     "r1",
     "C",
-    "Old",
+    previous,
     {},
     {
       attemptRecord: attempts({ solid: many, improving: many, stuck: many }),
@@ -441,6 +472,66 @@ test("a failed regeneration puts the previous ready class back, with the error a
     ),
   );
   assert.ok(els.some((e) => e.textContent === "Retry"));
+});
+
+test("a regeneration closed before its class arrives puts the previous class back", async () => {
+  const rows = new Map<string, any>();
+  const ready = {
+    key: "dsa:queues",
+    topic,
+    requestId: "old",
+    state: "ready",
+    deck: validateDeck(deck()),
+    createdAt: "2026-12-01T09:00:00.000Z",
+    finishedAt: "2026-12-02T09:00:00.000Z",
+    slide: 0,
+    checks: {},
+  };
+  rows.set(ready.key, ready);
+  const requests: any[] = [];
+  let answer: (value: unknown) => void = () => {};
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  try {
+    const classroom = createClassroom({
+      container: new FakeEl() as any,
+      request: ((op: string, payload: any) => {
+        requests.push({ op, payload });
+        return new Promise((resolve) => {
+          answer = resolve;
+        });
+      }) as any,
+      capabilities: () => ["classroom"],
+      curriculum: () => "CURRICULUM",
+      store: {
+        deck: async (key: string) => rows.get(key),
+        putDeck: async (record: any) => {
+          rows.set(record.key, record);
+        },
+        methodsTried: async () => [],
+        deletePicturesFor: async () => undefined,
+      } as any,
+      intake: { note: () => undefined } as any,
+      reducedMotion: () => true,
+      log: () => {},
+      onClose: () => {},
+      attemptRecord: () =>
+        attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+    } as any);
+    const opened = classroom.open(topic);
+    for (let i = 0; i < 50 && !requests.length; i++)
+      await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].payload.previousClass.title, ready.deck?.title);
+    assert.equal(rows.get(ready.key).state, "pending");
+    classroom.close();
+    answer({ requestId: requests[0].payload.requestId, deck: deck() });
+    await opened;
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(rows.get(ready.key), ready, "the old class is back");
+  } finally {
+    (globalThis as any).document = previous;
+  }
 });
 
 test("the classroom sends only the 4 most recent methods tried", async () => {

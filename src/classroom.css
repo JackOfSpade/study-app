@@ -630,27 +630,12 @@
 .classroom-block.is-done {
   opacity: 0.55;
 }
-/* Code typed in sync with the voice: the full code is laid out and the
-   characters not typed yet are invisible, so the box never changes size. */
-.classroom-untyped {
+/* Code appears one complete line at a time with the narration. Hidden lines
+   keep their space so the slide does not jump as the tutor speaks. */
+.classroom-line-hidden {
   visibility: hidden;
 }
-.classroom-caret {
-  display: inline-block;
-  width: 0;
-  height: 1.1em;
-  margin: 0 -1px;
-  border-left: 2px solid var(--accent);
-  vertical-align: text-bottom;
-  animation: classroom-caret-blink 1s steps(1) infinite;
-  pointer-events: none;
-}
-@keyframes classroom-caret-blink {
-  50% {
-    opacity: 0;
-  }
-}
-.classroom-block .lesson-line.is-typing {
+.classroom-block .lesson-line.is-revealing {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
@@ -658,20 +643,12 @@
     animation: none;
     transition: none;
   }
-  .classroom-caret {
-    animation: none;
-  }
 }
 .is-reduced-motion .classroom-block,
 .classroom.is-reduced-motion .classroom-block {
   animation: none;
   transition: none;
 }
-.is-reduced-motion .classroom-caret,
-.classroom.is-reduced-motion .classroom-caret {
-  animation: none;
-}
-
 /* The stage wrapper carries the overlays above the slide. */
 .classroom-stage-wrap {
   position: relative;

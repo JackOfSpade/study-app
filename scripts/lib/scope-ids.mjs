@@ -16,6 +16,29 @@ export const scopeKey = (id, depth) =>
   `${id}/${isFinalTarget(id) ? "T4" : `D${depth}`}`;
 
 /**
+ * Writes each definition's id as the one its objective and depth determine,
+ * in place. The id carries nothing of its own (registerScopes accepts only
+ * `scopeKey(objectiveId, depth)`), so a writer that copies the contract's id
+ * or punctuates it differently is not worth a second generation. Only a
+ * definition whose objective and depth already match the contract is
+ * touched; anything else is left for scopeDefinitionProblem to report.
+ */
+export function canonicalScopeIds(contract, definitions) {
+  const objectives = Array.isArray(contract?.objectiveIds)
+    ? contract.objectiveIds
+    : [];
+  for (const d of Array.isArray(definitions) ? definitions : [])
+    if (
+      d &&
+      typeof d === "object" &&
+      typeof d.id === "string" &&
+      objectives.includes(d.objectiveId) &&
+      d.depth === contract.depth
+    )
+      d.id = scopeKey(d.objectiveId, d.depth);
+}
+
+/**
  * Why a reply's scope definitions would be refused for this contract, or
  * undefined when they would not. Mirrors the structural checks of
  * `registerScopes`; the source scope text is checked when the contract lists

@@ -66,3 +66,38 @@ test("review replay reviews each valid writer question once per setting and resu
     /one model:effort/,
   );
 });
+
+test("review replay resumes past a torn last line and refuses a production setting", async () => {
+  const root = mkdtempSync(join(tmpdir(), "review-replay-"));
+  const runDir = join(root, "writer-run");
+  mkdirSync(runDir);
+  const cases = join(root, "generate.json");
+  writeFileSync(
+    cases,
+    JSON.stringify([{ id: "a", payload: { contract: {} } }]),
+  );
+  writeFileSync(
+    join(runDir, "results.jsonl"),
+    `${JSON.stringify({ caseId: "a", rep: 0, outcome: "valid", answers: [{ title: "A" }] })}\n`,
+  );
+  const out = join(root, "out");
+  mkdirSync(out, { mode: 0o700 });
+  writeFileSync(join(out, "results.jsonl"), '{"run":"writer-run","caseId"');
+  const gateway = {
+    review: async (_payload, answer) => ({
+      answer,
+      review: "ok",
+      changes: [],
+      meta: {},
+    }),
+  };
+  const args = { sources: [`${runDir}=${cases}`], out, gateway };
+  await assert.rejects(
+    replayReviews({ ...args, settings: ["production"] }),
+    /one model:effort/,
+  );
+  assert.equal(
+    (await replayReviews({ ...args, settings: ["sonnet:low"] })).ran,
+    1,
+  );
+});

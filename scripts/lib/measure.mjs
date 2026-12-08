@@ -18,7 +18,20 @@ export const mean = (values) => {
     : null;
 };
 
-/** Nearest-rank percentile over the known numbers, or null when there is none. */
+/** True median of the known numbers (the mean of the two middle values when
+ * the count is even), or null when there is none. A p50 is always this, never
+ * a nearest-rank pick, so a recomputed median matches the reported one. */
+export function median(values) {
+  const sorted = values.filter(isNumber).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+/** Nearest-rank percentile over the known numbers, or null when there is none.
+ * Use it for tails (p90, p95); use median for p50. */
 export function percentile(values, p) {
   const sorted = values.filter(isNumber).sort((a, b) => a - b);
   if (!sorted.length) return null;

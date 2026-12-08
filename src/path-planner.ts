@@ -258,7 +258,11 @@ export function createPathPlanner(host: PlannerHost) {
       const plan = normalizePlanAnswer(reply, payload);
       // The record may have moved on while the plan was written.
       const live = host.learner();
-      if (!live?.learningPath) return false;
+      if (!live?.learningPath) {
+        // The path was withdrawn meanwhile: nothing to plan, nothing failed.
+        status = "idle";
+        return false;
+      }
       const r = host.roadmap();
       const current = pathSteps(r, focusOf(live), live.learningPath.route)
         .filter((s) => s.kind === "topic")

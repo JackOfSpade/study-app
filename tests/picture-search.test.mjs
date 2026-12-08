@@ -365,6 +365,25 @@ test("Commons results keep free licences and sensible shapes, best match first, 
   );
 });
 
+test("a Commons author's escaped entity is decoded once, not twice", () => {
+  const [item] = candidatesFromCommons({
+    query: {
+      pages: [
+        page(
+          {},
+          {
+            extmetadata: {
+              LicenseShortName: { value: "CC0" },
+              Artist: { value: "R&amp;lt;D &amp;amp; Co" },
+            },
+          },
+        ),
+      ],
+    },
+  });
+  assert.equal(item.author, "R&lt;D &amp; Co");
+});
+
 test("findCommonsImages searches, downloads and credits, and never throws", async () => {
   const jpg = jpeg(1024, 683);
   const urls = [];

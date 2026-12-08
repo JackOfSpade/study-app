@@ -16,7 +16,11 @@ import { taskInstructions, validateAnswer } from "./lib/ai-contracts.mjs";
 import { userMessageLine } from "./lib/attachments.mjs";
 
 export { userMessageLine };
-import { fillOmittedHelp, helpStreamGate } from "./lib/help-gate.mjs";
+import {
+  fillOmittedHelp,
+  helpStreamGate,
+  withAssistedFluency,
+} from "./lib/help-gate.mjs";
 import { isRecord } from "./lib/is-record.mjs";
 import { applyReview, reviewPrompt } from "./lib/question-review.mjs";
 import { sumKnown } from "./lib/measure.mjs";
@@ -25,9 +29,9 @@ import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
 import { SLIDE_BLOCK_KINDS } from "./lib/classroom-schema.mjs";
 import { LESSON_BLOCK_KINDS } from "./lib/lesson-schema.mjs";
 
-/** Every AI task's model and effort: the measured quality knee from the
- * 2026-11-11 and 2026-11-12 ladders (docs/AI_MODEL_SELECTION.md, "Measured
- * results"). Aliases always resolve to the latest version of each model. */
+/** Every AI task's model and effort. Every setting listed is a measured
+ * quality knee unless its own comment says otherwise; the evidence is in the
+ * Current settings table of docs/AI_MODEL_SELECTION.md. Aliases always resolve to the latest version of each model. */
 const live = (timeoutMs = 120_000, model = "sonnet", effort = "medium") => ({
   model,
   effort,
@@ -56,6 +60,11 @@ const TASK_PROFILES = Object.freeze({
     stableKeys: ["curriculum", "generationPolicy", "runtimeSupport"],
   },
   tutor: {
+    // Sonnet low is the quality knee: 8.7-8.9 of 10 on 25 cases (9 learner
+    // drawings, 8 study, 8 answer) with no serious fault and 100% valid first
+    // try; no dearer Sonnet or Opus setting scored higher, every Haiku setting
+    // had 8-16 serious faults (2026-12-08 optimisation pass,
+    // docs/AI_MODEL_SELECTION.md).
     ...live(120_000, "sonnet", "low"),
     // Nearly all of a tutor request is the same on every turn of one question.
     // Whatever stays in the message is paid for again in full each turn,
@@ -84,11 +93,18 @@ const TASK_PROFILES = Object.freeze({
   assess: {
     // Sonnet low: Haiku high credited a flawed part the tutor had confirmed
     // in 9-10 of 49 cases, Sonnet low in 1 (2026-11-28, docs/AI_MODEL_SELECTION.md).
+    // Re-measured with learner drawings: Sonnet low caught every planted flaw
+    // (32 of 32) and graded the 4 drawing cases right, 9.93-9.96 of 10, 36/36
+    // valid first try; Haiku missed planted flaws (8-12 serious faults), Opus
+    // had 1-2 (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md).
     ...live(5 * 60_000, "sonnet", "low"),
     stableKeys: ["assessmentCriteria", "curriculum", "problem"],
   },
   "review-environment": {
-    ...live(120_000, "haiku", "medium"),
+    // Sonnet low: on 16 rebuilt cases x3 (2026-12-08, docs/AI_MODEL_SELECTION.md)
+    // Haiku medium held back 2 of 6 complete observations by asking for proof
+    // the skill does not need; Sonnet low none, and no false credit.
+    ...live(120_000, "sonnet", "low"),
     stableKeys: ["instruction", "definition"],
   },
   "reconcile-roadmap": { ...authoring("high"), stableKeys: ["instruction"] },
@@ -98,10 +114,18 @@ const TASK_PROFILES = Object.freeze({
     ...authoring("high"),
     stableKeys: ["curriculum", "lessonPolicy"],
   },
-  // The classroom (docs/CLASSROOM.md). `classroom` is Opus high by analogy with
-  // `lesson` (not yet measured for decks); `classroom-turn` is Opus low, adopted
-  // from Interview Helper's live main reply (Sonnet low was 2.5 s faster but
-  // lost blind 22 to 43), not yet measured for teaching.
+  // The classroom (docs/CLASSROOM.md). `classroom` is Opus high, the measured
+  // knee (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md). In a
+  // blind run of 48 classes, Sonnet xhigh scored 8.42 of 10 at $0.54 a class,
+  // Opus high 8.21 at $0.53 and Opus medium 7.66 at $0.47. Opus medium lost to
+  // Sonnet xhigh on 8 of 8 cases and is rejected; Opus high and Sonnet xhigh
+  // differ by 0.21, inside the noise, at equal cost, so Opus high stays and
+  // Sonnet xhigh is an open alternative. `classroom-turn` runs at Opus
+  // medium for every payload.kind (2026-12-08, docs/AI_MODEL_SELECTION.md):
+  // Opus low made worked-example slips with wrong totals on both kinds (about
+  // 2 of 16 check replies on the loop-trace case, and a raised-hand question
+  // reply in ts3-r1-set), while Opus medium made 0 in 85 check replies. Its
+  // ~0.5-0.9 s later first word is accepted: a wrong total is worse.
   classroom: {
     ...authoring("high"),
     // A class can be up to CLASSROOM_LIMITS.bytes (64,000); the correction
@@ -112,7 +136,12 @@ const TASK_PROFILES = Object.freeze({
     stableKeys: ["curriculum", "classroomPolicy"],
   },
   "classroom-turn": {
-    ...live(120_000, "opus", "low"),
+    // Opus medium is the measured knee: pooled 8.69 of 10 vs Sonnet
+    // medium/low 8.45, with 100/100 valid first try; Sonnet graded a fully
+    // wrong binary-search trace "partly" in 5 of 16 replies, no Opus setting
+    // did; Opus high's +0.20 is inside the 0.36 noise floor (2026-12-08
+    // optimisation pass, docs/AI_MODEL_SELECTION.md).
+    ...live(120_000, "opus", "medium"),
     // learnerProfile is the same on every turn of one class, like the deck.
     stableKeys: [
       "instruction",
@@ -124,42 +153,56 @@ const TASK_PROFILES = Object.freeze({
     ],
   },
   // One figure of a class, drawn as SVG after the deck is accepted
-  // (docs/CLASSROOM.md, "Figures drawn for the class"). Opus low, by analogy
-  // with Interview Helper's `practice-call-diagram` stage, not measured: a
-  // wrong value on a figure misleads like a wrong example, and the learner
-  // waits on the slowest figure while the class is prepared.
+  // (docs/CLASSROOM.md, "Figures drawn for the class"). Sonnet medium is the
+  // measured knee: all 27 figures valid with exact values, 9.9-10 of 10;
+  // Sonnet low was 0.24 lower (layout faults), Sonnet high and every Opus
+  // setting no better; was Opus low by analogy (2026-12-08 optimisation pass,
+  // docs/AI_MODEL_SELECTION.md).
   "classroom-figure": {
-    ...live(5 * 60_000, "opus", "low"),
+    ...live(5 * 60_000, "sonnet", "medium"),
     // One SVG figure is small; a generous bound covers its rejected reply.
     rejectedMax: 16_000,
     idleMs: 90_000,
     stableKeys: ["figurePolicy"],
   },
   // Choosing a photo for one slide among downloaded candidates, which are
-  // sent as images (docs/CLASSROOM.md, "Photos found for the class"). Sonnet
-  // medium, adopted by analogy from Interview Helper's
-  // `practice-call-visual-pick` stage, not measured.
+  // sent as images (docs/CLASSROOM.md, "Photos found for the class"). Haiku
+  // xhigh is the measured knee: 9.87 of 10 over 30 answers, no serious fault,
+  // never followed a misleading or injected title or picked a watermarked
+  // image, 30/30 valid first try; Opus low and xhigh scored 10.0, a gap inside
+  // Haiku xhigh's own 0.2 rerun spread; Haiku medium had a serious fault; was
+  // Sonnet medium by analogy (2026-12-08 optimisation pass,
+  // docs/AI_MODEL_SELECTION.md).
   "classroom-picture": {
-    ...live(120_000, "sonnet", "medium"),
+    ...live(120_000, "haiku", "xhigh"),
     idleMs: 60_000,
     stableKeys: ["picturePolicy"],
   },
-  // The intake that tailors a class (docs/CLASSROOM.md). A placeholder: Opus
-  // medium is not yet measured (docs/AI_MODEL_SELECTION.md policy).
+  // The intake that tailors a class (docs/CLASSROOM.md). Sonnet low is the
+  // measured knee: 8.75-8.77 of 10 on 12 cases, 36/36 valid first try; no
+  // dearer setting beat it (best 8.75), Opus medium scored 8.33-8.46 at about
+  // 2.2 times the cost, Haiku credited a stated misconception as knowledge and
+  // under-levelled an expert (2026-12-08 optimisation pass,
+  // docs/AI_MODEL_SELECTION.md).
   "topic-intake": {
-    ...live(120_000, "opus", "medium"),
+    ...live(120_000, "sonnet", "low"),
     stableKeys: ["intakePolicy"],
   },
-  // The adaptive route (docs/LEARNING_PATH.md §9). Opus high, chosen by
-  // reasoning: one plan steers every lesson and test that follows, and after
-  // the first plan it runs in the background, so quality outweighs speed. Not
-  // yet measured (docs/AI_MODEL_SELECTION.md).
+  // The adaptive route (docs/LEARNING_PATH.md §9). Opus high is the measured
+  // knee: 9.14 of 10 with no serious fault on 9 learner records; Opus medium
+  // (8.50 then 9.06) made the only serious non-Haiku fault (test-first on
+  // general job background) and missed a clash a record held; no Haiku setting
+  // came close (best 8.28). After the first plan it runs in the background
+  // (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md).
   "plan-path": {
     ...live(10 * 60_000, "opus", "high"),
     stableKeys: ["planPolicy"],
   },
-  // Cheat sheets (docs/LEARNING_PATH.md). Sonnet medium, adopted by analogy
-  // with topic-intake; not yet measured (docs/AI_MODEL_SELECTION.md).
+  // Cheat sheets (docs/LEARNING_PATH.md). Sonnet medium is the measured knee:
+  // 8.81 of 10 on 8 cases, no dearer setting scored higher (Sonnet high 8.50,
+  // every Opus setting 8.38 or below, Opus xhigh timed out on the milestone
+  // sheet), Haiku high was 1.19 lower (2026-12-08 optimisation pass,
+  // docs/AI_MODEL_SELECTION.md).
   "cheat-sheet": {
     ...live(120_000, "sonnet", "medium"),
     stableKeys: ["curriculum", "cheatSheetPolicy"],
@@ -175,6 +218,11 @@ const TASK_PROFILES = Object.freeze({
     ],
   },
 });
+/** Efforts production may run; `max` is never offered. */
+const PRODUCTION_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+for (const [operation, profile] of Object.entries(TASK_PROFILES))
+  if (profile.effort !== undefined && !PRODUCTION_EFFORTS.has(profile.effort))
+    throw Error(`The ${operation} profile names effort ${profile.effort}`);
 /** Every task runs the model and effort in its own profile. The
  * unknown task still throws so a typo cannot silently call the wrong model. */
 export function taskProfile(operation) {
@@ -838,6 +886,9 @@ export function createClaudeGateway({
   usageLogMaxBytes = USAGE_LOG_MAX_BYTES,
   profileFor,
   replaySamples,
+  // Measurement only (the ladder): told of each rejected reply with the
+  // validator's reason and the raw text. The app never passes it.
+  onRejected,
 } = {}) {
   mkdirSync(cwd, { recursive: true });
   const logUsage = usageSink(usageLog, usageLogMaxBytes);
@@ -1039,7 +1090,11 @@ export function createClaudeGateway({
         answer,
         trimmedKeys(parsed),
       );
-      if (revised !== answer) validate(job, revised, { final: false });
+      // The reviewer never draws: the board is the writer's, already
+      // accepted (perhaps with its layout waived), or removed. So its layout
+      // is not judged again, or every revision of such a question would fail.
+      if (revised !== answer)
+        validate(job, revised, { final: false, layoutFinal: true });
       const review = revised === answer ? "ok" : "revised";
       log(done.meta, "accepted", {
         stage: "review",
@@ -1135,8 +1190,11 @@ export function createClaudeGateway({
       };
       let prompt = user,
         problem;
-      // A rejected answer gets one correction.
-      const attempts = 2;
+      // A rejected answer gets one correction, and a last answer whose
+      // question board hides its own text (BOARD_LAYOUT) one more about that
+      // board, after which the board's layout is no longer checked.
+      let attempts = 2;
+      let layoutRetry = false;
       // A stalled call (no output while alive) is started again once.
       let stallRetried = false;
       for (let attempt = 0; attempt < attempts; attempt++) {
@@ -1172,7 +1230,7 @@ export function createClaudeGateway({
             throw Error(
               'The reply was not one valid JSON object. Write a single JSON object with every required field, and inside a string value write each double quote as \\" and each line break as \\n',
             );
-          const answer = trimmedKeys(parsed);
+          let answer = trimmedKeys(parsed);
           if (dialogue) {
             // A tutor turn that gives no verdict at all is a follow-up, never
             // a completion: it continues the conversation and awards nothing.
@@ -1187,8 +1245,14 @@ export function createClaudeGateway({
               console.error(
                 `Tutor reply (attempt ${attempt}) omitted help on a ${filled} reply with nothing unlocked; read as no help`,
               );
+            // Fluent means reached without help: after a nudge, hint or
+            // given step in the open part it is read as partial.
+            answer = withAssistedFluency(payload, answer);
           }
-          validate(job, answer, { final: attempt === attempts - 1 });
+          validate(job, answer, {
+            final: attempt === attempts - 1,
+            layoutFinal: layoutRetry,
+          });
           logCall(call, measured, "accepted", replyShape(job, answer));
           answered =
             operation === "generate" && profile.review
@@ -1197,7 +1261,12 @@ export function createClaudeGateway({
           return answered;
         } catch (error) {
           problem = String(error?.message ?? error);
+          if (error?.code === "BOARD_LAYOUT" && !layoutRetry) {
+            layoutRetry = true;
+            attempts += 1;
+          }
           logCall(call, measured, "rejected");
+          onRejected?.({ operation, attempt, problem, text });
           console.error(
             `Rejected ${operation} reply (attempt ${attempt}): ${problem.slice(0, 300)} | ${replySkeleton(text)}`,
           );

@@ -86,8 +86,8 @@ export class BridgeInterrupted extends Error {
 /** Whether a failed request may be sent again unchanged without asking. */
 export const isInterruption = (error: unknown) =>
   error instanceof BridgeInterrupted;
-/** True once the request's own wait budget ended it: a failure after that is
- * that decision, never a cut line. */
+/** True once the request's own wait budget ended it, or its caller cancelled
+ * it: a failure after that is that decision, never a cut line. */
 type Decided = () => boolean;
 const cutUnlessDecided = (decided: Decided, error: unknown) => {
   if (decided()) return error;
@@ -214,7 +214,9 @@ export async function bridgeRequest<T extends object = Record<string, unknown>>(
       : {}),
     ...(provider === "claude-cli" && options?.onText ? { stream: true } : {}),
   });
-  const decided = () => timeout.aborted;
+  // The wait budget ending, or the caller cancelling, settles the request:
+  // neither is a cut line to retry.
+  const decided = () => timeout.aborted || !!options?.signal?.aborted;
   let r: Response;
   try {
     r = await fetch("/api/bridge", {
@@ -254,7 +256,7 @@ export async function bridgeRequest<T extends object = Record<string, unknown>>(
 }
 
 /** One photo the picture route found for a class slide. */
-export interface PictureReply {
+interface PictureReply {
   mediaType: string;
   data: string;
   width: number;

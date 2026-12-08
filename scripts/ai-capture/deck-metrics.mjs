@@ -10,11 +10,12 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { isNumber, percentile } from "../lib/measure.mjs";
+import { isNumber, median, percentile } from "../lib/measure.mjs";
 
-/** The narration speed the app assumes (docs/CLASSROOM.md): about 390 ms a word. */
-export const MS_PER_WORD = 390;
-/** The policy asks about 1 spoken word per 2 characters of new code. */
+/** The narration speed the app assumes (docs/CLASSROOM.md): about 440 ms a word. */
+export const MS_PER_WORD = 440;
+/** The policy asks about one spoken sentence per new code line, which for a
+ * typical line comes to about 1 word per 2 new characters. */
 export const WORDS_PER_CHAR_ASKED = 0.5;
 export const LABEL_CHARS = 80;
 export const FIGURE_KINDS = ["board", "svg", "table", "steps", "code"];
@@ -22,8 +23,8 @@ export const FIGURE_KINDS = ["board", "svg", "table", "steps", "code"];
 export const LIMITS = Object.freeze({
   /** Words per slide script, outside which a slide is thin or long. */
   scriptWords: [8, 260],
-  /** Spoken words per new code character, outside which the typing outruns
-   * the voice or the voice waits for the typing. */
+  /** Spoken words per new code character, outside which the line reveal
+   * outruns the voice or the voice lingers over lines already shown. */
   speechPerChar: [0.25, 1.2],
   /** Only a step of at least this many new characters is judged. */
   minStepChars: 12,
@@ -57,8 +58,8 @@ export function scriptParts(script) {
   return parts;
 }
 
-/** Characters of `code` on lines the previous block did not have: what typing
- * a build adds. A first block (no previous code) is typed whole. */
+/** Characters of `code` on lines the previous block did not have: what a
+ * build reveals. A first block (no previous code) is revealed whole. */
 export function newCodeChars(code, previous) {
   const lines = String(code ?? "").split("\n");
   if (typeof previous !== "string") return lines.join("\n").trim().length;
@@ -74,7 +75,7 @@ export function newCodeChars(code, previous) {
   return Math.max(0, chars - 1);
 }
 
-/** One entry per code block of a slide: the new characters it types and the
+/** One entry per code block of a slide: the new characters it reveals and the
  * words spoken after its mark until the next mark. A block with no mark has
  * `words: null`. */
 export function codeSteps(slide) {
@@ -170,7 +171,6 @@ export function flags(metrics) {
   if (metrics.checks < LIMITS.checks[0] || metrics.checks > LIMITS.checks[1])
     add("check-count", `${metrics.checks} checks`);
   metrics.scriptWords.forEach((count, index) => {
-    // The title-only opening slide is spoken at length by design; judge the rest.
     if (count < LIMITS.scriptWords[0] || count > LIMITS.scriptWords[1])
       add("script-length", `slide ${index + 1}: ${count} words`);
   });
@@ -224,7 +224,7 @@ export function summarize(rows) {
   for (const key of METRICS) {
     const values = rows.map((row) => row[key]).filter(isNumber);
     out[key] = {
-      median: percentile(values, 50),
+      median: median(values),
       p90: percentile(values, 90),
       max: values.length ? Math.max(...values) : null,
     };
@@ -242,7 +242,7 @@ export function summarize(rows) {
     .filter(isNumber);
   out.wordsPerChar = {
     steps: ratios.length,
-    median: percentile(ratios, 50),
+    median: median(ratios),
     p10: percentile(ratios, 10),
     p90: percentile(ratios, 90),
   };

@@ -426,8 +426,34 @@ test("a part that asks for more than one thing is sent back, a single ask is not
       "Which category is the main cause of the wait, and what in the trace shows it?",
       "What happens when the user types and when they click Send?",
       "Her team, which is on Studio and which she pays for, owns it. Which check rejects the request first, and why?",
+      // 2026-12-08 fig-gen runs: a leading time clause sets the scene.
+      "When the user types one character into the caption box, what rendering work happens that does not need to, and why?",
+      "When a screen-reader user's focus reaches the delete button, what will they hear about it, and why?",
+      "Does the quoted line state a user outcome? Say why.",
+      // bl3 runs: a yes/no judgment with its reason is one answer.
+      "Is the teammate's Outcome line a user outcome? Why or why not?",
+      "Should the team ship this flag to everyone today? Why?",
+      // lf4 run: a qualifier on the reason frames that one reason.
+      "Which one would you cover, and why, in terms of what would go wrong for users and how often?",
     ]),
     undefined,
+  );
+  // A second real question after the yes/no one is still two requests.
+  for (const part of [
+    "Is the teammate's Outcome line a user outcome? What would you write instead?",
+    "Is this index needed? Why or why not? Which query would it slow down?",
+    "Which one would you cover, and why, and how long would it take?",
+  ])
+    assert.match(
+      compoundPartProblem([part]) ?? "",
+      /^parts\[0\] asks for more than one thing/,
+      part,
+    );
+  // A question opening with 'when' is still an ask of its own.
+  assert.match(
+    compoundPartProblem(["When does the effect run, and what does it log?"]) ??
+      "",
+    /lists several asks in one sentence/,
   );
   // One value that happens to hold a number is not a count of items.
   assert.equal(
@@ -502,11 +528,24 @@ test("generate refuses scope definitions the app would refuse, inside the same c
   assert.doesNotThrow(() =>
     validateAnswer(job, reply("responsibility-boundary"), { final: true }),
   );
-  // A real Opus reply on 2026-11-28 used the contract id as the scope id.
-  const wrongScope = reply("core");
-  wrongScope.scopeDefinitions[0].id = "live-0-PE:T01.1/D1";
+  // Real Opus replies (2026-11-28, 2026-12-08) used the contract id or other
+  // punctuation as the scope id. The id follows from objectiveId and depth,
+  // so it is rewritten instead of costing a correction.
+  for (const written of ["live-0-PE:T01.1/D1", "PE.T01.1.D1"]) {
+    const wrongScope = reply("core");
+    wrongScope.scopeDefinitions[0].id = written;
+    assert.doesNotThrow(() => validateAnswer(job, wrongScope, { final: true }));
+    assert.equal(wrongScope.scopeDefinitions[0].id, "PE:T01.1/D1");
+  }
+  const noId: Record<string, unknown> = reply("core").scopeDefinitions[0];
+  delete noId.id;
   assert.throws(
-    () => validateAnswer(job, wrongScope, { final: true }),
+    () =>
+      validateAnswer(
+        job,
+        { ...reply("core"), scopeDefinitions: [noId] },
+        { final: true },
+      ),
     /scopeDefinitions id must be exactly "PE:T01.1\/D1"/,
   );
   const otherObjective = reply("core");

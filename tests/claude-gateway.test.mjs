@@ -344,7 +344,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
         "topic-intake",
         "plan-path",
       ].map((op) => {
-        const p = taskProfile(op, {});
+        const p = taskProfile(op);
         return [op, `${p.model}/${p.effort}`];
       }),
     ),
@@ -352,15 +352,15 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       tutor: "sonnet/low",
       assess: "sonnet/low",
       generate: "opus/high",
-      "review-environment": "haiku/medium",
+      "review-environment": "sonnet/low",
       "reconcile-roadmap": "opus/high",
       lesson: "opus/high",
       "lesson-chat": "haiku/high",
       classroom: "opus/high",
-      "classroom-turn": "opus/low",
-      "classroom-figure": "opus/low",
-      "classroom-picture": "sonnet/medium",
-      "topic-intake": "opus/medium",
+      "classroom-turn": "opus/medium",
+      "classroom-figure": "sonnet/medium",
+      "classroom-picture": "haiku/xhigh",
+      "topic-intake": "sonnet/low",
       "plan-path": "opus/high",
     },
   );
@@ -404,6 +404,31 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
   ]);
   assert.equal(taskProfile("lesson-chat").timeoutMs, 120_000);
   assert.throws(() => taskProfile("complete"), /Unknown AI task/);
+});
+
+test("every classroom turn runs at Opus medium, whatever its kind", async () => {
+  for (const kind of ["check", "question"]) {
+    const calls = [];
+    await gateway(['{"text":"a"}'], calls).run("classroom-turn", {
+      kind,
+      learner: "x",
+    });
+    const arg = (flag) => calls[0].args[calls[0].args.indexOf(flag) + 1];
+    assert.equal(`${arg("--model")}/${arg("--effort")}`, "opus/medium");
+  }
+});
+
+test("an explicit profileFor setting overrides the task's model and effort", async () => {
+  const calls = [];
+  await gateway(['{"text":"a"}'], calls, {
+    profileFor: (operation) => ({
+      ...taskProfile(operation),
+      model: "sonnet",
+      effort: "high",
+    }),
+  }).run("classroom-turn", { kind: "check" });
+  assert.equal(calls[0].args[calls[0].args.indexOf("--effort") + 1], "high");
+  assert.equal(calls[0].args[calls[0].args.indexOf("--model") + 1], "sonnet");
 });
 
 test("calls are locked down and cannot bill an API key", () => {
@@ -533,6 +558,30 @@ test("a tutor follow-up that omits complete continues the conversation", async (
   );
 });
 
+test("a fluent signal after a nudge in the open part is read as partial, with no correction round", async () => {
+  const closing =
+    '{"help":{"nudges":[],"hints":[],"gives":[],"offers":[]},"text":"Correct.","complete":true,"outcome":"solved","knowledge":{"facets":[{"id":"f","status":"demonstrated"}],"signal":{"fluency":"fluent"}}}';
+  const calls = [];
+  const answer = await gateway([closing], calls, {
+    validate: validateAnswer,
+  }).run("tutor", {
+    mode: "terminal-dialogue",
+    helpPolicy: { unlocked: [] },
+    messages: [
+      { kind: "human", seq: 1, text: "Here." },
+      {
+        kind: "tutor",
+        seq: 2,
+        text: "Count the passes.",
+        help: { nudges: ["f"], hints: [], gives: [], offers: [] },
+      },
+      { kind: "human", seq: 3, text: "Fixed." },
+    ],
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(answer.knowledge.signal.fluency, "partial");
+});
+
 test("a closing tutor reply that omits help is accepted without a correction round", async () => {
   const closing =
     '{"text":"All four parts are answered.","complete":true,"partComplete":false,"outcome":"solved"}';
@@ -646,6 +695,38 @@ test("a rejected answer gets one correction, then fails plainly", async () => {
   });
 });
 
+test("a last answer whose board hides its text gets one more try, about the board", async () => {
+  const calls = [];
+  const seen = [];
+  const layout = () =>
+    Object.assign(Error("The question's board hides some of its text"), {
+      code: "BOARD_LAYOUT",
+    });
+  const g = gateway(['{"bad":1}', '{"cramped":1}', '{"ok":1}'], calls, {
+    validate: (_job, answer, options) => {
+      seen.push(options);
+      if (answer.bad) throw Error("wrong shape");
+      if (answer.cramped && options.final) throw layout();
+    },
+  });
+  assert.deepEqual(await g.run("review-environment", {}), { ok: 1 });
+  assert.deepEqual(seen, [
+    { final: false, layoutFinal: false },
+    { final: true, layoutFinal: false },
+    { final: true, layoutFinal: true },
+  ]);
+  assert.ok(calls[2].input.includes("board hides some of its text"));
+  // The extra try is given once.
+  const failing = gateway(['{"a":1}', '{"b":1}', '{"c":1}', '{"ok":1}'], [], {
+    validate: (_job, answer) => {
+      if (!answer.ok) throw layout();
+    },
+  });
+  await assert.rejects(failing.run("review-environment", {}), {
+    code: "CLAUDE_INVALID_ANSWER",
+  });
+});
+
 test("a repeated request id joins the same call and never pays twice", async () => {
   const calls = [];
   const g = gateway(['{"ok":1}'], calls);
@@ -679,7 +760,7 @@ test("failures say what to do: usage limit, sign-in, wrong model", async () => {
     gateway(
       [
         {
-          model: "claude-sonnet-5-5",
+          model: "claude-haiku-5-5",
           result: { type: "result", subtype: "success", result: "{}" },
         },
       ],
@@ -1156,7 +1237,7 @@ const resultEvent = (extra = {}) => ({
   ...extra,
 });
 const fullReply = (extra = {}) => ({
-  model: "claude-haiku-5-5",
+  model: "claude-sonnet-5-5",
   result: resultEvent(extra),
 });
 
@@ -1170,9 +1251,9 @@ test("a successful call logs exactly one measured row", async () => {
   assert.equal(row.at, new Date(row.at).toISOString());
   assert.equal(row.operation, "review-environment");
   assert.equal(row.attempt, 0);
-  assert.equal(row.alias, "haiku");
-  assert.equal(row.effort, "medium");
-  assert.equal(row.model, "claude-haiku-5-5");
+  assert.equal(row.alias, "sonnet");
+  assert.equal(row.effort, "low");
+  assert.equal(row.model, "claude-sonnet-5-5");
   assert.equal(row.costUsd, 0.0123);
   assert.equal(row.inputTokens, 120);
   assert.equal(row.outputTokens, 45);
@@ -1201,6 +1282,25 @@ test("a rejected reply then a valid correction logs both attempts", async () => 
       [1, "accepted"],
     ],
   );
+});
+
+test("onRejected hears each rejected reply with the validator's reason", async () => {
+  const heard = [];
+  const g = gateway(['{"bad":1}', '{"ok":1}'], [], {
+    onRejected: (event) => heard.push(event),
+    validate: (_job, answer) => {
+      if (answer.bad) throw Error("wrong shape");
+    },
+  });
+  assert.deepEqual(await g.run("review-environment", {}), { ok: 1 });
+  assert.deepEqual(heard, [
+    {
+      operation: "review-environment",
+      attempt: 0,
+      problem: "wrong shape",
+      text: '{"bad":1}',
+    },
+  ]);
 });
 
 test("a failed call logs its failure outcome and null measurements", async () => {
@@ -1235,7 +1335,7 @@ test("usage rows carry no prompt, reply or request id content", async () => {
   const g = gateway(
     [
       {
-        model: "claude-haiku-5-5",
+        model: "claude-sonnet-5-5",
         result: resultEvent({
           result: `{"text":"REPLY-${marker}"}`,
           stderr: `STDERR-${marker}`,
@@ -1409,9 +1509,9 @@ test("replay samples capture one private JSON per finished call", async () => {
   assert.deepEqual(sample.payload, payload);
   assert.deepEqual(sample.answer, { ok: 1 });
   assert.equal(sample.outcome, "accepted");
-  assert.equal(sample.alias, "haiku");
-  assert.equal(sample.effort, "medium");
-  assert.equal(sample.model, "claude-haiku-5-5");
+  assert.equal(sample.alias, "sonnet");
+  assert.equal(sample.effort, "low");
+  assert.equal(sample.model, "claude-sonnet-5-5");
   assert.equal(sample.costUsd, 0.0123);
   assert.equal(typeof sample.durationMs, "number");
   assert.equal(sample.attempts, 1);
@@ -1422,11 +1522,11 @@ test("replay capture records a rejected answer as invalid", async () => {
   const g = gateway(
     [
       {
-        model: "claude-haiku-5-5",
+        model: "claude-sonnet-5-5",
         result: resultEvent({ result: '{"bad":1}' }),
       },
       {
-        model: "claude-haiku-5-5",
+        model: "claude-sonnet-5-5",
         result: resultEvent({ result: '{"bad":2}' }),
       },
     ],

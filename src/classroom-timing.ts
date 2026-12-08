@@ -6,8 +6,10 @@
  */
 import type { Alignment, SpokenWord } from "./classroom-types";
 
-/** The measured speaking rate of Interview Helper's voices. */
-export const MS_PER_WORD = 390;
+/** The tutor's speaking rate: Interview Helper's measured 390 ms a word at
+ * voice speed 1, slowed to the classroom voice's default speed of 0.88
+ * (scripts/lib/eleven-voice.mjs), about 136 words a minute. */
+export const MS_PER_WORD = 440;
 
 /** Interview Helper's limit on the unheard text sent to the teacher. */
 const UNHEARD_LIMIT = 700;

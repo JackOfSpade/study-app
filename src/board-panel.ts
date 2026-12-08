@@ -11,7 +11,7 @@ import type {
   BoardChangeRecord,
   BoardElement,
 } from "../scripts/lib/board-schema.mjs";
-import { boardSvg, boardTextVersion } from "./board-figure";
+import { boardSvg, boardTextVersion, elementsAtStep } from "./board-figure";
 import { build, createBoardEditor } from "./board-editor";
 import type { BoardEditor } from "./board-editor";
 import {
@@ -27,7 +27,7 @@ import type { Encounter } from "./model";
 // ---------------------------------------------------------------------------
 
 /** The longest label a reference carries. */
-export const REFERENCE_LABEL_MAX = 40;
+const REFERENCE_LABEL_MAX = 40;
 
 const nameOf = (el: BoardElement): string => {
   const named = "label" in el ? el.label : "text" in el ? el.text : undefined;
@@ -276,16 +276,8 @@ export function createBoardPanel(host: BoardPanelHost) {
         }),
       ),
     );
-    const step = s.step;
     textBody.replaceChildren(
-      build(
-        boardTextVersion(
-          elements.filter(
-            (el) =>
-              step === undefined || el.step === undefined || el.step <= step,
-          ),
-        ),
-      ),
+      build(boardTextVersion(elementsAtStep(elements, s.step))),
     );
     if (dialog.open && following) paintDialog(name, elements, s.step);
   }

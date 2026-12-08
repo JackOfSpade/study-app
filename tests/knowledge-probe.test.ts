@@ -1546,7 +1546,7 @@ test("live question generation sends the track's probe records and a policy that
     assert.match(generatePayload.generationPolicy, /Use probeRecords/);
     assert.match(
       generatePayload.generationPolicy,
-      /prompt and the part on screen together must supply.*without using the chat/,
+      /prompt, its figure \(when it has one\) and the part on screen together must supply.*without using the chat/,
     );
     assert.match(
       generatePayload.generationPolicy,
@@ -1636,6 +1636,10 @@ test("concession feedback always fits the completion bound, keeping the tutor's 
     "Question closed on a declared knowledge gap (Enumerative combinatorics). Recorded for later study; no mastery claimed.\n\nRecorded.",
   );
   assert.match(concessionFeedback([], "x"), /\(recorded earlier\)/);
+  assert.match(
+    concessionFeedback(["Placing keys"], "Moved on.", undefined, true),
+    /^Question closed without the drawing it asked for \(Placing keys\)\./,
+  );
   // A reply that fits beside the note is kept whole.
   const fits = "w".repeat(7_800);
   assert.ok(concessionFeedback(["A gap"], fits).endsWith("\n\n" + fits));

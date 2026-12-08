@@ -70,7 +70,7 @@ test("both classroom operations are served and have their own profile", () => {
   assert.equal(taskProfile("classroom").model, "opus");
   assert.equal(taskProfile("classroom").effort, "high");
   assert.equal(taskProfile("classroom-turn").model, "opus");
-  assert.equal(taskProfile("classroom-turn").effort, "low");
+  assert.equal(taskProfile("classroom-turn").effort, "medium");
 });
 
 test("classroom instructions carry their policy and the format", () => {
@@ -185,6 +185,35 @@ test("a classroom-turn reply is judged by the kind of the request", () => {
   );
 });
 
+test("a classroom-turn reply says code in words, a style check waived on the last try", () => {
+  const said = (text: string) => ({
+    text,
+    resume: "continue",
+    resolved: false,
+  });
+  const spoken =
+    "Calling size with null gives null, which is O(n) work on the item(s) at most. Is that clear?";
+  assert.doesNotThrow(() =>
+    validateAnswer(turnJob("question"), said(spoken), { final: false }),
+  );
+  for (const code of [
+    "Even [] == [] is false. Is that clear?",
+    "Write n ?? 10 instead. Is that clear?",
+    "With def size(n=10), what is size(None)?",
+    "Write `name` here. Is that clear?",
+  ]) {
+    assert.throws(
+      () => validateAnswer(turnJob("question"), said(code), { final: false }),
+      /say code in words/,
+    );
+    // The last try, and a caller that runs no attempts, are never refused.
+    assert.doesNotThrow(() =>
+      validateAnswer(turnJob("question"), said(code), { final: true }),
+    );
+    assert.doesNotThrow(() => validateAnswer(turnJob("question"), said(code)));
+  }
+});
+
 const intakeJob = (payload: J = {}) => ({
   operation: "topic-intake",
   payload: {
@@ -207,8 +236,8 @@ test("topic-intake is a registered operation with its own profile, opening and c
   assert.ok(AI_OPERATIONS.includes("topic-intake"));
   assert.equal(AI_OPERATIONS.length, new Set(AI_OPERATIONS).size);
   const profile = taskProfile("topic-intake");
-  assert.equal(profile.model, "opus");
-  assert.equal(profile.effort, "medium");
+  assert.equal(profile.model, "sonnet");
+  assert.equal(profile.effort, "low");
   assert.equal(profile.timeoutMs, 120_000);
   const text: string = taskInstructions("topic-intake", {});
   assert.ok(text.length > 500);
@@ -412,7 +441,10 @@ test("the classroom prompt keeps sentences off the slides and names the label li
     "label limit",
   );
   assert.ok(CLASSROOM_POLICY.includes("say it in the script"));
-  assert.ok(CLASSROOM_POLICY.includes("The opening slide is title-only"));
+  assert.ok(!CLASSROOM_POLICY.includes("title-only"));
+  assert.ok(
+    CLASSROOM_POLICY.includes("The opening slide may show code or a figure"),
+  );
   assert.ok(CLASSROOM_POLICY.includes("board, table and steps figures"));
   assert.ok(!CLASSROOM_POLICY.includes("${"));
 });
@@ -603,10 +635,10 @@ test("the classroom prompt teaches building code in builds:true steps with pacin
   for (const needle of [
     "builds:true",
     "each with its own [[show N]] mark placed right before the sentence that explains those lines",
-    "about one spoken word per two new characters of code",
-    "(a 40-character line wants about 20 words)",
+    "revealed one at a time, evenly across the words spoken after its mark",
+    "about one sentence per new line",
     "never a bare mark with nothing said after it",
-    "A code block that is not built on is typed whole",
+    "A code block that is not built on is revealed line by line",
   ])
     assert.ok(CLASSROOM_POLICY.includes(needle), needle);
   assert.ok(CLASSROOM_POLICY.includes("say it in the script"));

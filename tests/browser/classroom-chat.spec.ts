@@ -202,7 +202,13 @@ test("the teacher holds the class until the confusion is resolved", async ({
   await send(page).click();
   const history = page.locator(".classroom-history");
   await expect(history).toContainText("Does that clear it up?");
-  await expect(page.locator(".classroom-status")).toHaveText("Waiting for you");
+  // The class waits once the reply has been spoken (at the tutor's pace).
+  await expect(page.locator(".classroom-status")).toHaveText(
+    "Waiting for you",
+    {
+      timeout: 15_000,
+    },
+  );
   await expect(box(page)).toBeFocused();
   // No way past the open question: skip, back, the timeline and Lower hand.
   await expect(page.locator(".classroom-skip")).toBeDisabled();
@@ -391,6 +397,52 @@ test.describe("the class microphone", () => {
     expect(r.calls).toContain("ask:spoken question");
     // Speech never overwrites what was typed.
     expect(r.draft).toBe("my draft");
+  });
+
+  test("pausing lets go of the mic; speech and chat do nothing until play", async ({
+    page,
+  }) => {
+    const r = await inPage<any>(
+      page,
+      `
+      mount();
+      await sleep(20);
+      phase = "paused";
+      view.render(state());
+      await sleep(10);
+      const chip = container.querySelector(".classroom-mic-chip").textContent;
+      const released = calls.includes("mic-stop") && !micOpen;
+      calls.length = 0;
+      // A late event from the mic is ignored: no hand, no message.
+      events.onSpeechStart();
+      events.onUtterance(new Blob(["x"]));
+      const text = container.querySelector("#classroom-question");
+      const send = container.querySelector(".classroom-composer .classroom-send");
+      text.value = "typed while paused";
+      text.dispatchEvent(new Event("input"));
+      const sendDisabled = send.disabled;
+      text.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      await sleep(60);
+      const pausedCalls = [...calls];
+      const note = container.querySelector(".classroom-composer .classroom-error")?.textContent ?? "";
+      phase = "playing";
+      view.render(state());
+      await sleep(20);
+      return { chip, released, pausedCalls, sendDisabled, note,
+        kept: text.value, after: calls, chipAfter: container.querySelector(".classroom-mic-chip").textContent,
+        sendAfter: send.disabled };
+    `,
+    );
+    expect(r.chip).toBe("Mic paused");
+    expect(r.released).toBe(true);
+    expect(r.pausedCalls).not.toContain("raise");
+    expect(r.pausedCalls.some((c: string) => c.startsWith("ask:"))).toBe(false);
+    expect(r.sendDisabled).toBe(true);
+    expect(r.note).toContain("paused");
+    expect(r.kept).toBe("typed while paused");
+    expect(r.after).toContain("mic-start");
+    expect(r.chipAfter).toBe("Listening");
+    expect(r.sendAfter).toBe(false);
   });
 
   test("a spoken question that cannot be sent goes back to the box, beside the draft", async ({

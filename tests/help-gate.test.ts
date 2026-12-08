@@ -8,6 +8,7 @@ import {
   helpGateProblem,
   helpStreamGate,
   unlockedHelp,
+  withAssistedFluency,
 } from "../scripts/lib/help-gate.mjs";
 import { offeredHelp } from "../src/ai";
 import { TERMINAL_DIALOGUE_INSTRUCTION } from "../src/knowledge-probe";
@@ -339,5 +340,97 @@ test("the hint choice shows only for the tutor's open warning", () => {
       }),
     ),
     [],
+  );
+});
+
+test("a fluent signal after earlier help in the open part is read as partial", () => {
+  const tutor = (seq: number, declared: Record<string, string[]>) => ({
+    kind: "tutor",
+    seq,
+    text: "Count the passes in your drawing.",
+    help: help(declared),
+  });
+  const human = (seq: number) => ({ kind: "human", seq, text: "Here." });
+  const solved = (fluency: string) => ({
+    help: help(),
+    text: "Correct.",
+    complete: true,
+    outcome: "solved",
+    knowledge: {
+      facets: [{ id: "a", status: "demonstrated" }],
+      signal: { fluency, note: "redrew it after the nudge" },
+    },
+  });
+  const payload = (messages: unknown[], since?: number) => ({
+    ...gated(),
+    messages,
+    ...(since === undefined ? {} : { stage: { part: 2, since } }),
+  });
+  const nudged = payload([human(1), tutor(2, { nudges: ["a"] }), human(3)]);
+  const answer = solved("fluent");
+  const read = withAssistedFluency(nudged, answer);
+  assert.deepEqual(read.knowledge.signal, {
+    fluency: "partial",
+    note: "redrew it after the nudge",
+  });
+  assert.deepEqual(read.knowledge.facets, answer.knowledge.facets);
+  assert.equal(answer.knowledge.signal.fluency, "fluent", "input untouched");
+  // A hint or a given step counts the same as a nudge.
+  for (const declared of [{ hints: ["a"] }, { gives: ["b"] }] as Record<
+    string,
+    string[]
+  >[])
+    assert.equal(
+      withAssistedFluency(
+        payload([human(1), tutor(2, declared), human(3)]),
+        answer,
+      ).knowledge.signal.fluency,
+      "partial",
+    );
+  // Unchanged: no help yet, only an offer or a clarification, help in an
+  // earlier part, a rating other than fluent, no signal at all.
+  const unchanged: [string, unknown][] = [
+    ["first answer", payload([human(1)])],
+    ["offer only", payload([human(1), tutor(2, { offers: ["a"] }), human(3)])],
+    ["clarification", payload([human(1), tutor(2, {}), human(3)])],
+    [
+      "earlier part",
+      payload(
+        [
+          human(1),
+          tutor(2, { nudges: ["a"] }),
+          human(3),
+          tutor(4, {}),
+          human(5),
+        ],
+        4,
+      ),
+    ],
+    ["no messages", gated()],
+  ];
+  for (const [name, p] of unchanged)
+    assert.equal(withAssistedFluency(p, answer), answer, name);
+  for (const fluency of ["partial", "guessing", "declared-gap"]) {
+    const other = solved(fluency);
+    assert.equal(withAssistedFluency(nudged, other), other, fluency);
+  }
+  const silent = { help: help(), text: "Correct.", complete: true };
+  assert.equal(withAssistedFluency(nudged, silent), silent);
+  // Help in the open part, after the earlier part's last message, still counts.
+  assert.equal(
+    withAssistedFluency(
+      payload(
+        [
+          human(1),
+          tutor(2, {}),
+          human(3),
+          tutor(4, { nudges: ["a"] }),
+          human(5),
+        ],
+        3,
+      ),
+      answer,
+    ).knowledge.signal.fluency,
+    "partial",
   );
 });

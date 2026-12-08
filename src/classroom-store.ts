@@ -5,7 +5,11 @@
  * invalid row reads as missing and is left in place, never thrown on.
  */
 import type { ClassroomDeck } from "../scripts/lib/classroom-schema.mjs";
-import { PICTURE_ID, PICTURE_TYPES } from "../scripts/lib/classroom-schema.mjs";
+import {
+  PICTURE_ID,
+  PICTURE_TYPES,
+  TOPIC_KEY,
+} from "../scripts/lib/classroom-schema.mjs";
 import {
   isRating,
   type CheckVerdict,
@@ -278,7 +282,6 @@ export interface DetourRecord {
   skill: string;
   at: string;
 }
-const TOPIC_KEY = /^(PY|TS|PE):[TX]\d{2}$/;
 /** A clean copy of a stored detour, or undefined. */
 export function validDetourRecord(value: unknown): DetourRecord | undefined {
   if (!isRecord(value)) return undefined;

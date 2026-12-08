@@ -41,7 +41,9 @@ const ATTRIBUTES = new Set(
     "opacity fill-opacity stroke-opacity font-size font-family font-weight " +
     "text-anchor dominant-baseline id marker-start marker-end marker-mid " +
     "markerWidth markerHeight refX refY orient offset stop-color stop-opacity " +
-    "gradientUnits preserveAspectRatio dx dy rotate"
+    "gradientUnits preserveAspectRatio dx dy rotate " +
+    "font-style markerUnits fill-rule clip-rule stroke-miterlimit " +
+    "stroke-dashoffset letter-spacing text-decoration gradientTransform"
   ).split(" "),
 );
 
@@ -77,29 +79,39 @@ function externalReference(text) {
 
 /** The document with any XML declaration removed, or null when it is not a
  * plain, self-contained <svg> (the string-level checks of the source). */
-function checked(value) {
-  if (typeof value !== "string") return null;
+function checked(value, why = {}) {
+  const no = (reason) => {
+    why.reason = reason;
+    return null;
+  };
+  if (typeof value !== "string") return no(MALFORMED);
   const svg = value.trim().replace(/^<\?xml[^>]*\?>\s*/u, "");
-  if (
-    !svg.startsWith("<svg") ||
-    !svg.endsWith("</svg>") ||
-    svg.length > SVG_LIMITS.chars
-  )
-    return null;
-  if (
-    /<!|<\?|\bon[a-z]+\s*=|javascript:|\bdata:(?:[a-z0-9.+-]+\/|;|,)|@import|<style/iu.test(
-      svg,
-    )
-  )
-    return null;
+  if (!svg.startsWith("<svg") || !svg.endsWith("</svg>")) return no(MALFORMED);
+  if (svg.length > SVG_LIMITS.chars) return no("it is longer than the limit");
+  if (/<!|<\?/u.test(svg))
+    return no("it holds a comment, doctype or processing instruction");
+  const handler = /\b(on[a-z]+)\s*=/iu.exec(svg);
+  if (handler) return no(`the attribute "${clip(handler[1])}" is not allowed`);
+  if (/javascript:|\bdata:(?:[a-z0-9.+-]+\/|;|,)|@import/iu.test(svg))
+    return no(OUTSIDE);
+  if (/<style/iu.test(svg)) return no("the element <style> is not allowed");
   for (const match of svg.matchAll(/<\/?\s*([a-zA-Z][\w:-]*)/gu))
-    if (!ELEMENTS.has(match[1])) return null;
-  for (const match of svg.matchAll(/(?:xlink:)?href\s*=\s*["']([^"']*)["']/giu))
-    if (!match[1].startsWith("#")) return null;
-  if (externalReference(svg)) return null;
-  if (!/viewBox\s*=/u.test(svg)) return null;
+    if (!ELEMENTS.has(match[1]))
+      return no(`the element <${clip(match[1])}> is not allowed`);
+  for (const match of svg.matchAll(
+    /((?:xlink:)?href)\s*=\s*["']([^"']*)["']/giu,
+  ))
+    if (!match[2].startsWith("#"))
+      return no(`the attribute "${clip(match[1])}" is not allowed`);
+  if (externalReference(svg)) return no(OUTSIDE);
+  if (!/viewBox\s*=/u.test(svg)) return no("there is no viewBox");
   return svg;
 }
+
+const MALFORMED = "it is not one well-formed <svg> element";
+const OUTSIDE = "it refers to something outside the figure";
+/** A name as it may appear in a reason: never longer than 40 characters. */
+const clip = (name) => name.slice(0, 40);
 
 /** `&lt; &gt; &amp; &quot; &apos;` and numeric references decoded; undefined
  * when a reference is unknown, malformed or names a control character. */
@@ -139,13 +151,21 @@ const CLOSE = /<\/([A-Za-z][\w:-]*)\s*>/uy;
 /** The restricted SVG as a tree of allow-listed nodes, or null when the
  * document is not safe or not parsable. Text is entity-decoded. */
 export function parseSvg(svg) {
-  const source = checked(svg);
+  return parseWithReason(svg, {});
+}
+
+/** parseSvg, recording in why.reason the first thing it refused. */
+function parseWithReason(svg, why) {
+  const source = checked(svg, why);
   if (source === null) return null;
   let at = 0;
   let nodes = 0;
   let root = null;
   const stack = [];
-  const fail = () => null;
+  const fail = (reason = MALFORMED) => {
+    why.reason = reason;
+    return null;
+  };
   while (at < source.length) {
     const parent = stack[stack.length - 1];
     if (source[at] !== "<") {
@@ -177,8 +197,11 @@ export function parseSvg(svg) {
     }
     OPEN.lastIndex = at;
     const open = OPEN.exec(source);
-    if (!open || !ELEMENTS.has(open[1])) return fail();
-    if (++nodes > MAX_NODES || stack.length >= MAX_DEPTH) return fail();
+    if (!open) return fail();
+    if (!ELEMENTS.has(open[1]))
+      return fail(`the element <${clip(open[1])}> is not allowed`);
+    if (++nodes > MAX_NODES) return fail("it has too many elements");
+    if (stack.length >= MAX_DEPTH) return fail("it is nested too deeply");
     const node = { tag: open[1], attrs: {}, children: [] };
     at = OPEN.lastIndex;
     for (;;) {
@@ -187,14 +210,25 @@ export function parseSvg(svg) {
       if (!attr) break;
       at = ATTRIBUTE.lastIndex;
       const name = attr[1];
-      if (!ATTRIBUTES.has(name) || Object.hasOwn(node.attrs, name))
-        return fail();
+      const label = `"${clip(name)}" on <${clip(node.tag)}>`;
+      if (!ATTRIBUTES.has(name))
+        return fail(`the attribute ${label} is not allowed`);
+      if (Object.hasOwn(node.attrs, name))
+        return fail(`the attribute ${label} is given twice`);
       const value = decode(attr[2] ?? attr[3]);
-      if (value === undefined || !VALUE_CHARS.test(value)) return fail();
-      if (externalReference(value)) return fail();
+      if (value === undefined)
+        return fail(
+          `the attribute ${label} has a malformed character reference`,
+        );
+      if (!VALUE_CHARS.test(value))
+        return fail(
+          `the attribute ${label} has a value with characters that are not allowed`,
+        );
+      if (externalReference(value)) return fail(OUTSIDE);
       // Ids are plain names, so the renderer's per-figure renaming is
       // one-to-one and two ids can never collapse into one.
-      if (name === "id" && !/^[A-Za-z][\w-]*$/u.test(value)) return fail();
+      if (name === "id" && !/^[A-Za-z][\w-]*$/u.test(value))
+        return fail(`the attribute ${label} must be a plain name`);
       node.attrs[name] = value;
     }
     const tail = /\s*(\/)?>/uy;
@@ -212,9 +246,10 @@ export function parseSvg(svg) {
     if (!end[1]) stack.push(node);
     else if (parent === undefined) return fail(); // a self-closed root is empty
   }
-  if (root === null || stack.length !== 0) return null;
+  if (root === null || stack.length !== 0) return fail();
   const { xmlns, viewBox } = root.attrs;
-  if (xmlns !== undefined && xmlns !== XMLNS) return null;
+  if (xmlns !== undefined && xmlns !== XMLNS)
+    return fail('the attribute "xmlns" on <svg> is not the SVG namespace');
   const box = (viewBox ?? "")
     .trim()
     .split(/[\s,]+/u)
@@ -225,7 +260,9 @@ export function parseSvg(svg) {
     box[2] <= 0 ||
     box[3] <= 0
   )
-    return null;
+    return fail(
+      "the viewBox is not four numbers with a positive width and height",
+    );
   return root;
 }
 
@@ -234,6 +271,16 @@ export function parseSvg(svg) {
 export function safeSvg(value) {
   const source = checked(value);
   return source !== null && parseSvg(source) !== null ? source : null;
+}
+
+/** Undefined when safeSvg accepts the value, else one short reason naming the
+ * first thing refused. It names elements and attributes only, never values or
+ * text. */
+export function svgProblem(value) {
+  if (safeSvg(value) !== null) return undefined;
+  const why = {};
+  parseWithReason(value, why);
+  return why.reason ?? MALFORMED;
 }
 
 /** The words a figure shows: title, desc, text and tspan content, joined with

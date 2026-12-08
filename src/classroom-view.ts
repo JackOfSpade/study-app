@@ -22,9 +22,11 @@ import {
   pointerTime,
   type TimelineTick,
   stageOf,
+  timeOf,
   timelineTicks,
   timelineTotal,
-  typingMask,
+  newLineIndexes,
+  revealedLineCount,
   type Span,
   locateTime,
 } from "./classroom-typing";
@@ -35,6 +37,8 @@ const MIC_HINT_MS = 4000;
 export const MIC_UNAVAILABLE = "Microphone unavailable — you can still type.";
 export const MIC_MUTED_HINT =
   "Are you talking? Your mic is off. Unmute to speak.";
+/** Shown when Enter is pressed in the message box while the class is paused. */
+export const PAUSED_SEND = "The class is paused — press play to send.";
 export const MIC_NOT_CAUGHT =
   "Sorry, I didn't catch that — say it again or type it.";
 
@@ -204,6 +208,9 @@ export function createAudioSpeaker(
   };
   audio.addEventListener("loadedmetadata", applyRate);
   let ended: (() => void) | undefined;
+  // A load that is superseded drops its listeners and must not take over.
+  let loadId = 0;
+  let abandonLoad: (() => void) | undefined;
   audio.addEventListener("ended", () => {
     if (useAudio) ended?.();
   });
@@ -213,15 +220,23 @@ export function createAudioSpeaker(
   return {
     async load(url, durationSec) {
       audio.pause();
+      abandonLoad?.();
+      const mine = ++loadId;
       await silent.load(undefined, durationSec);
+      if (mine !== loadId) return;
       if (url === undefined) {
         useAudio = false;
         return;
       }
       await new Promise<void>((resolve, reject) => {
         const done = () => {
+          abandonLoad = undefined;
           audio.removeEventListener("canplay", ok);
           audio.removeEventListener("error", bad);
+        };
+        abandonLoad = () => {
+          done();
+          resolve();
         };
         const ok = () => {
           done();
@@ -237,7 +252,7 @@ export function createAudioSpeaker(
         applyRate();
         audio.load();
       });
-      useAudio = true;
+      if (mine === loadId) useAudio = true;
     },
     play(fromSec) {
       if (!useAudio) return silent.play(fromSec);
@@ -295,7 +310,7 @@ export interface ClassroomViewOptions {
   voiceNote?: string;
   /** Where the class sits in the curriculum, shown in the top bar. */
   location?: string;
-  /** Quiet buttons (Start over, New class...) shown in the top bar. */
+  /** Quiet buttons (Start over, Regenerate class...) shown in the top bar. */
   tools?: HTMLElement;
   /** The object URL of a stored photo, by picture id. */
   pictureUrl?: (id: string) => string | undefined;
@@ -446,6 +461,8 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   let destroyed = false;
   let sending = false;
   let pendingHand: { slide: number; offset: number } | undefined;
+  /** Paused means paused: no message goes and the microphone is let go. */
+  const isPaused = () => last?.phase === "paused";
 
   const root = make("div", "classroom");
   root.tabIndex = -1;
@@ -641,6 +658,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   function sendMessage() {
     const text = composerText.value.trim();
     if (!text || sending || last?.phase === "finished") return;
+    if (isPaused()) {
+      composerNote.textContent = PAUSED_SEND;
+      return;
+    }
     refocus = document.activeElement === composerText;
     composerNote.textContent = "";
     composerText.value = "";
@@ -662,7 +683,8 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   /** What the learner said goes the way a typed message does. While another
    * message is on its way it waits its turn; the typed draft is never used. */
   function sendSpoken(text: string) {
-    if (destroyed || last?.phase === "finished") return;
+    // Nothing said is answered while the class is paused.
+    if (destroyed || last?.phase === "finished" || isPaused()) return;
     if (sending) {
       spokenQueue.push(text);
       return;
@@ -679,7 +701,9 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     composerText.disabled = finished;
     composerText.setAttribute("aria-busy", String(sending));
     sendButton.disabled =
-      sending || finished || composerText.value.trim() === "";
+      sending || finished || isPaused() || composerText.value.trim() === "";
+    if (!isPaused() && composerNote.textContent === PAUSED_SEND)
+      composerNote.textContent = "";
     const len = composerText.value.length;
     counter.hidden = len < CHAT_COUNTER_FROM;
     counter.textContent = `${len}/${CLASSROOM_LIMITS.learnerText}`;
@@ -702,6 +726,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       if (e.key !== "Enter" || e.shiftKey || e.altKey) return;
       if (composing || e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
+      if (box === composerText && isPaused() && box.value.trim() !== "") {
+        composerNote.textContent = PAUSED_SEND;
+        return;
+      }
       if (e.repeat || button.hidden || button.disabled) return;
       if (box.value.trim() === "") return;
       button.click();
@@ -860,13 +888,11 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   const playhead = make("div", "classroom-playhead");
   // A detour names the id of the slide that teaches it.
   const detourOf = new Map<number, string>();
-  for (const d of (deck as { detours?: { slide: string; skill: string }[] })
-    .detours ?? []) {
+  for (const d of deck.detours ?? []) {
     const at = deck.slides.findIndex((s) => s.id === d.slide);
     if (at >= 0) detourOf.set(at, d.skill);
   }
-  const methodOf = (i: number) =>
-    (deck.slides[i] as { method?: string } | undefined)?.method;
+  const methodOf = (i: number) => deck.slides[i]?.method;
   const lightShares: number[] = deck.slides.map(() => 0);
   const segments = deck.slides.map((_slide, i) => {
     const seg = make("span", "classroom-segment");
@@ -893,17 +919,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   let dragValue: number | undefined;
   let tickKey = "";
   // The player's ticks plus the learner's raised hands.
-  type ViewTick = Omit<TimelineTick, "kind"> & {
-    kind: TimelineTick["kind"] | "hand";
-  };
-  let ticks: ViewTick[] = [];
-  const timeOf = (
-    durations: readonly number[],
-    slide: number,
-    offset: number,
-  ) =>
-    durations.slice(0, slide).reduce((a, b) => a + b, 0) +
-    Math.max(0, Math.min(offset, durations[slide] ?? offset));
+  let ticks: TimelineTick[] = [];
   const durationsNow = () => last?.slideDurations ?? [];
   const widthPx = () => timeline.getBoundingClientRect().width;
   const pointerX = (e: PointerEvent) =>
@@ -919,7 +935,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     const at = locateTime(durations, value);
     const slide = deck.slides[at.slide];
     if (!slide) return;
-    const tick = nearestTick(ticks as TimelineTick[], x, widthPx(), total);
+    const tick = nearestTick(ticks, x, widthPx(), total);
     bubble.textContent = [
       tick ? tick.label : slide.title,
       stageOf(methodOf(at.slide)).name,
@@ -931,11 +947,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   // Where the class is now, in seconds from its start.
   const nowValue = () => {
     if (!last) return 0;
-    const durations = durationsNow();
-    return (
-      (durations.slice(0, last.slide).reduce((a, b) => a + b, 0) || 0) +
-      Math.min(last.time, durations[last.slide] ?? last.time)
-    );
+    return timeOf(durationsNow(), last.slide, last.time);
   };
   const seekTo = (value: number) => {
     const durations = durationsNow();
@@ -1143,18 +1155,24 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
           ? "Mic muted"
           : finished
             ? "Mic off"
-            : micState === "hearing"
-              ? "Hearing you…"
-              : micState === "starting"
-                ? "Starting the mic…"
-                : "Listening";
+            : isPaused()
+              ? "Mic paused"
+              : micState === "hearing"
+                ? "Hearing you…"
+                : micState === "starting"
+                  ? "Starting the mic…"
+                  : "Listening";
     micChip.textContent = text;
     micChip.className = `classroom-mic-chip is-${
-      micMuted && micState !== "unavailable" ? "muted" : micState
+      micMuted && micState !== "unavailable"
+        ? "muted"
+        : isPaused() && micState !== "unavailable"
+          ? "paused"
+          : micState
     }`;
     const line = transcribing
       ? "Writing down what you said…"
-      : micMuted
+      : micMuted || isPaused()
         ? micHint
         : micState === "hearing"
           ? "Listening…"
@@ -1180,7 +1198,14 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   }
 
   async function acquireMic() {
-    if (!mic || destroyed || micMuted || last?.phase === "finished") return;
+    if (
+      !mic ||
+      destroyed ||
+      micMuted ||
+      isPaused() ||
+      last?.phase === "finished"
+    )
+      return;
     const mine = ++micEpoch;
     try {
       await mic.start();
@@ -1241,7 +1266,9 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   if (opts.mic) {
     mic = opts.mic({
       onSpeechStart() {
-        if (destroyed || micMuted || last?.phase === "finished") return;
+        // Speech never takes the class out of a pause.
+        if (destroyed || micMuted || isPaused() || last?.phase === "finished")
+          return;
         const phase = last?.phase;
         // A hand the learner already raised stays theirs.
         micRaised = !(phase === "hand" || phase === "asking");
@@ -1260,7 +1287,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
         showHint(MIC_MUTED_HINT);
       },
       onUtterance(audio) {
-        if (destroyed || micMuted) return;
+        if (destroyed || micMuted || isPaused()) return;
         setMicState("listening");
         const raisedByMic = micRaised;
         transcribing++;
@@ -1276,8 +1303,8 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
           }
           if (destroyed) return;
           transcribing--;
-          if (micMuted) {
-            // Muted while it was being written down: nothing is sent.
+          if (micMuted || isPaused()) {
+            // Muted or paused while it was being written down: nothing is sent.
             micRaised = false;
             syncMic();
             return;
@@ -1324,14 +1351,9 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
 
   function figureCopy(source: HTMLElement): HTMLElement {
     const copy = source.cloneNode(true) as HTMLElement;
-    copy
-      .querySelectorAll(".classroom-enlarge, .classroom-caret")
-      .forEach((e) => e.remove());
+    copy.querySelectorAll(".classroom-enlarge").forEach((e) => e.remove());
     // The copy is not interactive: steps are driven by the narration.
     copy.querySelectorAll(".lesson-steps-controls").forEach((e) => e.remove());
-    copy
-      .querySelectorAll(".classroom-untyped")
-      .forEach((e) => e.classList.remove("classroom-untyped"));
     copy.removeAttribute("hidden");
     copy.classList.add("is-enlarged");
     return copy;
@@ -1567,7 +1589,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     if (spec.verdict && spec.verdict !== lastVerdict)
       live.textContent = `Verdict: ${VERDICT_LABELS[spec.verdict]}`;
     lastVerdict = spec.verdict;
-    if (!spec.verdict) lastVerdict = undefined;
   }
 
   function render(state: PlayerState) {
@@ -1596,6 +1617,20 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       if (state.phase === "finished" && prev?.phase !== "finished") {
         releaseMic();
         syncMic();
+      } else if (state.phase === "paused" && prev?.phase !== "paused") {
+        // Paused: the microphone is let go, so nothing said is heard.
+        releaseMic();
+        if (micState === "hearing") micState = "listening";
+        syncMic();
+      } else if (prev?.phase === "paused" && state.phase !== "paused") {
+        if (
+          !micMuted &&
+          micState !== "unavailable" &&
+          document.visibilityState !== "hidden"
+        ) {
+          setMicState("starting");
+          void acquireMic();
+        } else syncMic();
       }
     }
     applySide();
@@ -1691,11 +1726,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   function renderTimeline(state: PlayerState) {
     const durations = state.slideDurations;
     const total = timelineTotal(durations);
-    const before = durations.slice(0, state.slide).reduce((a, b) => a + b, 0);
-    const elapsed = Math.min(
-      total,
-      before + Math.min(state.time, durations[state.slide] ?? state.time),
-    );
+    const elapsed = Math.min(total, timeOf(durations, state.slide, state.time));
     if (state.revealAt.some((x) => x !== null))
       lightShares[state.slide] = lightShare(
         state.revealAt,
@@ -1712,11 +1743,11 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       ...timelineTicks(
         durations,
         deck.slides.map((s, i) => ({
-          check: (s as { check?: unknown }).check !== undefined,
+          check: s.check !== undefined,
           detour: detourOf.get(i),
         })),
       ),
-      ...hands.flatMap((h): ViewTick[] => {
+      ...hands.flatMap((h): TimelineTick[] => {
         const at = timeOf(durations, h.slide, h.offset);
         return Number.isFinite(at)
           ? [
@@ -1763,68 +1794,22 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     syncBlocks(state, state.time);
   }
 
-  // Code typed and figures stepped in sync with the voice: all a pure
+  // Code lines and figures step in sync with the voice: all a pure
   // function of the slide time, so seeking, pausing and going back just work.
-  const applied = new WeakMap<HTMLElement, { key: string; undo(): void }>();
   const frames = new WeakMap<HTMLElement, number>();
-  const lineTexts = (el: HTMLElement) =>
-    Array.from(el.querySelectorAll<HTMLElement>(".lesson-line-text"));
-  const codeTextOf = (el: HTMLElement) =>
-    lineTexts(el)
-      .map((l) => l.textContent ?? "")
-      .join("\n");
-
-  function applyMask(
-    el: HTMLElement,
-    mask: ReturnType<typeof typingMask> | null,
-  ) {
-    const key = mask ? `${mask.hideFrom}|${mask.hideTo}|${mask.caret}` : "";
-    const cur = applied.get(el);
-    if ((cur?.key ?? "") === key) return;
-    cur?.undo();
-    applied.delete(el);
-    if (!mask || mask.hideFrom >= mask.hideTo) return;
-    const undo: (() => void)[] = [];
-    let offset = 0;
-    let placed = false;
-    for (const line of lineTexts(el)) {
-      const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-      const nodes: Text[] = [];
-      while (walker.nextNode()) nodes.push(walker.currentNode as Text);
-      for (const node of nodes) {
-        const text = node.data;
-        const start = offset;
-        offset += text.length;
-        const a = Math.max(0, Math.min(text.length, mask.hideFrom - start));
-        const b = Math.max(a, Math.min(text.length, mask.hideTo - start));
-        if (b === a) continue;
-        const parts: Node[] = [];
-        if (a > 0) parts.push(document.createTextNode(text.slice(0, a)));
-        if (mask.caret !== null && !placed) {
-          placed = true;
-          parts.push(make("span", "classroom-caret"));
-          const row = line.closest(".lesson-line");
-          row?.classList.add("is-typing");
-          undo.push(() => row?.classList.remove("is-typing"));
-        }
-        parts.push(make("span", "classroom-untyped", text.slice(a, b)));
-        if (b < text.length) parts.push(document.createTextNode(text.slice(b)));
-        const parent = node.parentNode as Node;
-        for (const p of parts) parent.insertBefore(p, node);
-        parent.removeChild(node);
-        undo.push(() => {
-          parent.insertBefore(node, parts[0]);
-          for (const p of parts) p.parentNode?.removeChild(p);
-        });
-      }
-      offset += 1;
+  const codeLines = new WeakMap<HTMLElement, string[]>();
+  /** The text of each rendered line of a code block (cached: it never changes). */
+  function codeLinesOf(el: HTMLElement): string[] {
+    let lines = codeLines.get(el);
+    if (!lines) {
+      lines = Array.from(
+        el.querySelectorAll(".lesson-line"),
+        (line) => line.textContent ?? "",
+      );
+      codeLines.set(el, lines);
     }
-    applied.set(el, {
-      key,
-      undo: () => undo.reverse().forEach((fn) => fn()),
-    });
+    return lines;
   }
-
   function syncBlocks(state: PlayerState, t: number) {
     if (!mounted || state.slide !== shownSlide) return;
     const blocks = deck.slides[state.slide].blocks as {
@@ -1865,16 +1850,39 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
         on && !calm && span !== null && i !== current && t >= span.end,
       );
       if (!on || !span) {
-        if (blocks[i].kind === "code") applyMask(el, null);
+        if (blocks[i].kind === "code")
+          el.querySelectorAll(".lesson-line").forEach((line) => {
+            line.classList.remove("classroom-line-hidden", "is-revealing");
+          });
         return;
       }
       if (blocks[i].kind === "code") {
-        const src = source.get(i);
-        const from = src === undefined ? undefined : codeTextOf(els[src]);
-        applyMask(
-          el,
-          typingMask(from, codeTextOf(el), span, t, state.phase !== "playing"),
+        const lines = Array.from(el.querySelectorAll(".lesson-line"));
+        // A build reveals only the lines it adds: the lines it shares with
+        // the block it replaces are on screen from the start.
+        const from = source.get(i);
+        const fresh = newLineIndexes(
+          from === undefined ? undefined : codeLinesOf(els[from]),
+          codeLinesOf(el),
         );
+        const visible = revealedLineCount(
+          span.start,
+          span.end,
+          t,
+          fresh.length,
+        );
+        const rank = new Map(fresh.map((line, at) => [line, at]));
+        lines.forEach((line, lineIndex) => {
+          const at = rank.get(lineIndex);
+          line.classList.toggle(
+            "classroom-line-hidden",
+            at !== undefined && at >= visible,
+          );
+          line.classList.toggle(
+            "is-revealing",
+            at !== undefined && at === visible - 1 && visible < fresh.length,
+          );
+        });
       } else if (blocks[i].kind === "steps") {
         const count = blocks[i].frames?.length ?? 0;
         if (count < 1) return;
@@ -1892,7 +1900,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     });
   }
 
-  // The state ticks four times a second; typing follows the speaker's clock.
+  // The state ticks four times a second; line reveals follow the speaker's clock.
   const frameLoop = () => {
     if (destroyed) return;
     if (last?.phase === "playing") syncBlocks(last, speaker.time());

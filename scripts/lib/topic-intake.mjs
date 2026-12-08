@@ -109,7 +109,8 @@ export function normalizeTopicProfile(value, payload) {
     INTAKE_LIMITS.misconceptions,
   );
   profile.focus = text(own(value, "focus"), "focus", INTAKE_LIMITS.focus);
-  const followUp = own(value, "followUp");
+  // null is how a model writes "no question"; treat it as absent.
+  const followUp = own(value, "followUp") ?? undefined;
   if (followUp !== undefined) {
     const request = plain(payload) ? payload : {};
     if (request.classResult !== undefined)

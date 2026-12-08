@@ -23,6 +23,7 @@ import {
   type StudyState,
   type Track,
 } from "./model";
+import { drawingAnswers } from "./board-state";
 import { workspaceAt } from "./workspace-history";
 import { contractTrack, roadmapTrack, type TrackId } from "./tracks";
 import { tsPhase } from "./roadmap-ts";
@@ -268,6 +269,11 @@ export function evidencePacket(
     ),
     tutor: e.tutor.filter(
       (m) => m.presented !== undefined && m.presented <= cutoff,
+    ),
+    // Which parts that must be answered with a drawing got one by the cutoff.
+    drawingAnswers: drawingAnswers(
+      e,
+      e.tutor.filter((m) => m.presented !== undefined && m.presented <= cutoff),
     ),
     prior: e.problem?.contract.priorEvidence,
     historicalSourceContext: e.problem

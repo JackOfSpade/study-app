@@ -226,7 +226,9 @@ export async function buildClassroomCases() {
         undefined,
         `case-${id}`,
         cur(t.track as TrackId),
-        opts.previousTitle,
+        opts.previousTitle
+          ? { title: opts.previousTitle, opening: "", outline: [] }
+          : undefined,
         { words: opts.words, profile: opts.profile },
         { attemptRecord: opts.attemptRecord, methodsTried: opts.methodsTried },
       ),

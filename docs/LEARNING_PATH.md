@@ -406,7 +406,7 @@ the way there can change.
 
 ### What the planner decides
 
-A `plan-path` AI call (Opus high, chosen by reasoning, not yet measured) returns:
+A `plan-path` AI call (Opus high, the measured knee, 2026-12-08) returns:
 
 | Field       | Meaning                                                                                                     |
 | ----------- | ----------------------------------------------------------------------------------------------------------- |
