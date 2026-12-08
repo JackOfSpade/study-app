@@ -117,6 +117,8 @@ export function validDeckRecord(
     checks,
     finishedAt,
     methods,
+    voiceId,
+    voiceGender,
   } = value;
   const cleanMethods = methods === undefined ? undefined : methodList(methods);
   if (
@@ -130,6 +132,8 @@ export function validDeckRecord(
     !str(createdAt, 64, 1) ||
     !count(slide, 100_000) ||
     (finishedAt !== undefined && !str(finishedAt, 64, 1)) ||
+    (voiceId !== undefined && !str(voiceId, 64, 1)) ||
+    (voiceGender !== undefined && !str(voiceGender, 20, 1)) ||
     !isRecord(checks)
   )
     return undefined;
@@ -170,6 +174,8 @@ export function validDeckRecord(
     checks: cleanChecks,
     ...(finishedAt !== undefined ? { finishedAt } : {}),
     ...(cleanMethods ? { methods: cleanMethods } : {}),
+    ...(voiceId !== undefined ? { voiceId } : {}),
+    ...(voiceGender !== undefined ? { voiceGender } : {}),
   };
 }
 

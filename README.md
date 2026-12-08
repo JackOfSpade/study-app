@@ -13,7 +13,7 @@ The workspace shows a skill map of the current tier, a progress summary, and a t
 3. The tutor's reply decides when the question is finished; there is no separate submit step.
 4. A separate assessment judges the frozen question and its evidence. Finishing a question never certifies mastery on its own.
 
-The menu (Menu or Esc) holds Settings: display scale, the role profile, the Claude connection, and full backup export and import. **Report a bug** in the toolbar writes a diagnostic report (see [run logging](docs/RUN_LOGGING.md)).
+The menu (Menu or Esc) holds Settings: display scale, the tutor's voice (any, female or male), the role profile, the Claude connection, and full backup export and import. **Report a bug** in the toolbar writes a diagnostic report (see [run logging](docs/RUN_LOGGING.md)).
 
 The role profile controls future scheduling only. "Product feature owner (consumer and creative web)" narrows the Product Engineering track to 51 core objectives at depth 3 or less; "Full original curriculum" restores everything. Changing it never rewrites source cells, evidence or reviews. See [question design](docs/QUESTION_DESIGN.md).
 

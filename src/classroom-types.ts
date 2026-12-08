@@ -61,6 +61,12 @@ export interface DeckRecord {
   /** The teaching methods the deck declared; a deck saved before methods
    * existed has none. */
   methods?: string[];
+  /** The voice this class is spoken in, drawn at random when the class is
+   * written. A class saved before voices were drawn has none and takes one
+   * when it next opens; with none the relay's default voice speaks. */
+  voiceId?: string;
+  /** That voice's gender: "female", "male" or "neutral". */
+  voiceGender?: string;
 }
 
 /** Every teaching method used in decks generated for one topic, oldest first

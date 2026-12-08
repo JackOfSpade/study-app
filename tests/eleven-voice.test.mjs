@@ -169,6 +169,166 @@ test("voice choice falls back to the first voice, and none is no-voice", async (
   assert.deepEqual(await down.status(), { available: false, reason: "error" });
 });
 
+/** A shared-library row that is eligible unless `over` says otherwise. */
+const row = (id, over = {}) => ({
+  voice_id: id,
+  public_owner_id: `owner-${id}`,
+  name: `Voice ${id}`,
+  gender: "female",
+  use_case: "conversational",
+  category: "high_quality",
+  language: "en",
+  rate: 1,
+  is_added_by_user: false,
+  ...over,
+});
+
+/** An ElevenLabs stand-in: the library rows, the account's voices, speech. */
+function library(rows, { account = [], tts } = {}) {
+  return recorder((url) => {
+    if (url.includes("/v1/shared-voices"))
+      return json({ voices: rows, total_count: rows.length, has_more: false });
+    if (url.endsWith("/v1/voices")) return json({ voices: account });
+    if (url.includes("/v2/voices"))
+      return json({ voices: [{ voice_id: "default" }] });
+    if (url.includes("/text-to-speech/"))
+      return tts ? tts(url) : json({ audio_base64: "QUJD", alignment: timing });
+    return assert.fail(`unexpected request ${url}`);
+  });
+}
+const spokenIn = (calls) =>
+  calls
+    .filter((c) => c.url.includes("/text-to-speech/"))
+    .map((c) => c.url.split("/text-to-speech/")[1].split("/")[0]);
+const drawer = (fetch, extra = {}) =>
+  createElevenVoice({
+    fetch,
+    readKey: async () => KEY,
+    env: {},
+    warmUp: false,
+    ...extra,
+  });
+
+test("draw takes a random library voice of the asked gender, never a built-in or avoided one", async () => {
+  const rows = [
+    row("f1"),
+    row("f2"),
+    row("m1", { gender: "male" }),
+    row("m2", { gender: "male" }),
+    // The built-in voice's library copy keeps its name under another id.
+    row("copy", { name: "Rachel" }),
+    row("premade1"),
+  ];
+  const { fetch, calls } = library(rows, {
+    account: [
+      { voice_id: "premade1", name: "Rachel", category: "premade" },
+      { voice_id: "cloned", name: "Mine", category: "cloned" },
+    ],
+  });
+  // Every row is tried in turn, again and again.
+  let turn = 0;
+  const voice = drawer(fetch, {
+    random: () => (turn++ % rows.length) / rows.length,
+  });
+  const drawn = [];
+  for (let i = 0; i < 12; i++) drawn.push((await voice.draw()).voiceId);
+  assert.deepEqual([...new Set(drawn)].sort(), ["f1", "f2", "m1", "m2"]);
+  for (let i = 0; i < 6; i++) {
+    assert.equal((await voice.draw({ gender: "male" })).gender, "male");
+    const woman = await voice.draw({ gender: "female", avoid: ["f1"] });
+    assert.deepEqual(woman, { voiceId: "f2", gender: "female" });
+  }
+  const library0 = calls.filter((c) => c.url.includes("/v1/shared-voices"));
+  assert.equal(library0.length, 1, "library pages are read once");
+  const asked = new URL(library0[0].url).searchParams;
+  assert.equal(asked.get("category"), "high_quality");
+  assert.equal(asked.get("use_cases"), "conversational");
+  assert.equal(asked.get("language"), "en");
+  assert.equal(library0[0].init.headers["xi-api-key"], KEY);
+  assert.ok(
+    calls.every((c) => c.init.method === "GET"),
+    "nothing is written",
+  );
+  assert.equal(calls.filter((c) => c.url.endsWith("/v1/voices")).length, 1);
+});
+
+test("draw warms the drawn voice up with one discarded line", async () => {
+  const { fetch, calls } = library([row("f1")]);
+  const voice = drawer(fetch, { warmUp: true, random: () => 0 });
+  assert.equal((await voice.draw()).voiceId, "f1");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(spokenIn(calls), ["f1"]);
+  const sent = calls.find((c) => c.url.includes("/text-to-speech/"));
+  assert.equal(JSON.parse(sent.init.body).text, "Hi.");
+});
+
+test("draw fails as voice-library-unavailable, and a fixed voice id is drawn as it is", async () => {
+  const unavailable = async (fetch) =>
+    assert.rejects(
+      () => drawer(fetch, { random: () => 0 }).draw(),
+      (error) =>
+        error instanceof VoiceError &&
+        error.code === "voice-library-unavailable" &&
+        error.status === 503 &&
+        !error.message.includes(KEY),
+    );
+  await unavailable(library([]).fetch);
+  await unavailable(async (url) =>
+    String(url).includes("shared-voices")
+      ? json({}, 500)
+      : json({ voices: [] }),
+  );
+  // No eligible row of the gender asked for.
+  await assert.rejects(
+    () =>
+      drawer(library([row("f1")]).fetch, { random: () => 0 }).draw({
+        gender: "male",
+      }),
+    (error) => error.code === "voice-library-unavailable",
+  );
+  const fixed = createElevenVoice({
+    fetch: async () => assert.fail("no request for a fixed voice"),
+    readKey: async () => KEY,
+    env: { STUDY_ELEVENLABS_VOICE_ID: "pinned" },
+  });
+  assert.deepEqual(await fixed.draw({ gender: "female" }), {
+    voiceId: "pinned",
+    gender: "neutral",
+  });
+});
+
+test("speak uses the class's voice, keeps a clip per voice, and falls back when the voice is gone", async () => {
+  const { fetch, calls } = library([], {
+    tts: (url) =>
+      url.includes("/text-to-speech/gone/")
+        ? json({ detail: { status: "voice_not_found" } }, 404)
+        : url.includes("/text-to-speech/busy/")
+          ? json({}, 500)
+          : json({ audio_base64: "QUJD", alignment: timing }),
+  });
+  const voice = drawer(fetch);
+  await voice.speak("hi", { voiceId: "lib1" });
+  await voice.speak("hi");
+  assert.deepEqual(spokenIn(calls), ["lib1", "default"]);
+  await voice.speak("hi", { voiceId: "lib1" });
+  assert.equal(spokenIn(calls).length, 2, "each voice's clip is cached");
+  // A voice ElevenLabs no longer has: the class is spoken in the default one.
+  await voice.speak("again", { voiceId: "gone" });
+  assert.deepEqual(spokenIn(calls).slice(2), ["gone", "default"]);
+  // A failing service is not papered over with another voice.
+  await assert.rejects(
+    () => voice.speak("more", { voiceId: "busy" }),
+    (error) => error.code === "voice-failed",
+  );
+  assert.deepEqual(spokenIn(calls).slice(4), ["busy"]);
+  // A voice id is only ever letters, digits, "_" and "-".
+  await assert.rejects(
+    () => voice.speak("hi", { voiceId: "../v1/voices" }),
+    (error) => error.code === "bad-input",
+  );
+  assert.equal(spokenIn(calls).length, 5);
+});
+
 test("speak builds the request, maps the alignment and caches", async () => {
   const { fetch, calls } = recorder(() =>
     json({ audio_base64: "QUJD", alignment: timing }),

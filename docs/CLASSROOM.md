@@ -81,6 +81,12 @@ being written, checking), an elapsed clock and, after 45 seconds, a note that a 
 the reply streams, and `src/classroom-progress.ts` reads the class title and each slide title from the partial JSON;
 other providers stay on "planning" until the reply arrives. Only a change of step is announced to screen readers.
 
+**Cancel.** The preparing screen has a Cancel button. It ends the request that is writing the class (the relay stops
+Claude when the request closes) and the figure pass, and lets go of any photos already stored for the class. When the
+class was replacing one (Regenerate class, or a new class after a failure), the old class is put back and opens again
+where it was left; with no class to go back to, the classroom closes. Closing the classroom while a class is being
+written ends the request the same way.
+
 Two lines help a long wait feel alive, both borrowed from Interview Helper's run status (`claudeJobProgress.js`):
 
 - **Last heard from Claude.** Once text has started to stream, a line under the clock says "Last heard from Claude 8s
@@ -237,9 +243,39 @@ changes. The box is read-only, not disabled, while a message is in flight, so it
 character timings) and `POST /api/voice/transcribe` (a recording to text, Scribe). The key is read from the macOS
 login keychain, service `infinite-canvas-elevenlabs-api-key`, the same item Interview Helper uses, and never leaves
 the relay. The text-to-speech model is `eleven_v4_turbo` and transcription uses `scribe_v2`, both as in Interview
-Helper. `STUDY_ELEVENLABS_VOICE_ID` picks the voice; otherwise the first voice on the account labelled for
-narration, conversation or education is used, then the first voice. The relay keeps the last 64 spoken clips in
-memory, so replaying a slide or resuming after a pause is not billed again.
+Helper. The relay keeps the last 64 spoken clips in memory, so replaying a slide or resuming after a pause is not
+billed again.
+
+**The tutor's voice.** Every newly written class is spoken in a voice of its own, so a regenerated class never sounds
+like the one it replaces. The voice is drawn the way Interview Helper draws an interviewer's voice (its
+`voiceLibrary.js` and `voiceCatalog.js`, ported to `scripts/lib/voice-library.mjs` on 2026-12-08):
+
+- One uniformly random draw over the high-quality tier of the ElevenLabs shared Voice Library (`GET /v1/shared-voices`
+  with `language=en`, `use_cases=conversational`, `category=high_quality`), never over the account's own voices, by
+  rejection sampling over the index space: `i = floor(random × total_count)`, page `floor(i / 100)`, row `i % 100`, up
+  to 24 tries. Pages read are kept for an hour.
+- A row is eligible only when it has a gender label, lists `conversational` among its use cases, is English (its
+  language label and any verified languages), costs the standard price (a multiplier of at most 1), is in the
+  high-quality tier (checked again on the row drawn), is not already saved to the account, and its own name and
+  description do not speak only of the other gender.
+- ElevenLabs' built-in voices are never drawn: their ids and names (the account's `premade` voices, read once from
+  `GET /v1/voices`) are skipped, since a few have library copies under another id.
+- The voice of the class being replaced and the voice of the class opened last (`localStorage`
+  `study:classroom-last-voice`) are skipped.
+- **Settings → Tutor voice** (`settings.tutorVoice` in the save: `female` or `male`; absent means any) keeps only
+  voices of that gender. A voice labelled neither is drawn only when any voice will do.
+
+The drawn voice is used unsaved (checked live on 2026-12-08: an unsaved library id works with the
+`with-timestamps` route) and nothing is ever written to the ElevenLabs account. Its first line is slow (about 7 s that
+day), so the relay speaks one discarded "Hi." as soon as it draws a voice, while the class is still opening. The class
+record keeps `voiceId` and `voiceGender`, so a reopened class keeps its voice. A class without a voice (saved before
+this, or whose draw failed), or whose voice no longer fits the Settings choice, draws one the next time it opens.
+
+Two things differ from Interview Helper, which ends the call when no voice can be drawn: a class whose draw fails is
+still spoken, in the default voice (the first account voice labelled for narration, conversation or education, else
+the first voice), and a line whose drawn voice ElevenLabs refuses (it has left the library) is spoken in the default
+voice too. `STUDY_ELEVENLABS_VOICE_ID` fixes one voice for every class: nothing is drawn and the Settings choice has
+no effect.
 
 **Voice tuning.** Two optional environment variables, read by the relay when it starts, shape how the voice sounds:
 `STUDY_ELEVENLABS_STABILITY` (0 to 1, default 0.55; lower is more expressive, higher is steadier) and
@@ -337,14 +373,19 @@ class on a topic with no note starts without asking for one.
 `GET /api/voice/status` → `{ available: true, voiceId }` or `{ available: false, reason }`, `reason` one of
 `no-key`, `keychain-error`, `no-voice`, `error`.
 
-`POST /api/voice/speak` `{ text }` (1-2500 characters) → `{ audio, mediaType: "audio/mpeg", alignment: { chars,
-starts, ends } }`. `audio` is base64; `chars[i]` is spoken from `starts[i]` to `ends[i]` seconds.
+`POST /api/voice/speak` `{ text, voiceId? }` (1-2500 characters; `voiceId` is the class's drawn voice, at most 64
+letters, digits, `_` or `-`; without it the default voice speaks) → `{ audio, mediaType: "audio/mpeg", alignment:
+{ chars, starts, ends } }`. `audio` is base64; `chars[i]` is spoken from `starts[i]` to `ends[i]` seconds.
+
+`POST /api/voice/draw` `{ gender?, avoid? }` (`gender` `female` or `male`; `avoid` at most 20 voice ids) →
+`{ voiceId, gender }`, `gender` one of `female`, `male`, `neutral`.
 
 `POST /api/voice/transcribe` `{ audio, mediaType }` (`audio` base64 of at most 6 MB, `mediaType` one of
 `audio/webm`, `audio/ogg`, `audio/mp4`, `audio/mpeg`, `audio/wav`) → `{ text }`.
 
 Errors are JSON `{ error, code }` with status 503 and `voice-unavailable` when no key or voice, 429 and
-`voice-quota` when ElevenLabs refuses for quota or rate, 400 for bad input, and 502 and `voice-failed` otherwise.
+`voice-quota` when ElevenLabs refuses for quota or rate, 503 and `voice-library-unavailable` when no voice could be
+drawn, 400 for bad input, and 502 and `voice-failed` otherwise.
 Provider error text is never passed on.
 
 `classroom` payload: `{ requestId, pathTopics?, attemptRecord?, methodsTried?, contrastWith?, topic: { track, id,

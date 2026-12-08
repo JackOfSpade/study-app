@@ -28,6 +28,7 @@ import {
 import { connectionSteps } from "./connection-steps";
 import { initialStudy, syncLearningView } from "./curriculum";
 import { displayScale } from "./display-scale";
+import { voiceChoice } from "./tutor-voice";
 import {
   $,
   download,
@@ -549,8 +550,21 @@ $("#display-scale").oninput = () => {
   syncDisplayScale();
 };
 $("#display-scale").onchange = () => void persist();
+function syncTutorVoice() {
+  $<HTMLSelectElement>("#tutor-voice").value = voiceChoice(
+    studyRecord.settings.tutorVoice,
+  );
+}
+$("#tutor-voice").onchange = () => {
+  const choice = voiceChoice($<HTMLSelectElement>("#tutor-voice").value);
+  // "Any" is the absence of a choice, as in a save written before this one.
+  if (choice === "any") delete studyRecord.settings.tutorVoice;
+  else studyRecord.settings.tutorVoice = choice;
+  void persist();
+};
 $("#settings-toggle").onclick = () => {
   syncDisplayScale();
+  syncTutorVoice();
   if ($("#settings").hidden) openPanel("settings", "#display-scale");
   else closePanel("settings");
   $("#bridge-detail").textContent = status().detail;
@@ -612,6 +626,7 @@ async function restoreBackup(file: File) {
     lastQuestion = latestStudyEncounter(studyRecord);
     resumeQuestions();
     syncDisplayScale();
+    syncTutorVoice();
     if (!(await persist())) {
       const message = `Import opened in this tab but could not be saved. Export a full backup before leaving, then retry the import when storage works. ${saveError}`;
       setText("#import-status", message);
@@ -912,6 +927,7 @@ const classroom = createClassroom({
   store: classroomStore,
   intake,
   attemptRecord: (t) => attemptRecordFor(topicKey(t)),
+  voiceChoice: () => voiceChoice(studyRecord.settings.tutorVoice),
   learnerStyle: () => planner.learnerStyle(),
   pathTopics: () => {
     const learner = studyRecord.study.learner;

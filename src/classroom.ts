@@ -62,6 +62,8 @@ import type { VoiceClient } from "./classroom-voice";
 import { mountClassroomView } from "./classroom-view";
 import type { ClassroomView } from "./classroom-view";
 import { isRecord } from "./records";
+import { keepsVoice } from "./tutor-voice";
+import type { VoiceChoice } from "./tutor-voice";
 import type { LearnerStyle } from "../scripts/lib/path-plan.mjs";
 import type { ClassDetour } from "../scripts/lib/classroom-schema.mjs";
 
@@ -74,6 +76,8 @@ export interface ClassroomHost {
   /** The learner's notes and what the tutor made of them. */
   intake: IntakeController;
   voice?: VoiceClient;
+  /** Which tutor voices the learner chose in Settings; any when not given. */
+  voiceChoice?: () => VoiceChoice;
   /** Finds a photo for a slide; the app's own route unless a test gives one. */
   picture?: typeof pictureRequest;
   mic?: MicFactory;
@@ -95,6 +99,7 @@ export interface ClassroomHost {
 
 export const NO_CAPABILITY = "Connect Claude to take a class.";
 export const PREPARING = "Preparing your class…";
+export const CANCEL = "Cancel";
 export const READING_NOTE = "Reading your note…";
 export const VOICE_OFF = "Voice off";
 const SAVE_DELAY_MS = 400;
@@ -342,6 +347,33 @@ function button(label: string, className: string, run: () => void) {
   return b;
 }
 
+/** Where the voice of the class opened last is remembered, so the next new
+ * class is drawn a different one (as Interview Helper skips the voice of the
+ * call before). */
+const LAST_VOICE_KEY = "study:classroom-last-voice";
+
+function recentVoice(): string | undefined {
+  try {
+    return globalThis.localStorage?.getItem(LAST_VOICE_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberVoice(voiceId: string) {
+  try {
+    globalThis.localStorage?.setItem(LAST_VOICE_KEY, voiceId);
+  } catch {
+    // Private browsing: the next draw may repeat a voice, nothing more.
+  }
+}
+
+/** Where a stored class opens: its saved slide, or the start once finished. */
+function resumeSlide(rec: DeckRecord): number {
+  const last = (rec.deck?.slides.length ?? 1) - 1;
+  return rec.finishedAt ? 0 : Math.max(0, Math.min(last, rec.slide));
+}
+
 export function createClassroom(host: ClassroomHost) {
   let topic: ClassroomTopic | undefined;
   let rating: Rating | undefined;
@@ -356,6 +388,8 @@ export function createClassroom(host: ClassroomHost) {
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let ownedVoice: VoiceClient | undefined;
   let available: boolean | undefined;
+  /** Stops the request that is writing the class being prepared. */
+  let prepAbort: AbortController | undefined;
   /** The clock on the preparing screen, while a class is being written. */
   let prepClock: ReturnType<typeof setInterval> | undefined;
   /** Stops the figure pass of the class being prepared. */
@@ -395,7 +429,10 @@ export function createClassroom(host: ClassroomHost) {
 
   /** Ends the running class: saves its place, stops audio and recording. */
   function stopClass() {
-    // Leaving the preparing screen ends the figure pass with it.
+    // Leaving the preparing screen ends the request that is writing the class
+    // (the relay stops Claude when the request closes) and the figure pass.
+    prepAbort?.abort();
+    prepAbort = undefined;
     figuresAbort?.abort();
     figuresAbort = undefined;
     if (prepClock !== undefined) clearInterval(prepClock);
@@ -465,8 +502,9 @@ export function createClassroom(host: ClassroomHost) {
   }
 
   /** The preparing screen: the steps so far, the slide being written and an
-   * elapsed clock, so a class that takes minutes never looks stuck. */
-  function showPreparing(lead?: string) {
+   * elapsed clock, so a class that takes minutes never looks stuck, and a
+   * Cancel button that gives the class up. */
+  function showPreparing(lead: string | undefined, onCancel: () => void) {
     const { box, text: headline } = message(PREPARING, [], lead);
     // The step being worked on is announced here, not on the headline.
     headline.removeAttribute?.("role");
@@ -490,7 +528,14 @@ export function createClassroom(host: ClassroomHost) {
     quietStatus.setAttribute("role", "status");
     const wrap = make("div", "generation-progress classroom-preparing");
     wrap.append(status, bar, list, elapsed, heard, quietNote, quietStatus);
-    box.appendChild(wrap);
+    const row = make("div", "classroom-row classroom-preparing-actions");
+    const cancel = button(CANCEL, "classroom-action", () => {
+      // One press is enough: the button goes quiet while the class is put back.
+      cancel.disabled = true;
+      onCancel();
+    });
+    row.appendChild(cancel);
+    box.append(wrap, row);
     const started = Date.now();
     let stream: StreamState = startStream();
     let lastText: number | undefined;
@@ -689,6 +734,8 @@ export function createClassroom(host: ClassroomHost) {
     checks: Record<string, CheckVerdict>,
     resumed: boolean,
     mine: number,
+    /** The voice of the class this one replaces. */
+    avoidVoice?: string,
   ) {
     const deck = rec.deck;
     const t = topic;
@@ -707,11 +754,34 @@ export function createClassroom(host: ClassroomHost) {
       }
     }
     if (mine !== seq) return drop();
+    const voiceOn = available === true;
+    // A class keeps its voice for as long as Settings allows it. A newly
+    // written class has none yet and one is drawn for it, never the voice of
+    // the class before. A draw that fails leaves the class to the default
+    // voice, and the next opening draws again.
+    const choice = host.voiceChoice?.() ?? "any";
+    if (voiceOn && !keepsVoice(rec, choice)) {
+      const avoid = [avoidVoice, rec.voiceId, recentVoice()].filter(
+        (id, at, all): id is string => !!id && all.indexOf(id) === at,
+      );
+      try {
+        const drawn = await voice.draw(choice, avoid);
+        if (mine !== seq) return drop();
+        if (drawn.voiceId !== rec.voiceId || drawn.gender !== rec.voiceGender) {
+          rec = { ...rec, voiceId: drawn.voiceId, voiceGender: drawn.gender };
+          void save(rec);
+        }
+      } catch (error) {
+        if (mine !== seq) return drop();
+        host.log("classroom-voice-draw-failed", String(error));
+      }
+    }
     stopClass();
+    const voiceId = voiceOn ? rec.voiceId : undefined;
+    if (voiceId) rememberVoice(voiceId);
     pictureUrls = urls;
     record = rec;
     questions = [];
-    const voiceOn = available === true;
     const makeMic = voiceOn
       ? (host.mic ??
         ((events) => createMic(events, { monitorWhileMuted: true })))
@@ -767,7 +837,9 @@ export function createClassroom(host: ClassroomHost) {
       deck,
       speaker: mounted.speaker,
       hasPicture: (id) => pictureUrls.has(id),
-      voice: voiceOn ? { speak: (text) => voice.speak(text) } : undefined,
+      voice: voiceOn
+        ? { speak: (text) => voice.speak(text, undefined, voiceId) }
+        : undefined,
       teacher: async (request) => {
         const note = host.intake.note(topicKey(t));
         const reply = await host.request(
@@ -881,7 +953,6 @@ export function createClassroom(host: ClassroomHost) {
     mine: number,
     lead?: string,
   ) {
-    const prep = showPreparing(lead);
     const requestId = crypto.randomUUID();
     const learner = learnerFor(t);
     const base: DeckRecord = {
@@ -896,19 +967,11 @@ export function createClassroom(host: ClassroomHost) {
     };
     // The ready class this request replaces: kept if the request fails.
     let replaced: DeckRecord | undefined;
-    try {
-      const stored = await host.store.deck(base.key);
-      if (stored?.state === "ready" && stored.deck) replaced = stored;
-    } catch (error) {
-      host.log("classroom-read-failed", String(error));
-    }
-    if (mine !== seq) return;
-    await save(base);
     // A run given up after its pending record is written (the classroom was
-    // closed, or the learner started another run) puts back the class it was
-    // replacing, so Regenerate followed by Close never loses the old class.
-    // Only while the topic still holds this run's own pending record: a newer
-    // run's record is never overwritten.
+    // closed, the learner cancelled or started another run) puts back the
+    // class it was replacing, so Regenerate followed by Close or Cancel never
+    // loses the old class. Only while the topic still holds this run's own
+    // pending record: a newer run's record is never overwritten.
     const abandon = async () => {
       if (!replaced) return;
       try {
@@ -919,6 +982,45 @@ export function createClassroom(host: ClassroomHost) {
         host.log("classroom-read-failed", String(error));
       }
     };
+    // Cancel gives the run up and stops the request and the figure pass. A
+    // class that was being replaced opens again where it was left; with none
+    // to go back to, the classroom closes.
+    const cancelRun = async () => {
+      if (mine !== seq) return;
+      const m = ++seq;
+      stopClass();
+      host.log("classroom-cancelled");
+      let back = replaced;
+      if (!back)
+        // Cancelled before this run had read the class it would replace.
+        try {
+          const stored = await host.store.deck(base.key);
+          if (stored?.state === "ready" && stored.deck) back = stored;
+        } catch (error) {
+          host.log("classroom-read-failed", String(error));
+        }
+      await abandon();
+      if (m !== seq) return;
+      if (!back?.deck) return close();
+      await launch(back, resumeSlide(back), back.checks, true, m);
+    };
+    const prep = showPreparing(
+      lead,
+      () =>
+        void cancelRun().catch((error: unknown) =>
+          host.log("classroom-cancel-failed", String(error)),
+        ),
+    );
+    const writing = new AbortController();
+    prepAbort = writing;
+    try {
+      const stored = await host.store.deck(base.key);
+      if (stored?.state === "ready" && stored.deck) replaced = stored;
+    } catch (error) {
+      host.log("classroom-read-failed", String(error));
+    }
+    if (mine !== seq) return;
+    await save(base);
     if (mine !== seq) return void abandon();
     let methodsTried: string[] = [];
     try {
@@ -945,6 +1047,7 @@ export function createClassroom(host: ClassroomHost) {
           },
         ),
         {
+          signal: writing.signal,
           onText: (sofar) => {
             if (mine === seq) prep.text(sofar);
           },
@@ -957,7 +1060,7 @@ export function createClassroom(host: ClassroomHost) {
       if (mine !== seq) {
         // This class is never saved: the photos it stored go with it.
         releasePictures(deck);
-        return;
+        return void abandon();
       }
     } catch (error) {
       if (mine !== seq) return void abandon();
@@ -1027,7 +1130,7 @@ export function createClassroom(host: ClassroomHost) {
         host.log("classroom-pictures-clean-failed", String(error)),
       );
     if (mine !== seq) return;
-    await launch(ready, 0, {}, false, mine);
+    await launch(ready, 0, {}, false, mine, replaced?.voiceId);
   }
 
   /** A labelled text box with the intake's own limit. */
@@ -1182,11 +1285,13 @@ export function createClassroom(host: ClassroomHost) {
       return;
     }
     if (existing?.state === "ready" && existing.deck) {
-      const last = existing.deck.slides.length - 1;
-      const slide = existing.finishedAt
-        ? 0
-        : Math.max(0, Math.min(last, existing.slide));
-      await launch(existing, slide, existing.checks, true, mine);
+      await launch(
+        existing,
+        resumeSlide(existing),
+        existing.checks,
+        true,
+        mine,
+      );
       return;
     }
     const note = host.intake.note(topicKey(t));

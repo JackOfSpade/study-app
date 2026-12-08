@@ -57,6 +57,58 @@ test("status is cached until forced", async () => {
   assert.equal(h.calls.length, 2);
 });
 
+test("draw asks the relay for a voice of the chosen gender, avoiding the last one", async () => {
+  const h = setup(() => json({ voiceId: "lib7", gender: "female" }));
+  assert.deepEqual(await h.client.draw("female", ["old1"]), {
+    voiceId: "lib7",
+    gender: "female",
+  });
+  assert.equal(h.calls[0].url, "/api/voice/draw");
+  assert.equal(h.calls[0].init?.method, "POST");
+  assert.deepEqual(bodyOf(h.calls[0]), { gender: "female", avoid: ["old1"] });
+  await h.client.draw("any");
+  assert.deepEqual(bodyOf(h.calls[1]), { avoid: [] }, "any sends no gender");
+});
+
+test("a draw that fails or answers with anything but a voice rejects", async () => {
+  const none = setup(() =>
+    json({ error: "No voice.", code: "voice-library-unavailable" }, 503),
+  );
+  await assert.rejects(
+    () => none.client.draw("any"),
+    (error: unknown) =>
+      error instanceof VoiceRequestError &&
+      error.code === "voice-library-unavailable",
+  );
+  for (const reply of [
+    { voiceId: "../v", gender: "female" },
+    { voiceId: "lib7", gender: "robot" },
+    { gender: "male" },
+  ]) {
+    const bad = setup(() => json(reply));
+    await assert.rejects(
+      () => bad.client.draw("any"),
+      (error: unknown) =>
+        error instanceof VoiceRequestError && error.code === "voice-failed",
+    );
+  }
+});
+
+test("speak sends the class's voice and keeps a clip per voice", async () => {
+  const h = setup();
+  const one = await h.client.speak("hi", undefined, "v1");
+  assert.deepEqual(bodyOf(h.calls[0]), { text: "hi", voiceId: "v1" });
+  assert.equal(await h.client.speak("hi", undefined, "v1"), one);
+  assert.equal(h.calls.length, 1);
+  const two = await h.client.speak("hi", undefined, "v2");
+  assert.deepEqual(bodyOf(h.calls[1]), { text: "hi", voiceId: "v2" });
+  assert.notEqual(two, one);
+  const plain = await h.client.speak("hi");
+  assert.deepEqual(bodyOf(h.calls[2]), { text: "hi" });
+  assert.notEqual(plain, one);
+  assert.equal(h.calls.length, 3);
+});
+
 test("status reports an unavailable voice and fetch failures", async () => {
   const off = setup(() => json({ available: false, reason: "no-key" }));
   assert.deepEqual(await off.client.status(), {

@@ -155,6 +155,8 @@ export const HOST_ONLY = Object.freeze({
     "private file and folder writes for logs and stores",
   "scripts/lib/safe-equal.mjs": "constant-time token comparison for the bridge",
   "scripts/lib/stamp-console.mjs": "timestamps service log lines",
+  "scripts/lib/voice-library.mjs":
+    "draws the classroom's tutor voice from the ElevenLabs library; no model prompt",
 });
 
 /** Hex SHA-256 of a file's text with CRLF read as LF, so a checkout with

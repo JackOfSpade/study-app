@@ -884,3 +884,161 @@ test("keys keep working after the question box closes, and a stray arrow never s
   await expect(page.locator(".classroom-verdict")).toBeVisible();
   await expect(page.locator(".classroom-tick.is-hand")).toHaveCount(hands);
 });
+
+/** From now on a request to write a class never answers. */
+async function holdClassRequests(page: Page) {
+  const held = { count: 0 };
+  await page.route("**/api/bridge", async (route) => {
+    if (route.request().postDataJSON()?.operation !== "classroom")
+      return route.fallback();
+    held.count++;
+    // Left unanswered: the page ends it when the learner cancels.
+  });
+  return held;
+}
+
+test("Cancel while a class is regenerated stops the request and reopens the old class", async ({
+  page,
+}) => {
+  await openClass(page);
+  const held = await holdClassRequests(page);
+  const ended = page.waitForEvent("requestfailed", (request) =>
+    request.url().endsWith("/api/bridge"),
+  );
+  await page
+    .getByRole("button", { name: "Regenerate class", exact: true })
+    .click();
+  await expect(page.locator(".classroom-message-text")).toHaveText(
+    "Preparing your class…",
+  );
+  await expect(page.locator(".classroom-preparing")).toBeVisible();
+  const cancel = page.getByRole("button", { name: "Cancel", exact: true });
+  await expect(cancel).toBeVisible();
+  await cancel.click();
+  // The request to Claude is ended, not left running.
+  await ended;
+  await expect(page.locator(".classroom-slide-title")).toHaveText(
+    "Why queues matter",
+  );
+  await expect(page.locator(".classroom-preparing")).toHaveCount(0);
+  expect(held.count).toBe(1);
+  // The old class is what the topic holds again.
+  const stored = await page.evaluate(async () => {
+    const decks = await new Promise<any[]>((resolve, reject) => {
+      const open = indexedDB.open("study-classroom");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const all = open.result
+          .transaction("decks")
+          .objectStore("decks")
+          .getAll();
+        all.onsuccess = () => resolve(all.result);
+        all.onerror = () => reject(all.error);
+      };
+    });
+    return decks.map((deck) => [deck.state, deck.deck?.title]);
+  });
+  expect(stored).toEqual([["ready", "How a queue works"]]);
+});
+
+test("Cancel while a first class is prepared closes the classroom", async ({
+  page,
+}) => {
+  await mockClaudeStudy(page);
+  await page.goto("/");
+  await waitForStudyApp(page);
+  const held = await holdClassRequests(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await expect(page.locator(".classroom-preparing")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.locator("#study-classroom-slot")).toBeHidden();
+  await expect(page.locator("#study-next")).toBeVisible();
+  expect(held.count).toBe(1);
+});
+
+/** Settings, opened from the menu. */
+async function chooseTutorVoice(page: Page, label: string) {
+  await page.locator("#study-menu").click();
+  await expect(page.locator("#menu")).toBeVisible();
+  await page.locator("#settings-toggle").click();
+  const choice = page.getByRole("combobox", { name: "Tutor voice" });
+  await expect(choice).toBeVisible();
+  await choice.selectOption({ label });
+  await page.locator("#settings-close").click();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#menu")).toBeHidden();
+}
+
+test("each written class is spoken in a newly drawn voice of the gender chosen in Settings, and keeps it", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await mockClaudeStudy(page);
+  const draws: { gender?: string; avoid: string[] }[] = [];
+  const spoken: (string | undefined)[] = [];
+  await page.route("**/api/voice/status", (route) =>
+    route.fulfill({ json: { available: true, voiceId: "default" } }),
+  );
+  await page.route("**/api/voice/draw", (route) => {
+    const body = route.request().postDataJSON();
+    draws.push(body);
+    return route.fulfill({
+      json: { voiceId: `lib${draws.length}`, gender: body.gender ?? "male" },
+    });
+  });
+  // The sound itself is not needed: the class falls back to its silent clock.
+  await page.route("**/api/voice/speak", (route) => {
+    spoken.push(route.request().postDataJSON().voiceId);
+    return route.fulfill({
+      status: 503,
+      json: { error: "off", code: "voice-unavailable" },
+    });
+  });
+  await page.goto("/");
+  await waitForStudyApp(page);
+
+  await chooseTutorVoice(page, "Male voices");
+  expect(
+    await page.evaluate(
+      () => (window as any).__studyApp.record.settings.tutorVoice,
+    ),
+  ).toBe("male");
+
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  const title = page.locator(".classroom-slide-title");
+  await expect(title).toHaveText("Why queues matter");
+  expect(draws).toEqual([{ gender: "male", avoid: [] }]);
+  await expect.poll(() => spoken.at(-1)).toBe("lib1");
+
+  // A class written again gets another voice, never the one it replaces.
+  await page
+    .getByRole("button", { name: "Regenerate class", exact: true })
+    .click();
+  await expect.poll(() => draws.length).toBe(2);
+  expect(draws[1]).toEqual({ gender: "male", avoid: ["lib1"] });
+  await expect(title).toHaveText("Why queues matter");
+  await expect.poll(() => spoken.at(-1)).toBe("lib2");
+
+  // Choosing the other gender draws again when the class next opens; going
+  // back to "any" keeps the voice the class then has.
+  await chooseTutorVoice(page, "Female voices");
+  await page.getByRole("button", { name: "Close class" }).click();
+  await expect(page.locator("#study-classroom-slot")).toBeHidden();
+  await page.locator("#study-next").click();
+  await expect(title).toBeVisible();
+  await expect.poll(() => draws.length).toBe(3);
+  expect(draws[2]).toEqual({ gender: "female", avoid: ["lib2"] });
+  await expect.poll(() => spoken.at(-1)).toBe("lib3");
+
+  await chooseTutorVoice(page, "Any voice");
+  expect(
+    await page.evaluate(
+      () => (window as any).__studyApp.record.settings.tutorVoice,
+    ),
+  ).toBeUndefined();
+  await page.getByRole("button", { name: "Close class" }).click();
+  await page.locator("#study-next").click();
+  await expect(title).toBeVisible();
+  await expect.poll(() => spoken.at(-1)).toBe("lib3");
+  expect(draws).toHaveLength(3);
+});

@@ -401,6 +401,9 @@ export interface Encounter {
 export interface Settings {
   /** Interface magnification; omitted by older saves (100%). */
   displayScale?: number;
+  /** Which tutor voices a class may use: "female" or "male"; omitted (or
+   * anything else) means any voice. */
+  tutorVoice?: string;
   /** Saved by the retired ChatGPT worker settings; no longer read. */
   handoffAutonomous?: boolean;
 }

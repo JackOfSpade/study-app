@@ -6,6 +6,7 @@
  */
 import type { Alignment } from "./classroom-types";
 import { isRecord } from "./records";
+import type { DrawnVoice, VoiceChoice } from "./tutor-voice";
 
 export interface VoiceClip {
   url: string;
@@ -26,6 +27,7 @@ export class VoiceRequestError extends Error {
 
 const SPEAK_TIMEOUT_MS = 30_000;
 const TRANSCRIBE_TIMEOUT_MS = 60_000;
+const DRAW_TIMEOUT_MS = 10_000;
 const DEFAULT_CACHE = 24;
 
 const abortError = () =>
@@ -92,12 +94,17 @@ export function createVoiceClient(
     abort: () => void;
   }
   const flights = new Map<string, Flight>();
-  let statusAnswer: Promise<{
+  interface Status {
     available: boolean;
     reason?: string;
     voiceId?: string;
-  }>;
+  }
+  let statusAnswer: Promise<Status>;
   let generation = 0;
+  /** A clip is kept per voice: the same words in another voice are another
+   * clip. */
+  const clipKey = (text: string, voiceId?: string) =>
+    voiceId ? `${voiceId}\n${text}` : text;
 
   /** One POST of a JSON body; the parsed JSON object of a 2xx reply. */
   async function post(
@@ -159,8 +166,8 @@ export function createVoiceClient(
     }
   }
 
-  function remember(text: string, clip: VoiceClip) {
-    clips.set(text, clip);
+  function remember(key: string, clip: VoiceClip) {
+    clips.set(key, clip);
     while (clips.size > cacheSize) {
       const oldest = clips.keys().next().value as string;
       const gone = clips.get(oldest)!;
@@ -171,11 +178,12 @@ export function createVoiceClient(
 
   async function fetchClip(
     text: string,
+    voiceId: string | undefined,
     timer: ReturnType<typeof timed>,
   ): Promise<VoiceClip> {
     const data = await post(
       "/api/voice/speak",
-      { text },
+      voiceId ? { text, voiceId } : { text },
       SPEAK_TIMEOUT_MS,
       undefined,
       timer,
@@ -215,7 +223,7 @@ export function createVoiceClient(
       },
       mediaType: type,
     };
-    remember(text, clip);
+    remember(clipKey(text, voiceId), clip);
     return clip;
   }
 
@@ -223,7 +231,7 @@ export function createVoiceClient(
     status(force = false) {
       if (statusAnswer && !force) return statusAnswer;
       const timer = timed(10_000);
-      const answer = (async () => {
+      const answer = (async (): Promise<Status> => {
         try {
           const response = await doFetch("/api/voice/status", {
             signal: timer.signal,
@@ -256,29 +264,67 @@ export function createVoiceClient(
       return answer;
     },
 
-    async speak(text: string, signal?: AbortSignal): Promise<VoiceClip> {
+    /**
+     * A voice for a new class, drawn at random by the relay from the
+     * ElevenLabs voice library: of the chosen gender unless the choice is
+     * any, and none of `avoid` (the voice of the class before). Rejects when
+     * no voice could be drawn; the class is then spoken in the default voice.
+     */
+    async draw(
+      choice: VoiceChoice,
+      avoid: string[] = [],
+      signal?: AbortSignal,
+    ): Promise<DrawnVoice> {
+      const data = await post(
+        "/api/voice/draw",
+        { ...(choice === "any" ? {} : { gender: choice }), avoid },
+        DRAW_TIMEOUT_MS,
+        signal,
+      );
+      const { voiceId, gender } = data;
+      if (
+        typeof voiceId !== "string" ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(voiceId) ||
+        (gender !== "female" && gender !== "male" && gender !== "neutral")
+      )
+        throw new VoiceRequestError(
+          "The voice service sent an unusable reply.",
+          "voice-failed",
+          200,
+        );
+      return { voiceId, gender };
+    },
+
+    /** Speaks `text`, in the class's drawn voice `voiceId` when one is given,
+     * otherwise in the relay's default voice. */
+    async speak(
+      text: string,
+      signal?: AbortSignal,
+      voiceId?: string,
+    ): Promise<VoiceClip> {
       if (signal?.aborted) throw abortError();
-      const hit = clips.get(text);
+      const key = clipKey(text, voiceId);
+      const hit = clips.get(key);
       if (hit) {
-        clips.delete(text);
-        clips.set(text, hit);
+        clips.delete(key);
+        clips.set(key, hit);
         return hit;
       }
-      let flight = flights.get(text);
+      let flight = flights.get(key);
       if (!flight) {
         const timer = timed(SPEAK_TIMEOUT_MS);
         const started = generation;
-        const promise = fetchClip(text, timer).then(
+        const promise = fetchClip(text, voiceId, timer).then(
           (clip) => {
-            if (flights.get(text) === flight) flights.delete(text);
+            if (flights.get(key) === flight) flights.delete(key);
             if (started !== generation) {
-              clips.delete(text);
+              clips.delete(key);
               revokeUrl(clip.url);
             }
             return clip;
           },
           (error: unknown) => {
-            if (flights.get(text) === flight) flights.delete(text);
+            if (flights.get(key) === flight) flights.delete(key);
             throw error;
           },
         );
@@ -286,7 +332,7 @@ export function createVoiceClient(
         // shared promise from being reported twice.
         promise.catch(() => undefined);
         flight = { promise, waiters: 0, abort: timer.abort };
-        flights.set(text, flight);
+        flights.set(key, flight);
       }
       const shared = flight;
       shared.waiters++;
@@ -301,7 +347,7 @@ export function createVoiceClient(
           // abandoned flight leaves the map now, so a speak that follows
           // starts a fresh request instead of joining the aborted one.
           if (shared.waiters <= 0) {
-            if (flights.get(text) === shared) flights.delete(text);
+            if (flights.get(key) === shared) flights.delete(key);
             shared.abort();
           }
           reject(abortError());

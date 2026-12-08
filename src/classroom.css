@@ -294,6 +294,9 @@
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+.classroom-preparing-actions {
+  margin-top: 1rem;
+}
 .classroom-choices {
   display: flex;
   flex-direction: column;
@@ -315,6 +318,10 @@
 }
 .classroom-choice {
   text-align: left;
+  border-color: var(--line);
+}
+/* Alone under the progress list, Cancel needs an outline to read as a button. */
+.classroom-preparing-actions button {
   border-color: var(--line);
 }
 .classroom-controls button:hover:not(:disabled),

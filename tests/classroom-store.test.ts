@@ -192,6 +192,23 @@ test("validateDeck's result replaces the stored deck", async () => {
   assert.equal((await h.store.deck("PY:windows"))?.deck?.title, "Normalised");
 });
 
+test("a class keeps the voice it is spoken in, and one saved without a voice still loads", async () => {
+  const h = setup();
+  const voiced = record({ voiceId: "voice-7", voiceGender: "female" });
+  await h.store.putDeck(voiced);
+  const back = await h.store.deck(voiced.key);
+  assert.equal(back?.voiceId, "voice-7");
+  assert.equal(back?.voiceGender, "female");
+  const plain = validDeckRecord(record());
+  assert.ok(plain);
+  assert.equal(Object.hasOwn(plain, "voiceId"), false);
+  assert.equal(Object.hasOwn(plain, "voiceGender"), false);
+  for (const voiceId of ["", 7, "x".repeat(65)])
+    assert.equal(validDeckRecord(record({ voiceId })), undefined);
+  for (const voiceGender of ["", 7, "x".repeat(21)])
+    assert.equal(validDeckRecord(record({ voiceGender })), undefined);
+});
+
 test("the default deck check wants v 1 and a slides array", () => {
   assert.ok(validDeckRecord(record()));
   assert.equal(

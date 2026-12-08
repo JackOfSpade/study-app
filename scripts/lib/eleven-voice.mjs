@@ -2,6 +2,7 @@ import { execFile as nodeExecFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { isRecord } from "./is-record.mjs";
+import { drawVoice, isVoiceId, listBuiltInVoices } from "./voice-library.mjs";
 
 export const KEYCHAIN_SERVICE = "infinite-canvas-elevenlabs-api-key";
 export const TTS_MODEL = "eleven_v4_turbo";
@@ -19,6 +20,7 @@ export const DEFAULT_SPEED = 0.88;
 
 const API = "https://api.elevenlabs.io";
 const KEY_RETRY_MS = 60_000;
+const PAGE_CACHE_MS = 60 * 60_000;
 const MAX_TEXT = 2500;
 const MAX_AUDIO = 6 * 1024 * 1024;
 const NARRATION_LABELS = [
@@ -39,11 +41,14 @@ const EXTENSIONS = {
 const MESSAGES = {
   "voice-unavailable": "The voice service is not set up on this computer.",
   "voice-quota": "The voice service refused: usage limit reached.",
+  "voice-library-unavailable":
+    "No voice could be drawn from the ElevenLabs voice library.",
   "voice-failed": "The voice service failed. Try again.",
 };
 const STATUSES = {
   "voice-unavailable": 503,
   "voice-quota": 429,
+  "voice-library-unavailable": 503,
   "bad-input": 400,
   "voice-failed": 502,
 };
@@ -137,7 +142,10 @@ async function failure(response) {
     (await refusedForQuota(response))
   )
     return new VoiceError("voice-quota");
-  return new VoiceError("voice-failed");
+  const failed = new VoiceError("voice-failed");
+  // The request itself was refused (an unknown voice, say), not the service.
+  if ([400, 404, 422].includes(response.status)) failed.refused = true;
+  return failed;
 }
 
 async function call(fetchImpl, url, init) {
@@ -182,6 +190,14 @@ function mapAlignment(body) {
   return { chars: [...chars], starts: [...starts], ends: [...ends] };
 }
 
+function narrates(voice) {
+  const use = isRecord(voice.labels) ? voice.labels.use_case : undefined;
+  return (
+    typeof use === "string" &&
+    NARRATION_LABELS.some((label) => use.toLowerCase().includes(label))
+  );
+}
+
 function clampEnv(raw, low, high, fallback) {
   const n = typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
   return Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : fallback;
@@ -193,11 +209,21 @@ export function createElevenVoice({
   env = process.env,
   cacheSize = 64,
   now = Date.now,
+  random = Math.random,
+  warmUp = true,
 } = {}) {
   let key;
   let keyFailure;
   let voiceId;
+  /** ElevenLabs' built-in voices, read once: a draw never lands on one. */
+  let builtIn;
+  /** Library pages already read, with when; kept for an hour. */
+  let pages = { at: 0, map: new Map() };
   const cache = new Map();
+  const fixedVoice = () =>
+    typeof env?.STUDY_ELEVENLABS_VOICE_ID === "string"
+      ? env.STUDY_ELEVENLABS_VOICE_ID.trim()
+      : "";
   const settings = {
     stability: clampEnv(
       env?.STUDY_ELEVENLABS_STABILITY,
@@ -234,12 +260,12 @@ export function createElevenVoice({
     }
   }
 
+  /** The default voice: the fixed one, else the first voice on the account
+   * labelled for narration, conversation or education, else its first. It
+   * speaks a class that has no drawn voice. */
   async function getVoiceId() {
     if (voiceId) return voiceId;
-    const fixed =
-      typeof env?.STUDY_ELEVENLABS_VOICE_ID === "string"
-        ? env.STUDY_ELEVENLABS_VOICE_ID.trim()
-        : "";
+    const fixed = fixedVoice();
     if (fixed) return (voiceId = fixed);
     const apiKey = await getKey();
     const body = await call(fetchImpl, `${API}/v2/voices?page_size=100`, {
@@ -251,18 +277,31 @@ export function createElevenVoice({
     ).filter(
       (v) => isRecord(v) && typeof v.voice_id === "string" && v.voice_id,
     );
-    const preferred = voices.find((v) => {
-      const use = isRecord(v.labels) ? v.labels.use_case : undefined;
-      return (
-        typeof use === "string" &&
-        NARRATION_LABELS.some((label) => use.toLowerCase().includes(label))
-      );
-    });
-    const chosen = preferred ?? voices[0];
+    const chosen = voices.find(narrates) ?? voices[0];
     if (!chosen)
       throw new VoiceError("voice-unavailable", undefined, "no-voice");
     return (voiceId = chosen.voice_id);
   }
+
+  /** The request that turns `spoken` into audio in voice `id`. */
+  const synthesize = (apiKey, id, spoken, signal) =>
+    call(
+      fetchImpl,
+      `${API}/v1/text-to-speech/${encodeURIComponent(id)}/with-timestamps?output_format=mp3_44100_128`,
+      {
+        method: "POST",
+        headers: {
+          "xi-api-key": apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          text: spoken,
+          model_id: TTS_MODEL,
+          voice_settings: settings,
+        }),
+        ...(signal ? { signal } : {}),
+      },
+    );
 
   return {
     async status() {
@@ -280,57 +319,99 @@ export function createElevenVoice({
       }
     },
 
-    async speak(text, { signal } = {}) {
+    /**
+     * A voice for a new class, drawn as Interview Helper draws an
+     * interviewer's: uniformly at random from the eligible voices of the
+     * ElevenLabs library's high-quality tier, never a built-in voice and
+     * never one of `avoid` (the voice of the class before). `gender`
+     * ("female" or "male") keeps only that gender. With a fixed voice id the
+     * draw is that voice. Throws `voice-library-unavailable` when no voice
+     * could be drawn: the class is then spoken in the default voice.
+     */
+    async draw({ gender, avoid = [], signal } = {}) {
+      const fixed = fixedVoice();
+      if (fixed) return { voiceId: fixed, gender: "neutral" };
+      const apiKey = await getKey();
+      // An empty list (the read failed) is asked for again next time.
+      const skip =
+        builtIn ??
+        (await listBuiltInVoices({ fetch: fetchImpl, key: apiKey, signal }));
+      if (skip.voiceIds.length) builtIn = skip;
+      if (now() - pages.at > PAGE_CACHE_MS)
+        pages = { at: now(), map: new Map() };
+      const drawn = await drawVoice({
+        fetch: fetchImpl,
+        key: apiKey,
+        random,
+        gender: gender === "female" || gender === "male" ? gender : null,
+        excludeVoiceIds: [...avoid.filter(isVoiceId), ...skip.voiceIds],
+        excludeNames: skip.names,
+        pageCache: pages.map,
+        signal,
+      });
+      if (!drawn) throw new VoiceError("voice-library-unavailable");
+      // The first line of an unsaved library voice is slow (about 7 s on
+      // 2026-12-08) and later ones are not, so one discarded "Hi." is spoken
+      // now, while the class is still opening.
+      if (warmUp)
+        void synthesize(apiKey, drawn.voiceId, "Hi.").catch(() => undefined);
+      return { voiceId: drawn.voiceId, gender: drawn.gender };
+    },
+
+    async speak(text, { signal, voiceId: wanted } = {}) {
       const spoken = typeof text === "string" ? text.trim() : "";
       if (!spoken || spoken.length > MAX_TEXT)
         throw new VoiceError(
           "bad-input",
           `Text must be 1 to ${MAX_TEXT} characters.`,
         );
+      if (wanted !== undefined && !isVoiceId(wanted))
+        throw new VoiceError("bad-input", "The voice is not valid.");
       const apiKey = await getKey();
-      const id = await getVoiceId();
-      const cacheKey = createHash("sha256")
-        .update(`${id}\n${TTS_MODEL}\n${JSON.stringify(settings)}\n${spoken}`)
-        .digest("hex");
-      const hit = cache.get(cacheKey);
-      if (hit) {
-        cache.delete(cacheKey);
-        cache.set(cacheKey, hit);
-        return hit;
-      }
-      const body = await call(
-        fetchImpl,
-        `${API}/v1/text-to-speech/${encodeURIComponent(id)}/with-timestamps?output_format=mp3_44100_128`,
-        {
-          method: "POST",
-          headers: {
-            "xi-api-key": apiKey,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            text: spoken,
-            model_id: TTS_MODEL,
-            voice_settings: settings,
-          }),
-          ...(signal ? { signal } : {}),
-        },
-      );
-      if (
-        !isRecord(body) ||
-        typeof body.audio_base64 !== "string" ||
-        !body.audio_base64
-      )
-        throw new VoiceError("voice-failed");
-      const result = {
-        audio: body.audio_base64,
-        mediaType: "audio/mpeg",
-        alignment: mapAlignment(body),
+      const read = (id) => {
+        const cacheKey = createHash("sha256")
+          .update(`${id}\n${TTS_MODEL}\n${JSON.stringify(settings)}\n${spoken}`)
+          .digest("hex");
+        const hit = cache.get(cacheKey);
+        if (hit) {
+          cache.delete(cacheKey);
+          cache.set(cacheKey, hit);
+        }
+        return { cacheKey, hit };
       };
-      if (cacheSize > 0) {
-        cache.set(cacheKey, result);
-        while (cache.size > cacheSize) cache.delete(cache.keys().next().value);
+      const say = async (id) => {
+        const { cacheKey, hit } = read(id);
+        if (hit) return hit;
+        const body = await synthesize(apiKey, id, spoken, signal);
+        if (
+          !isRecord(body) ||
+          typeof body.audio_base64 !== "string" ||
+          !body.audio_base64
+        )
+          throw new VoiceError("voice-failed");
+        const result = {
+          audio: body.audio_base64,
+          mediaType: "audio/mpeg",
+          alignment: mapAlignment(body),
+        };
+        if (cacheSize > 0) {
+          cache.set(cacheKey, result);
+          while (cache.size > cacheSize)
+            cache.delete(cache.keys().next().value);
+        }
+        return result;
+      };
+      if (wanted === undefined) return say(await getVoiceId());
+      try {
+        return await say(wanted);
+      } catch (error) {
+        // A class's voice that ElevenLabs no longer has (the request itself
+        // was refused, not the account's usage) is spoken in the default one.
+        if (!(error instanceof VoiceError) || !error.refused) throw error;
+        const fallback = await getVoiceId();
+        if (fallback === wanted) throw error;
+        return say(fallback);
       }
-      return result;
     },
 
     async transcribe({ audio, mediaType } = {}, { signal } = {}) {

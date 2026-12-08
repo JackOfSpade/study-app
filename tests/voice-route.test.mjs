@@ -74,6 +74,72 @@ test("POST /api/voice/speak passes the text and returns the clip", async () => {
   assert.equal(seen.length, 1);
 });
 
+test("POST /api/voice/speak passes a voice id and refuses one that is not text", async () => {
+  const seen = [];
+  const voice = {
+    speak: async (text, options) => {
+      seen.push([text, options.voiceId]);
+      return speakResult;
+    },
+  };
+  const speak = (body) => call(voice, "POST", "/api/voice/speak", body);
+  assert.equal((await speak({ text: "hello", voiceId: "v2" })).status, 200);
+  assert.equal((await speak({ text: "hello" })).status, 200);
+  assert.deepEqual(seen, [
+    ["hello", "v2"],
+    ["hello", undefined],
+  ]);
+  for (const voiceId of [7, ["v"], "", "../v", "x".repeat(65)]) {
+    const bad = await speak({ text: "hello", voiceId });
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.code, "bad-input");
+  }
+  assert.equal(seen.length, 2);
+});
+
+test("POST /api/voice/draw passes the gender and the voices to avoid", async () => {
+  const seen = [];
+  const voice = {
+    draw: async ({ gender, avoid }) => {
+      seen.push({ gender, avoid });
+      return { voiceId: "lib7", gender: gender ?? "neutral" };
+    },
+  };
+  const draw = (body) => call(voice, "POST", "/api/voice/draw", body);
+  assert.deepEqual((await draw({ gender: "female", avoid: ["v1"] })).body, {
+    voiceId: "lib7",
+    gender: "female",
+  });
+  assert.equal((await draw({})).status, 200);
+  assert.deepEqual(seen, [
+    { gender: "female", avoid: ["v1"] },
+    { gender: undefined, avoid: [] },
+  ]);
+  for (const body of [
+    { gender: "robot" },
+    { avoid: "v1" },
+    { avoid: ["../v"] },
+    { avoid: Array.from({ length: 21 }, (_, i) => `v${i}`) },
+  ]) {
+    const bad = await draw(body);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body.code, "bad-input");
+  }
+  assert.equal(seen.length, 2);
+  assert.equal((await call(voice, "GET", "/api/voice/draw")).status, 405);
+});
+
+test("a draw that finds no voice is a 503 voice-library-unavailable", async () => {
+  const voice = {
+    draw: async () => {
+      throw new VoiceError("voice-library-unavailable");
+    },
+  };
+  const out = await call(voice, "POST", "/api/voice/draw", {});
+  assert.equal(out.status, 503);
+  assert.equal(out.body.code, "voice-library-unavailable");
+});
+
 test("POST /api/voice/speak rejects an oversized body with 413", async () => {
   const voice = { speak: async () => assert.fail("not called") };
   const out = await call(voice, "POST", "/api/voice/speak", {

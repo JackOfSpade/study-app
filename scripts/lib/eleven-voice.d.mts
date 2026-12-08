@@ -7,13 +7,23 @@ export const DEFAULT_SIMILARITY: 0.75;
 export const DEFAULT_SPEED: 0.95;
 
 export type VoiceErrorCode =
-  "voice-unavailable" | "voice-quota" | "bad-input" | "voice-failed";
+  | "voice-unavailable"
+  | "voice-quota"
+  | "voice-library-unavailable"
+  | "bad-input"
+  | "voice-failed";
 
 export class VoiceError extends Error {
   constructor(code: VoiceErrorCode, message?: string, reason?: string);
   code: VoiceErrorCode;
   status: number;
   reason?: string;
+}
+
+/** A voice drawn for a class. */
+export interface DrawnVoice {
+  voiceId: string;
+  gender: "female" | "male" | "neutral";
 }
 
 export type VoiceStatus =
@@ -31,7 +41,15 @@ export interface SpeakResult {
 
 export interface ElevenVoice {
   status(): Promise<VoiceStatus>;
-  speak(text: string, options?: { signal?: AbortSignal }): Promise<SpeakResult>;
+  draw(options?: {
+    gender?: "female" | "male";
+    avoid?: string[];
+    signal?: AbortSignal;
+  }): Promise<DrawnVoice>;
+  speak(
+    text: string,
+    options?: { signal?: AbortSignal; voiceId?: string },
+  ): Promise<SpeakResult>;
   transcribe(
     input: { audio: Buffer; mediaType: string },
     options?: { signal?: AbortSignal },
@@ -50,4 +68,7 @@ export function createElevenVoice(options?: {
   env?: Record<string, string | undefined>;
   cacheSize?: number;
   now?: () => number;
+  random?: () => number;
+  /** Speak one discarded "Hi." in a newly drawn voice; on unless false. */
+  warmUp?: boolean;
 }): ElevenVoice;

@@ -388,6 +388,8 @@ class FakeEl {
   }
 }
 const walk = (el: FakeEl, out: FakeEl[] = []): FakeEl[] => {
+  // Text appended beside elements ("Elapsed ") is not an element.
+  if (!(el instanceof FakeEl)) return out;
   out.push(el);
   for (const c of el.children) walk(c, out);
   return out;
@@ -531,6 +533,141 @@ test("a regeneration closed before its class arrives puts the previous class bac
     assert.equal(rows.get(ready.key), ready, "the old class is back");
   } finally {
     (globalThis as any).document = previous;
+  }
+});
+
+/** Opens a class whose request never answers, so the preparing screen stays
+ * up; `stored` is the class the topic already holds, if any. */
+async function preparing(stored?: Record<string, unknown>) {
+  const rows = new Map<string, any>();
+  if (stored) rows.set("dsa:queues", stored);
+  const requests: { op: string; signal?: AbortSignal }[] = [];
+  const logs: string[] = [];
+  let closed = 0;
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  const classroom = createClassroom({
+    container: container as any,
+    request: ((op: string, _payload: any, options?: any) => {
+      requests.push({ op, signal: options?.signal });
+      // Like the bridge: a cancelled request rejects.
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The request was aborted", "AbortError")),
+        );
+      });
+    }) as any,
+    capabilities: () => ["classroom"],
+    curriculum: () => "CURRICULUM",
+    store: {
+      deck: async (key: string) => rows.get(key),
+      putDeck: async (record: any) => void rows.set(record.key, record),
+      methodsTried: async () => [],
+      deletePicturesFor: async () => undefined,
+      loadPictures: async () => new Map(),
+    } as any,
+    // A note with nothing to read: the class is written straight away.
+    intake: {
+      note: () => ({ state: "failed", conversation: [] }),
+      canRead: () => false,
+    } as any,
+    voice: { status: async () => ({ available: false }) } as any,
+    reducedMotion: () => true,
+    log: (type: string) => void logs.push(type),
+    onClose: () => void closed++,
+    attemptRecord: () =>
+      stored
+        ? attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" })
+        : undefined,
+  } as any);
+  const opened = classroom.open(topic);
+  for (let i = 0; i < 50 && !requests.length; i++)
+    await new Promise((r) => setTimeout(r, 0));
+  const settle = async () => {
+    await opened;
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+  const cancelButton = () =>
+    walk(container.children[0] as FakeEl).find(
+      (e) => e.textContent === "Cancel" && e.listeners.click,
+    );
+  return {
+    rows,
+    requests,
+    logs,
+    classroom,
+    settle,
+    cancelButton,
+    closed: () => closed,
+    restore: () => {
+      // A class that opened again is stopped, so no timer outlives the test.
+      classroom.close();
+      (globalThis as any).document = previous;
+    },
+  };
+}
+
+test("Cancel while a class is regenerated stops the request and puts the old class back", async () => {
+  const ready = {
+    key: "dsa:queues",
+    topic,
+    requestId: "old",
+    state: "ready",
+    deck: validateDeck(deck()),
+    createdAt: "2026-12-01T09:00:00.000Z",
+    slide: 2,
+    checks: { idea: "right" },
+  };
+  const run = await preparing(ready);
+  try {
+    assert.equal(run.requests.length, 1);
+    assert.equal(run.requests[0].op, "classroom");
+    assert.equal(run.rows.get(ready.key).state, "pending");
+    const cancel = run.cancelButton();
+    assert.ok(cancel, "the preparing screen has a Cancel button");
+    assert.equal(run.requests[0].signal?.aborted, false);
+    cancel.listeners.click();
+    assert.equal(run.requests[0].signal?.aborted, true, "the request stops");
+    await run.settle();
+    assert.equal(run.rows.get(ready.key), ready, "the old class is back");
+    assert.ok(run.logs.includes("classroom-cancelled"));
+    assert.equal(run.closed(), 0, "the classroom stays open on the old class");
+    assert.equal(run.requests.length, 1, "nothing is asked again");
+    assert.equal(run.classroom.isOpen(), true);
+  } finally {
+    run.restore();
+  }
+});
+
+test("Cancel on a first class closes the classroom and stops the request", async () => {
+  const run = await preparing();
+  try {
+    assert.equal(run.requests.length, 1);
+    const cancel = run.cancelButton();
+    assert.ok(cancel);
+    cancel.listeners.click();
+    // A second press does nothing more.
+    cancel.listeners.click();
+    assert.equal(run.requests[0].signal?.aborted, true);
+    await run.settle();
+    assert.equal(run.closed(), 1);
+    assert.equal(run.classroom.isOpen(), false);
+    assert.equal(run.requests.length, 1);
+  } finally {
+    run.restore();
+  }
+});
+
+test("closing the classroom while a class is written stops the request", async () => {
+  const run = await preparing();
+  try {
+    run.classroom.close();
+    assert.equal(run.requests[0].signal?.aborted, true);
+    await run.settle();
+    assert.equal(run.closed(), 1);
+  } finally {
+    run.restore();
   }
 });
 
