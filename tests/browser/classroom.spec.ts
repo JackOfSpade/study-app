@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import {
+  classroomFixture,
   flushStudySave,
   mockClaudeStudy,
   waitForStudyApp,
@@ -40,25 +41,29 @@ async function startNextIntake(page: Page) {
   await page.locator("#study-next").click();
   const dialog = page.locator("#rate-topics");
   await expect(dialog).toBeVisible();
-  await expect(page.locator("#rate-topics-title")).toContainText(
-    "Tell the tutor what you know about ",
-  );
-  await expect(dialog).toContainText(
-    "If you know it, you get a quick test instead of a class",
-  );
+  const title = page.locator("#rate-topics-title");
+  await expect(title).toHaveText(/\?$/);
+  await expect(title).not.toContainText("tutor", { ignoreCase: true });
+  await expect(page.locator("#rate-topics-detail")).toBeVisible();
+  await expect(page.locator("#rate-topics-detail")).toContainText("?");
+  await expect(dialog).not.toContainText("Before each topic, write what");
   await expect(dialog.locator("textarea.know-text")).toHaveCount(1);
+  await expect(dialog.locator("textarea.know-text")).toHaveAttribute(
+    "aria-labelledby",
+    "rate-topics-title rate-topics-detail",
+  );
   await expect(page.locator("#rate-topics-new")).toHaveText(
-    "Or say you're new to it",
+    "This is all new to me",
   );
   return dialog;
 }
 
-/** Tell the tutor about the next topic in the intake dialog. Saving the note
+/** Answer the question about the next topic in the intake dialog. Continuing
  * closes the dialog and Start next carries on into the class. */
 async function writeNote(page: Page, words: string) {
   const dialog = await startNextIntake(page);
   await dialog.locator("textarea.know-text").fill(words);
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
 }
 
@@ -80,9 +85,7 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
     "Why queues matter",
   );
   const before = await savedRecord(page);
-  await expect(page.locator(".classroom-notice")).toHaveText(
-    "Voice off: captions only",
-  );
+  await expect(page.locator(".classroom-notice")).toHaveText("Voice off");
   expect(study.classroomCalls()).toHaveLength(1);
   const classPayload = study.classroomCalls()[0].payload;
   expect(classPayload.learnerWords).toBe(
@@ -101,9 +104,26 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
 
   // Raise a hand and ask.
   await page.locator(".classroom-hand").click();
+  // The first send fails and is retried: the question is still listed once.
+  let failedOnce = false;
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (
+      failedOnce ||
+      body?.operation !== "classroom-turn" ||
+      body.payload.kind !== "question"
+    )
+      return route.fallback();
+    failedOnce = true;
+    await route.fulfill({ status: 500, body: "down" });
+  });
   await page
     .locator("#classroom-question")
     .fill("Why does the oldest go first?");
+  await page.locator(".classroom-composer .classroom-send").click();
+  await expect(
+    page.locator(".classroom-composer .classroom-error"),
+  ).not.toBeEmpty();
   await page.locator(".classroom-composer .classroom-send").click();
   await expect(page.locator(".classroom-history")).toContainText(
     "Good question: the line moves one person at a time.",
@@ -181,11 +201,11 @@ test("the tutor's follow-up question is answered in order and then the summary s
   const panel = await startNextIntake(page);
 
   await panel
-    .getByLabel(
-      "Tell the tutor what you already know about this topic, and what you don't",
-    )
+    .getByRole("textbox", {
+      name: await page.locator("#rate-topics-title").innerText(),
+    })
     .fill("My idea of this is vague.");
-  await panel.getByRole("button", { name: "Save", exact: true }).click();
+  await panel.getByRole("button", { name: "Continue", exact: true }).click();
 
   // The dialog stays open while the tutor asks its follow-up question.
   const question = panel.locator(".know-question");
@@ -288,4 +308,579 @@ test("a half-typed note and its focus survive a home re-render", async ({
   await expect(again).toHaveValue("I know arrays but not");
   await expect(again).toBeFocused();
   expect(study.intakeCalls()).toHaveLength(0);
+});
+
+/** Opens a class on a topic read as new, with the voice off (silent clock). */
+async function openClass(page: Page) {
+  await mockClaudeStudy(page);
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await expect(page.locator(".classroom-slide-title")).toHaveText(
+    "Why queues matter",
+  );
+}
+
+const readTime = (page: Page) =>
+  page.locator(".classroom-timeline").getAttribute("aria-valuenow");
+
+test("the speed button cycles the pace, shows it, and is remembered", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await openClass(page);
+  const speed = page.locator(".classroom-speed");
+  await expect(speed).toHaveText("1x");
+  await speed.click();
+  await expect(speed).toHaveText("1.25x");
+  await expect(speed).toHaveAttribute("aria-label", /1\.25x/);
+  expect(
+    await page.evaluate(() => localStorage.getItem("study:classroom-speed")),
+  ).toBe("1.25");
+  await speed.click();
+  await speed.click();
+  await expect(speed).toHaveText("2x");
+  // The narration clock runs faster: about two seconds pass per second.
+  const t0 = Number(await readTime(page));
+  await page.waitForTimeout(1500);
+  const t1 = Number(await readTime(page));
+  expect(t1 - t0).toBeGreaterThan(1.8);
+  // The next class starts at the same pace.
+  await page.reload();
+  expect(
+    await page.evaluate(() => localStorage.getItem("study:classroom-speed")),
+  ).toBe("2");
+});
+
+test("J and L skip ten seconds, but not while typing", async ({ page }) => {
+  test.setTimeout(90_000);
+  await openClass(page);
+  await page
+    .locator(".classroom-controls")
+    .focus()
+    .catch(() => undefined);
+  await page.locator(".classroom").focus();
+  const total = Number(
+    await page.locator(".classroom-timeline").getAttribute("aria-valuemax"),
+  );
+  expect(total).toBeGreaterThan(12);
+  await page.keyboard.press("l");
+  await expect
+    .poll(async () => Number(await readTime(page)))
+    .toBeGreaterThan(9.5);
+  await page.keyboard.press("j");
+  await expect.poll(async () => Number(await readTime(page))).toBeLessThan(5);
+  // Not with a modifier.
+  const before = Number(await readTime(page));
+  await page.keyboard.press("Control+l");
+  expect(Number(await readTime(page)) - before).toBeLessThan(2);
+  // Not inside a question box.
+  await page.keyboard.press("h");
+  const box = page.locator("#classroom-question");
+  await expect(box).toBeVisible();
+  await box.focus();
+  const typed = Number(await readTime(page));
+  await page.keyboard.type("jll");
+  await expect(box).toHaveValue("jll");
+  expect(Number(await readTime(page)) - typed).toBeLessThan(2);
+});
+
+test("a paused class says so on the slide and how to resume", async ({
+  page,
+}) => {
+  await openClass(page);
+  const paused = page.locator(".classroom-paused");
+  await expect(paused).toBeHidden();
+  await page.locator(".classroom").focus();
+  await page.keyboard.press("Space");
+  await expect(paused).toBeVisible();
+  await expect(paused).toContainText("Paused");
+  await expect(paused).toContainText("Press Space to resume");
+  // It never blocks the slide beneath it.
+  expect(await paused.evaluate((e) => getComputedStyle(e).pointerEvents)).toBe(
+    "none",
+  );
+  await page.keyboard.press("Space");
+  await expect(paused).toBeHidden();
+});
+
+test("the teacher's speaking mark shows while the class plays and not when paused", async ({
+  page,
+}) => {
+  await openClass(page);
+  const mark = page.locator(".classroom-speaking");
+  await expect(mark).toBeVisible();
+  await page.locator(".classroom-play").click();
+  await expect(mark).toBeHidden();
+});
+
+test("a figure can be enlarged, then shrunk with the button or Esc, and focus returns", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await mockClaudeStudy(page);
+  // The class's second slide carries a table figure.
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.operation !== "classroom") return route.fallback();
+    const deck = classroomFixture();
+    (deck.slides[1] as any).blocks = [
+      {
+        kind: "table",
+        columns: ["In", "Out"],
+        rows: [["1", "first"]],
+      },
+    ];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ requestId: body.payload.requestId, deck }),
+    });
+  });
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("The idea");
+  const enlarge = page.locator(".classroom-enlarge");
+  await expect(enlarge).toHaveCount(1);
+  // The figure shows once the narration reaches it.
+  await expect(enlarge).toBeVisible({ timeout: 30_000 });
+  const dialog = page.getByRole("dialog", { name: "Figure, enlarged" });
+  const shrink = page.locator(".classroom-shrink");
+  await expect(dialog).toHaveCount(0);
+
+  // Opening moves focus into the enlarged view; Esc shrinks and gives it back.
+  await enlarge.focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText("first");
+  await expect(shrink).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(enlarge).toBeFocused();
+
+  // The button shrinks it too.
+  await enlarge.click();
+  await expect(dialog).toBeVisible();
+  await expect(shrink).toBeFocused();
+  await shrink.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(enlarge).toBeFocused();
+});
+
+test("Enter sends a question, Shift+Enter adds a line, and a long answer grows the box", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const study = await mockClaudeStudy(page);
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await page.locator(".classroom-hand").click();
+  const box = page.locator("#classroom-question");
+  await expect(box).toBeVisible();
+  // The class stops at the end of the sentence, then waits for the learner.
+  await expect(page.locator(".classroom-status")).toHaveText(
+    "Waiting for you",
+    {
+      timeout: 30_000,
+    },
+  );
+  const small = (await box.boundingBox())!.height;
+  await box.fill("First line");
+  await box.press("Shift+Enter");
+  await box.pressSequentially("Second line");
+  await expect(box).toHaveValue("First line\nSecond line");
+  expect(study.classroomTurnCalls()).toHaveLength(0);
+  await box.fill(Array.from({ length: 12 }, (_, i) => `line ${i}`).join("\n"));
+  expect((await box.boundingBox())!.height).toBeGreaterThan(small);
+  expect((await box.boundingBox())!.height).toBeLessThan(260);
+  await box.fill("Why does the oldest go first?");
+  await box.press("Enter");
+  await expect(page.locator(".classroom-history")).toContainText(
+    "Why does the oldest go first?",
+  );
+  expect(study.classroomTurnCalls()).toHaveLength(1);
+});
+
+test("the conversation panel resizes by drag and by keyboard, and the width is remembered", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await openClass(page);
+  await page.locator(".classroom-hand").click();
+  const side = page.locator(".classroom-side");
+  await expect(side).toBeVisible();
+  const sep = page.getByRole("separator", { name: "Resize the conversation" });
+  await expect(sep).toBeVisible();
+  const width = async () => Math.round((await side.boundingBox())!.width);
+  expect(await width()).toBe(360);
+  await sep.focus();
+  await page.keyboard.press("ArrowLeft");
+  expect(await width()).toBe(384);
+  await expect(sep).toHaveAttribute("aria-valuenow", "384");
+  await page.keyboard.press("Shift+ArrowRight");
+  expect(await width()).toBe(288);
+  // Clamped at the smallest.
+  await page.keyboard.press("Shift+ArrowRight");
+  await page.keyboard.press("Shift+ArrowRight");
+  expect(await width()).toBe(280);
+  // The arrow keys did not change the slide.
+  await expect(page.locator(".classroom-slide-title")).toHaveText(
+    "Why queues matter",
+  );
+  // Drag the edge to the left.
+  const box = (await sep.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 100, box.y + 40, { steps: 5 });
+  await page.mouse.up();
+  expect(await width()).toBeGreaterThan(340);
+  const saved = await page.evaluate(() =>
+    localStorage.getItem("study:classroom-side-width"),
+  );
+  expect(Number(saved)).toBe(await width());
+  await sep.focus();
+  await page.keyboard.press("Home");
+  expect(await width()).toBe(360);
+});
+
+test("a raised hand leaves a violet mark on the timeline called Your question", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await openClass(page);
+  await page.locator(".classroom-hand").click();
+  await page.locator("#classroom-question").fill("Why?");
+  await page.locator(".classroom-composer .classroom-send").click();
+  await expect(page.locator(".classroom-history")).toContainText(
+    "Good question",
+  );
+  const tick = page.locator(".classroom-tick.is-hand");
+  await expect(tick).toHaveCount(1);
+  const timeline = page.locator(".classroom-timeline");
+  const t = (await tick.boundingBox())!;
+  const tl = (await timeline.boundingBox())!;
+  await page.mouse.move(t.x + t.width / 2, tl.y + tl.height / 2);
+  await expect(page.locator(".classroom-preview")).toContainText(
+    "Your question",
+  );
+});
+
+const GOOD_SVG =
+  '<svg viewBox="0 0 200 100"><rect x="10" y="20" width="60" height="40" fill="#cde"/><text x="20" y="45">Front of line</text></svg>';
+const HOSTILE_SVG =
+  '<svg viewBox="0 0 100 100" onload="window.__svgRan=1"><script>window.__svgRan=1</script><foreignObject><div>x</div></foreignObject><rect width="9" height="9" style="fill:red" href="http://example.com/x"/><text x="1" y="9">Back</text></svg>';
+
+test("a drawn svg figure shows with its name and label and can be enlarged; a hostile one runs nothing and the class still plays", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await mockClaudeStudy(page);
+  const figureAsks: string[] = [];
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.operation === "classroom-figure") {
+      figureAsks.push(body.payload.shows);
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({
+          requestId: body.payload.requestId,
+          svg: HOSTILE_SVG,
+        }),
+      });
+    }
+    if (body?.operation !== "classroom") return route.fallback();
+    const deck = classroomFixture();
+    (deck.slides[1] as any).blocks = [
+      {
+        kind: "svg",
+        alt: "A line of three people",
+        caption: "The line",
+        shows: "a line of people",
+        svg: GOOD_SVG,
+      },
+    ];
+    (deck.slides[2] as any).blocks = [
+      {
+        kind: "svg",
+        alt: "The back of the line",
+        shows: "the back of the line",
+      },
+    ];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ requestId: body.payload.requestId, deck }),
+    });
+  });
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await page.evaluate(() => {
+    (window as any).__svgRan = 0;
+  });
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("The idea");
+
+  const figure = page.locator(".classroom-blocks .lesson-svg-figure");
+  await expect(figure).toBeVisible({ timeout: 30_000 });
+  const drawing = figure.locator("svg.lesson-svg");
+  await expect(drawing).toHaveAttribute("role", "img");
+  await expect(
+    page.getByRole("img", { name: "A line of three people" }),
+  ).toHaveCount(1);
+  await expect(drawing.locator("text")).toHaveText("Front of line");
+  await expect(drawing.locator("rect")).toHaveCount(1);
+
+  // The wave-1 enlarge button is on an svg figure, and the copy is the drawing.
+  const enlarge = figure.locator(".classroom-enlarge");
+  await expect(enlarge).toBeVisible();
+  await enlarge.click();
+  const dialog = page.getByRole("dialog", { name: "Figure, enlarged" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("svg.lesson-svg text")).toHaveText(
+    "Front of line",
+  );
+  await expect(dialog.locator(".classroom-enlarge")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // Nothing hostile anywhere in the page, and the class plays on.
+  await expect
+    .poll(() => page.locator(".classroom-play").getAttribute("aria-label"))
+    .not.toBeNull();
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("An example");
+  await expect(page.locator(".classroom-controls")).toBeVisible();
+  expect(figureAsks).toEqual(["the back of the line"]);
+  await expect(
+    page.locator(".classroom-blocks .lesson-svg-figure"),
+  ).toHaveCount(0);
+  const scan = await page.evaluate(() => ({
+    ran: (window as any).__svgRan,
+    scripts: document.querySelectorAll(
+      ".classroom script, .classroom foreignObject, .classroom [onload]",
+    ).length,
+    links: document.querySelectorAll(
+      '.classroom [href^="http"], .classroom [style*="fill:red"]',
+    ).length,
+  }));
+  expect(scan).toEqual({ ran: 0, scripts: 0, links: 0 });
+});
+
+/** A small valid PNG (64 by 40, solid red) for the mocked picture route. */
+const PHOTO_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAAV0lEQVR4nO3PQQkAMAzAwAqrfyZrIvY4BoEIuMzZ/brhgga0oAEtaEALGtCCBrSgAS1oQAsa0IIGtKABLWhACxrQgga0oAEtaEALGtCCBrSgAS1oQAseu6I+gLWOzJlMAAAAAElFTkSuQmCC";
+
+test("a found photo shows on its slide with its credit and can be enlarged; a photo that is not found leaves the slide without it and the class still plays", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await mockClaudeStudy(page);
+  const asks: Record<string, any>[] = [];
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.operation !== "classroom") return route.fallback();
+    const deck = classroomFixture();
+    (deck.slides[1] as any).blocks = [
+      {
+        kind: "photo",
+        alt: "A red test card",
+        caption: "The card",
+        search: "red test card",
+        shows: "a red card",
+      },
+    ];
+    (deck.slides[2] as any).blocks = [
+      {
+        kind: "photo",
+        alt: "A card nobody found",
+        search: "missing card",
+        shows: "a card that is missing",
+      },
+    ];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ requestId: body.payload.requestId, deck }),
+    });
+  });
+  await page.route("**/api/classroom/picture", async (route) => {
+    const body = route.request().postDataJSON();
+    asks.push(body);
+    if (body.search === "missing card")
+      return route.fulfill({
+        contentType: "application/json",
+        body: JSON.stringify({ picture: null, outcome: "none" }),
+      });
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({
+        picture: {
+          mediaType: "image/png",
+          data: PHOTO_PNG,
+          width: 64,
+          height: 40,
+          description: "A plain red card.",
+          credit: "Ann, CC BY 4.0, via Wikimedia Commons",
+          source: "commons",
+        },
+      }),
+    });
+  });
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("The idea");
+
+  const figure = page.locator(".classroom-blocks .lesson-photo");
+  await expect(figure).toBeVisible({ timeout: 30_000 });
+  const img = figure.locator("img");
+  await expect(img).toHaveAttribute("alt", "A red test card");
+  await expect(img).toHaveAttribute("src", /^blob:/);
+  await expect
+    .poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth))
+    .toBe(64);
+  await expect(figure).toContainText("The card");
+  await expect(figure).toContainText(
+    "Photo: Ann, CC BY 4.0, via Wikimedia Commons",
+  );
+
+  // Enlarge works for an image, and its copy is the same photo.
+  await figure.locator(".classroom-enlarge").click();
+  const dialog = page.getByRole("dialog", { name: "Figure, enlarged" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("img")).toHaveAttribute("alt", "A red test card");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // The photo that was not found was removed with its slide's mark.
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("An example");
+  await expect(page.locator(".classroom-controls")).toBeVisible();
+  await expect(page.locator(".classroom-blocks .lesson-photo")).toHaveCount(0);
+  await expect(page.locator(".classroom-blocks img")).toHaveCount(0);
+  expect(asks.map((a) => a.search).sort()).toEqual([
+    "missing card",
+    "red test card",
+  ]);
+  // Only words from the class go out.
+  for (const ask of asks)
+    expect(Object.keys(ask).sort()).toEqual([
+      "alt",
+      "requestId",
+      "search",
+      "shows",
+      "slide",
+    ]);
+});
+
+test("a photo request that fails leaves the class playing without the photo", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  await mockClaudeStudy(page);
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.operation !== "classroom") return route.fallback();
+    const deck = classroomFixture();
+    (deck.slides[1] as any).blocks = [
+      { kind: "photo", alt: "A card", search: "a card", shows: "a card" },
+    ];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ requestId: body.payload.requestId, deck }),
+    });
+  });
+  await page.route("**/api/classroom/picture", (route) =>
+    route.fulfill({
+      status: 502,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "The relay failed." }),
+    }),
+  );
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  await page.locator(".classroom-skip").click();
+  await expect(page.locator(".classroom-slide-title")).toHaveText("The idea");
+  await expect(page.locator(".classroom-controls")).toBeVisible();
+  await expect(page.locator(".classroom-blocks .lesson-photo")).toHaveCount(0);
+});
+
+test("keys keep working after the question box closes, and a stray arrow never skips a check or a figure's dialog", async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  await mockClaudeStudy(page);
+  await page.route("**/api/bridge", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body?.operation !== "classroom") return route.fallback();
+    const deck = classroomFixture();
+    (deck.slides[1] as any).blocks = [
+      { kind: "table", columns: ["In", "Out"], rows: [["1", "first"]] },
+    ];
+    await route.fulfill({
+      contentType: "application/json",
+      body: JSON.stringify({ requestId: body.payload.requestId, deck }),
+    });
+  });
+  await page.goto("/");
+  await waitForStudyApp(page);
+  await writeNote(page, "I have heard of it but I am not sure what it is.");
+  const title = page.locator(".classroom-slide-title");
+  const inClass = () =>
+    page.evaluate(
+      () => !!document.activeElement?.closest(".classroom") || false,
+    );
+
+  // Send a question: the box stays, with its focus, like a chat; once the
+  // learner is back on the class its keys work.
+  await page.locator(".classroom-hand").click();
+  await page.locator("#classroom-question").fill("Why?");
+  await page.locator(".classroom-composer .classroom-send").click();
+  await expect(page.locator(".classroom-history")).toContainText(
+    "Good question",
+  );
+  await expect(page.locator("#classroom-question")).toBeFocused();
+  await expect(page.locator("#classroom-question")).toHaveValue("");
+  await page.locator(".classroom").focus();
+  await expect.poll(inClass).toBe(true);
+  await page.keyboard.press("Space");
+  await expect(page.locator(".classroom-paused")).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(page.locator(".classroom-paused")).toBeHidden();
+
+  // The enlarged figure is modal: arrows do not move the class behind it.
+  await page.locator(".classroom-skip").click();
+  await expect(title).toHaveText("The idea");
+  const enlarge = page.locator(".classroom-enlarge");
+  await expect(enlarge).toBeVisible({ timeout: 30_000 });
+  await enlarge.click();
+  const dialog = page.getByRole("dialog", { name: "Figure, enlarged" });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowLeft");
+  await expect(dialog).toBeVisible();
+  await expect(title).toHaveText("The idea");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // A check that is open is not skipped by an arrow, and answering it leaves
+  // no "Your question" mark on the timeline.
+  const answer = page.getByLabel("Your answer");
+  await expect(answer).toBeVisible({ timeout: 60_000 });
+  const hands = await page.locator(".classroom-tick.is-hand").count();
+  await page
+    .locator(".classroom-side")
+    .focus()
+    .catch(() => undefined);
+  await page.locator(".classroom").focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(title).toHaveText("The idea");
+  await expect(answer).toBeVisible();
+  await answer.fill("The oldest one.");
+  await page.locator(".classroom-check .classroom-send").click();
+  await expect(page.locator(".classroom-verdict")).toBeVisible();
+  await expect(page.locator(".classroom-tick.is-hand")).toHaveCount(hands);
 });

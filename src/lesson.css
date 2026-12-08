@@ -229,6 +229,47 @@
   max-width: 100%;
   overflow-x: auto;
 }
+/* A drawn figure keeps the colours its author chose, so it sits on white in
+   every theme. */
+.lesson-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+  color: #1b2430;
+  border-radius: 12px;
+}
+.lesson-svg-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+/* A photo: as wide as its slot, never taller than the screen allows. */
+.lesson-photo-img {
+  display: block;
+  max-width: 100%;
+  max-height: 22rem;
+  height: auto;
+  margin-inline: auto;
+  border-radius: 12px;
+  object-fit: contain;
+}
+/* The photo is centred, so its caption and credit sit under it. */
+.lesson-photo > figcaption,
+.lesson-photo-credit {
+  text-align: center;
+}
+.lesson-photo-credit {
+  margin: 0.2rem 0 0;
+  color: var(--muted, #a0adbf);
+  font-size: 0.75rem;
+  line-height: 1.4;
+}
 .lesson-code-figure .lesson-figure-body {
   overflow: visible;
 }

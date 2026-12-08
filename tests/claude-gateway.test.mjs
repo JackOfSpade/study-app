@@ -26,7 +26,10 @@ import {
   trimmedKeys,
   replyShape,
 } from "../scripts/claude-gateway.mjs";
-import { validateAnswer } from "../scripts/lib/ai-contracts.mjs";
+import {
+  taskInstructions,
+  validateAnswer,
+} from "../scripts/lib/ai-contracts.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "fake-claude-"));
 writeFileSync(join(dir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
@@ -336,6 +339,8 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
         "lesson-chat",
         "classroom",
         "classroom-turn",
+        "classroom-figure",
+        "classroom-picture",
         "topic-intake",
         "plan-path",
       ].map((op) => {
@@ -353,10 +358,21 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       "lesson-chat": "haiku/high",
       classroom: "opus/high",
       "classroom-turn": "opus/low",
+      "classroom-figure": "opus/low",
+      "classroom-picture": "sonnet/medium",
       "topic-intake": "opus/medium",
       "plan-path": "opus/high",
     },
   );
+  assert.deepEqual(taskProfile("classroom-figure").stableKeys, [
+    "figurePolicy",
+  ]);
+  assert.equal(taskProfile("classroom-figure").timeoutMs, 5 * 60_000);
+  assert.deepEqual(taskProfile("classroom-picture").stableKeys, [
+    "picturePolicy",
+  ]);
+  assert.equal(taskProfile("classroom-picture").timeoutMs, 120_000);
+  assert.equal(taskProfile("classroom-picture").idleMs, 60_000);
   assert.deepEqual(taskProfile("plan-path").stableKeys, ["planPolicy"]);
   assert.equal(taskProfile("topic-intake").timeoutMs, 120_000);
   assert.deepEqual(taskProfile("topic-intake").stableKeys, ["intakePolicy"]);
@@ -1673,4 +1689,211 @@ test("a revision that fails validation keeps the writer's question", async () =>
     },
   ).run("generate", { requestId: "v" });
   assert.equal(answer.prompt, "P");
+});
+
+test("a classroom figure reply is {requestId, svg, description}, with safe svg or none", () => {
+  const job = { operation: "classroom-figure", payload: { requestId: "r1" } };
+  const svg =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><text x="10" y="30" font-size="16">Queue</text></svg>';
+  assert.doesNotThrow(() =>
+    validateAnswer(job, { requestId: "r1", svg, description: "A queue." }),
+  );
+  // An empty svg means no figure would help.
+  assert.doesNotThrow(() =>
+    validateAnswer(job, { requestId: "r1", svg: "", description: "" }),
+  );
+  const rejects = (answer, pattern) =>
+    assert.throws(() => validateAnswer(job, answer), pattern);
+  rejects({ requestId: "other", svg, description: "" }, /requestId/);
+  rejects({ requestId: "r1", svg: 3, description: "" }, /svg must be a string/);
+  rejects({ requestId: "r1", svg }, /description/);
+  rejects(
+    { requestId: "r1", svg, description: "x".repeat(401) },
+    /description/,
+  );
+  rejects({ requestId: "r1", svg, description: "", extra: 1 }, /extra/);
+  rejects(
+    {
+      requestId: "r1",
+      svg: '<svg viewBox="0 0 8 8"><script>alert(1)</script></svg>',
+      description: "",
+    },
+    /svg cannot be used/,
+  );
+  rejects(
+    { requestId: "r1", svg: "<p>no figure</p>", description: "" },
+    /svg cannot be used/,
+  );
+});
+
+test("a classroom picture reply is {requestId, choice, description}, checked against the candidates", () => {
+  const job = {
+    operation: "classroom-picture",
+    payload: { requestId: "r1", candidates: [{ number: 1 }, { number: 2 }] },
+  };
+  assert.doesNotThrow(() =>
+    validateAnswer(job, { requestId: "r1", choice: 2, description: "A rack." }),
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(job, { requestId: "r1", choice: 0, description: "" }),
+  );
+  const rejects = (answer, pattern) =>
+    assert.throws(() => validateAnswer(job, answer), pattern);
+  rejects({ requestId: "x", choice: 1, description: "A." }, /requestId/);
+  rejects({ requestId: "r1", choice: 3, description: "A." }, /choice/);
+  rejects({ requestId: "r1", choice: -1, description: "" }, /choice/);
+  rejects({ requestId: "r1", choice: 1.5, description: "A." }, /choice/);
+  rejects({ requestId: "r1", choice: "1", description: "A." }, /choice/);
+  rejects({ requestId: "r1", description: "A." }, /choice/);
+  rejects({ requestId: "r1", choice: 1 }, /description/);
+  rejects(
+    { requestId: "r1", choice: 1, description: "x".repeat(401) },
+    /description/,
+  );
+  rejects({ requestId: "r1", choice: 0, description: "A rack." }, /empty/);
+  rejects({ requestId: "r1", choice: 1, description: "  " }, /what the chosen/);
+  rejects({ requestId: "r1", choice: 1, description: "A.", extra: 1 }, /extra/);
+});
+
+test("a classroom picture request sends each candidate as a labelled image and keeps the policy in the system prompt", async () => {
+  const calls = [];
+  const g = gateway(
+    ['{"requestId":"p1","choice":1,"description":"A server rack."}'],
+    calls,
+    { validate: validateAnswer },
+  );
+  const answer = await g.run(
+    "classroom-picture",
+    {
+      requestId: "p1",
+      picturePolicy: "POLICY-TEXT",
+      slide: { title: "Racks", script: "s", blocks: [] },
+      shows: "a rack",
+      alt: "A rack",
+      candidates: [{ number: 1, title: "Rack", source: "web" }],
+    },
+    {
+      attachments: [
+        {
+          label: "Candidate image 1: Rack (web search)",
+          mediaType: "image/jpeg",
+          data: "QUJD",
+        },
+      ],
+    },
+  );
+  assert.equal(answer.choice, 1);
+  const call = calls[0];
+  const system = call.args[call.args.indexOf("--system-prompt") + 1] ?? "";
+  assert.ok(
+    system.includes("POLICY-TEXT") ||
+      call.args.join(" ").includes("POLICY-TEXT"),
+  );
+  const message = JSON.parse(call.input.trim().split("\n")[0]);
+  const content = message.message.content;
+  assert.equal(content[1].text, "Candidate image 1: Rack (web search)");
+  assert.deepEqual(content[2], {
+    type: "image",
+    source: { type: "base64", media_type: "image/jpeg", data: "QUJD" },
+  });
+  assert.ok(!content[0].text.includes("POLICY-TEXT"));
+});
+
+test("the classroom figure task's instructions carry the drawing rules", () => {
+  const text = taskInstructions("classroom-figure", {});
+  for (const phrase of [
+    "match the script and the other blocks exactly",
+    "dimension line with a tick at each end",
+    "break mark",
+    "14 px or larger",
+    "return an empty svg",
+    "Return {requestId, svg, description}",
+  ])
+    assert.ok(text.includes(phrase), phrase);
+});
+
+test("the classroom correction shows the whole rejected class and asks for a minimal fix", async () => {
+  assert.equal(taskProfile("classroom").rejectedMax, 64_000);
+  assert.ok(taskProfile("classroom-figure").rejectedMax > 6000);
+  assert.equal(taskProfile("tutor").rejectedMax, undefined);
+  const big = `{"bad":true,"pad":"${"x".repeat(40_000)}","tail":"END-MARKER"}`;
+  const calls = [];
+  const g = gateway([big, '{"ok":1}'], calls, {
+    validate: (_job, answer) => {
+      if (answer.bad) throw Error("slide s9 is wrong");
+    },
+  });
+  assert.deepEqual(await g.run("classroom", { requestId: "deck" }), { ok: 1 });
+  assert.ok(calls[1].input.includes("END-MARKER"));
+  assert.match(calls[1].input, /change nothing else that was fine/);
+  assert.doesNotMatch(calls[1].input, /more characters not shown/);
+});
+
+test("a streamed call that goes silent is stopped as stalled and started once more", async () => {
+  const { spawn, children } = manualSpawn();
+  const rows = [];
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    profileFor: (operation, payload) => ({
+      ...taskProfile(operation, payload),
+      idleMs: 40,
+    }),
+    usageLog: (row) => rows.push(row),
+  });
+  const texts = [];
+  const run = g.run("review-environment", { requestId: "idle" }, { onText: (t) => texts.push(t) }); // prettier-ignore
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(children.length, 2, "one retry after the stall");
+  assert.ok(children[0].killed);
+  children[1].init();
+  children[1].finish('{"n":1}');
+  assert.deepEqual(await run, { n: 1 });
+  assert.equal(rows[0]?.outcome, "stalled");
+
+  // Output keeps the call alive; a second stall is not retried again.
+  const second = manualSpawn();
+  const g2 = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn: second.spawn,
+    profileFor: (operation, payload) => ({
+      ...taskProfile(operation, payload),
+      idleMs: 40,
+    }),
+  });
+  const stuck = g2.run("review-environment", { requestId: "idle2" }, { onText: () => {} }); // prettier-ignore
+  const outcome = assert.rejects(stuck, { code: "CLAUDE_STALLED" });
+  await new Promise((r) => setTimeout(r, 30));
+  second.children[0].delta("{");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(
+    !second.children[0].killed,
+    "a streamed chunk resets the idle timer",
+  );
+  await outcome;
+  assert.equal(second.children.length, 2);
+});
+
+test("a call that is not streamed has no idle limit", async () => {
+  const { spawn, children } = manualSpawn();
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    profileFor: (operation, payload) => ({
+      ...taskProfile(operation, payload),
+      idleMs: 20,
+    }),
+  });
+  const run = g.run("review-environment", { requestId: "quiet" });
+  await new Promise((r) => setTimeout(r, 80));
+  assert.ok(!children[0].killed);
+  children[0].init();
+  children[0].finish('{"n":2}');
+  assert.deepEqual(await run, { n: 2 });
 });

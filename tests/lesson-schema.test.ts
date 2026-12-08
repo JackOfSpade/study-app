@@ -135,6 +135,12 @@ const valid = (): J => ({
           text: "- order of arrival\n- front and back\n- not sorted",
         },
         {
+          kind: "svg",
+          alt: "A small gauge.",
+          shows: "A gauge with a needle.",
+          svg: '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/><text x="5" y="5">Gauge</text></svg>',
+        },
+        {
           kind: "board",
           alt: "A labelled box with a note beside it.",
           caption: "Queue and note",
@@ -209,7 +215,10 @@ test("the limits and the format text agree", () => {
   assert.deepEqual([...LESSON_LIMITS.frames], [2, 14]);
   assert.equal(lessonBlockKey("worked", 2), "worked/2");
   // "diagram" stays readable for saved lessons but is no longer offered.
-  for (const kind of LESSON_BLOCK_KINDS.filter((k) => k !== "diagram"))
+  // "svg" is drawn by a separate pass and is only offered to classroom decks.
+  for (const kind of LESSON_BLOCK_KINDS.filter(
+    (k) => k !== "diagram" && k !== "svg",
+  ))
     assert.ok(LESSON_FORMAT.includes(`"kind":"${kind}"`), kind);
   assert.ok(LESSON_FORMAT.includes('"kind":"board"'));
   assert.ok(!LESSON_FORMAT.includes('"kind":"diagram"'));
@@ -830,4 +839,48 @@ test("lessonPlainText describes a board block by alt, caption, labels and connec
     "A note",
     "Alpha -> Beta (sends)",
   ]);
+});
+
+test("an svg block is pending without svg, kept when safe and dropped when not", () => {
+  const withBlock = (block: J) => {
+    const input = valid();
+    input.sections[0].blocks.push(block);
+    const result = normalizeLesson(input);
+    return {
+      blocks: result.lesson.sections[0].blocks,
+      dropped: result.dropped,
+    };
+  };
+  const base = {
+    kind: "svg",
+    alt: "A gauge.",
+    shows: "A gauge with a needle.",
+  };
+  const pending = withBlock({ ...base, extra: "x" });
+  assert.deepEqual(pending.blocks.at(-1), base);
+  assert.deepEqual(pending.dropped, []);
+  const good = '<svg viewBox="0 0 4 4"><text>Hi</text></svg>';
+  assert.deepEqual(
+    withBlock({ ...base, caption: "c", svg: ` ${good} ` }).blocks.at(-1),
+    { ...base, caption: "c", svg: good },
+  );
+  for (const bad of [
+    '<svg viewBox="0 0 4 4"><script>x</script></svg>',
+    '<svg viewBox="0 0 4 4" onload="x()"></svg>',
+    "<svg><rect/></svg>",
+    7,
+  ]) {
+    const result = withBlock({ ...base, svg: bad });
+    assert.equal(result.dropped.length, 1, String(bad));
+    assert.match(result.dropped[0], /:svg: /);
+    assert.equal(result.blocks.at(-1)?.kind !== "svg", true);
+  }
+  for (const field of [
+    { alt: "" },
+    { shows: "" },
+    { shows: "x".repeat(401) },
+    { alt: "x".repeat(241) },
+    { caption: "x".repeat(161) },
+  ])
+    assert.equal(withBlock({ ...base, ...field }).dropped.length, 1);
 });

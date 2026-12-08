@@ -12,7 +12,7 @@ async function openSettings(page: Page) {
   await page.keyboard.press("Escape");
   await expect(page.locator("#menu")).toBeVisible();
   await page.locator("#settings-toggle").click();
-  await expect(page.locator("#settings-career-focus")).toBeFocused();
+  await expect(page.locator("#display-scale")).toBeFocused();
 }
 
 async function setScale(page: Page, percent: number) {

@@ -33,6 +33,17 @@ export interface BoardBlock {
   caption?: string;
   change: BoardChange;
 }
+/** A free-form SVG figure. `shows` says what it must show; `svg` is drawn by a
+ * separate pass and is absent while the figure is pending. When present it has
+ * passed safeSvg. */
+export interface SvgBlock {
+  kind: "svg";
+  /** One sentence saying what the picture shows, for screen readers. */
+  alt: string;
+  caption?: string;
+  shows: string;
+  svg?: string;
+}
 /** The older figure kind: boxes on a small grid joined by arrows. Saved
  * lessons still carry it; the model is no longer asked to write it. */
 export interface DiagramBlock {
@@ -98,6 +109,7 @@ export type LessonBlock =
   | CodeBlock
   | DiagramBlock
   | BoardBlock
+  | SvgBlock
   | TableBlock
   | StepsBlock
   | PredictBlock
@@ -151,3 +163,13 @@ export function normalizeLesson(value: unknown): {
 export function lessonPlainText(lesson: LessonDoc, maxChars?: number): string;
 /** Stable key for a block's saved response: `<sectionId>/<index>`. */
 export function lessonBlockKey(sectionId: string, index: number): string;
+
+/** One checked plain-text string, exactly as a lesson field is checked: throws
+ * on a control, bidirectional or lone-surrogate character or a bad length. */
+export function lessonText(
+  value: unknown,
+  label: string,
+  min: number,
+  max: number,
+  mode?: "line" | "block" | "code",
+): string;

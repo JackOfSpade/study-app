@@ -80,7 +80,11 @@ test("classroom instructions carry their policy and the format", () => {
   assert.ok(CLASSROOM_POLICY.includes("Return {requestId, deck}"));
   const turn: string = taskInstructions("classroom-turn", {});
   assert.ok(turn.endsWith(CLASSROOM_TURN_POLICY));
-  assert.ok(CLASSROOM_TURN_POLICY.includes("Return {text, resume, verdict?}"));
+  assert.ok(
+    CLASSROOM_TURN_POLICY.includes(
+      "Return {text, resume, resolved?, verdict?}",
+    ),
+  );
   assert.ok(!text.includes("undefined"));
   assert.ok(!turn.includes("undefined"));
 });
@@ -122,23 +126,44 @@ test("a classroom answer is refused with a reason the model can act on", () => {
 });
 
 test("a classroom-turn reply is judged by the kind of the request", () => {
-  const reply = { text: "Good.", resume: "continue" };
+  const reply = { text: "Good.", resume: "continue", resolved: true };
+  const checkReply = { text: "Good.", resume: "continue" };
   assert.doesNotThrow(() => validateAnswer(turnJob("question"), reply));
   assert.doesNotThrow(() =>
-    validateAnswer(turnJob("check"), { ...reply, verdict: "right" }),
+    validateAnswer(turnJob("question"), { ...reply, resolved: false }),
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(turnJob("check"), { ...checkReply, verdict: "right" }),
   );
   assert.doesNotThrow(() =>
     validateAnswer(turnJob("question"), { ...reply, requestId: "t1" }),
   );
   const refuse = (job: J, answer: unknown, pattern: RegExp) =>
     assert.throws(() => validateAnswer(job, answer), pattern);
-  refuse(turnJob("check"), reply, /needs a verdict/);
+  refuse(turnJob("check"), checkReply, /needs a verdict/);
+  // A question reply says whether the confusion is resolved; a check has no
+  // such field.
+  refuse(turnJob("question"), checkReply, /needs resolved/);
+  refuse(
+    turnJob("question"),
+    { ...checkReply, resolved: "yes" },
+    /needs resolved/,
+  );
+  refuse(
+    turnJob("check"),
+    { ...checkReply, verdict: "right", resolved: true },
+    /check reply has no resolved/,
+  );
   refuse(
     turnJob("question"),
     { ...reply, verdict: "right" },
     /question reply has no verdict/,
   );
-  refuse(turnJob("check"), { ...reply, verdict: "great" }, /needs a verdict/);
+  refuse(
+    turnJob("check"),
+    { ...checkReply, verdict: "great" },
+    /needs a verdict/,
+  );
   refuse(
     turnJob("question"),
     { ...reply, requestId: "other" },
@@ -230,6 +255,29 @@ test("a topic-intake answer is judged against its request", () => {
     },
   );
   refuse({ profile: intakeProfile() }, /Return requestId and profile/);
+});
+
+test("the turn prompt decides resolved by the kind of message and keeps a check's answer back", () => {
+  // Structural rules checked live on 2026-12-08 (docs/AI_MODEL_SELECTION.md).
+  assert.ok(
+    CLASSROOM_TURN_POLICY.includes(
+      "first decide what the learner's message is",
+    ),
+  );
+  assert.ok(CLASSROOM_TURN_POLICY.includes("Set resolved to false"));
+  assert.ok(CLASSROOM_TURN_POLICY.includes("exactly one question mark"));
+  assert.ok(CLASSROOM_TURN_POLICY.includes("Set resolved to true"));
+  assert.ok(
+    CLASSROOM_TURN_POLICY.includes("Never end this text with a question"),
+  );
+  assert.ok(CLASSROOM_TURN_POLICY.includes("payload.thread"));
+  assert.ok(CLASSROOM_TURN_POLICY.includes("payload.duringCheck"));
+  assert.ok(
+    CLASSROOM_TURN_POLICY.includes("you cannot say while the check is open"),
+  );
+  assert.ok(
+    CLASSROOM_TURN_POLICY.includes("Do not write resolved for a check"),
+  );
 });
 
 test("the classroom prompts use the learner's profile when it is present", () => {
@@ -356,6 +404,17 @@ test("a class with stuck points must reteach them with methods not yet tried", (
       ),
     /reteach must be a list of 1-3/,
   );
+});
+
+test("the classroom prompt keeps sentences off the slides and names the label limit", () => {
+  assert.ok(
+    CLASSROOM_POLICY.includes("of at most 80 characters"),
+    "label limit",
+  );
+  assert.ok(CLASSROOM_POLICY.includes("say it in the script"));
+  assert.ok(CLASSROOM_POLICY.includes("The opening slide is title-only"));
+  assert.ok(CLASSROOM_POLICY.includes("board, table and steps figures"));
+  assert.ok(!CLASSROOM_POLICY.includes("${"));
 });
 
 test("the classroom prompt asks for a method on every middle slide", () => {
@@ -538,4 +597,73 @@ test("the relay accepts a detour only into another topic on the path", () => {
     ["PY:T02"],
   );
   assert.deepEqual(classDetours(d, "PY:T05", undefined), []);
+});
+
+test("the classroom prompt teaches building code in builds:true steps with pacing", () => {
+  for (const needle of [
+    "builds:true",
+    "each with its own [[show N]] mark placed right before the sentence that explains those lines",
+    "about one spoken word per two new characters of code",
+    "(a 40-character line wants about 20 words)",
+    "never a bare mark with nothing said after it",
+    "A code block that is not built on is typed whole",
+  ])
+    assert.ok(CLASSROOM_POLICY.includes(needle), needle);
+  assert.ok(CLASSROOM_POLICY.includes("say it in the script"));
+});
+
+test("a classroom answer with several faults is refused with all of them at once", () => {
+  const answer = classroomAnswer();
+  answer.deck.slides[1].script = "short";
+  answer.deck.minutes = 99;
+  assert.throws(
+    () => validateAnswer(classroomJob(), answer),
+    (error: Error) =>
+      /problems; fix every one/.test(error.message) &&
+      /slide 2: .*script must be/.test(error.message) &&
+      /minutes must be an integer/.test(error.message),
+  );
+});
+
+test("a classroom answer runs the soft lint on a first attempt and relaxes it on the last", () => {
+  const overlap = classroomAnswer();
+  overlap.deck.slides[1].blocks = [
+    {
+      kind: "board",
+      alt: "A figure",
+      change: {
+        ops: [
+          {
+            op: "add",
+            elements: [
+              { id: "a", type: "text", x: 100, y: 100, text: "cache hit" },
+              { id: "b", type: "text", x: 110, y: 102, text: "miss" },
+            ],
+          },
+        ],
+      },
+    },
+    ...overlap.deck.slides[1].blocks,
+  ];
+  overlap.deck.slides[1].script = `[[show 0]] A picture. [[show 1]] ${narration("the idea")}`;
+  // Without attempts (a saved class) there is no lint.
+  assert.doesNotThrow(() => validateAnswer(classroomJob(), overlap));
+  assert.throws(
+    () => validateAnswer(classroomJob(), overlap, { final: false }),
+    /overlaps text/,
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(classroomJob(), overlap, { final: true }),
+  );
+  // A block dropped from the deck is a problem to repair, then accepted.
+  const dropped = classroomAnswer();
+  dropped.deck.slides[0].blocks = [{ kind: "recall" }];
+  dropped.deck.slides[0].script = `[[show 0]] ${narration("intro")}`;
+  assert.throws(
+    () => validateAnswer(classroomJob(), dropped, { final: false }),
+    /block was dropped/,
+  );
+  assert.doesNotThrow(() =>
+    validateAnswer(classroomJob(), dropped, { final: true }),
+  );
 });

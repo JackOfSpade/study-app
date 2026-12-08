@@ -1,69 +1,112 @@
-/* The classroom: a narrated slide lesson. Colours come from the app's CSS
-   variables. Sizes are in rem so the display scale setting reaches them.
-   main.ts imports this file. */
+/* The classroom: a narrated slide lesson that fills the window like a video
+   lesson player. Colours come from the app's CSS variables. Sizes are in rem
+   so the display scale setting reaches them. main.ts imports this file. */
 .classroom-shell {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
   color: var(--ink);
 }
 .classroom-tools {
   display: flex;
-  gap: 0.5rem;
-  justify-content: flex-end;
+  gap: 0.25rem;
+  align-items: center;
+}
+.classroom-tools[hidden] {
+  display: none;
 }
 .classroom-body {
+  flex: 1 1 auto;
   min-width: 0;
-}
-.classroom {
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
+  overflow: auto;
+}
+.classroom-view {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.classroom {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   outline: none;
 }
 .classroom-header {
   display: flex;
   align-items: center;
-  gap: 1rem;
+  gap: 0.75rem;
+  padding: 0.35rem 0.75rem;
   border-bottom: 1px solid var(--line);
-  padding-bottom: 0.5rem;
+  background: var(--panel);
+  /* leave room for the floating buttons at the top right of the window */
+  padding-right: 1rem;
+}
+.classroom-titlebox {
+  flex: 1;
+  min-width: 0;
 }
 .classroom-title {
-  flex: 1;
   margin: 0;
-  font-size: 1.15rem;
+  font-size: 1rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.classroom-location {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.classroom-message > .classroom-location {
+  font-size: 0.8rem;
 }
 .classroom-progress {
   color: var(--muted);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
 }
 .classroom-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 20rem;
-  gap: 1rem;
-  align-items: start;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
 }
 .classroom-left {
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
   min-width: 0;
+  min-height: 0;
 }
 .classroom-stage {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  padding: 1rem 1.25rem;
-  min-height: 18rem;
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--editor, var(--bg));
+  padding: 2rem clamp(1rem, 6vw, 5rem);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.25rem;
+  text-align: center;
 }
 .classroom-slide-title {
-  margin: 0 0 0.75rem;
-  font-size: 1.3rem;
+  margin: 0;
+  font-size: clamp(1.5rem, 3.2vw, 2.4rem);
+  line-height: 1.2;
 }
 .classroom-blocks {
   display: flex;
   flex-direction: column;
-  gap: 0.9rem;
+  gap: 1.1rem;
+  width: min(100%, 60rem);
+  font-size: 1.15rem;
+  text-align: left;
 }
 .classroom-block[hidden] {
   display: none;
@@ -81,54 +124,43 @@
     transform: none;
   }
 }
-.classroom-captions {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  padding: 0.6rem 0.9rem;
-  min-height: 3.2rem;
-  line-height: 1.5;
-}
-.classroom-captions.is-teacher {
-  border-color: var(--accent);
-}
-.classroom-caption-label {
-  color: var(--accent);
-  font-weight: 600;
-}
-.classroom-word.is-said {
-  color: var(--muted);
-}
-.classroom-word.is-now {
-  background: var(--accent);
-  color: var(--bg);
-  border-radius: 0.2rem;
-  padding: 0 0.15rem;
-}
-.classroom-word.is-next {
-  color: var(--ink);
-}
 .classroom-notice {
   margin: 0;
+  padding: 0.2rem 1rem;
   color: var(--muted);
-  font-size: 0.85rem;
+  font-size: 0.78rem;
+  background: var(--panel);
+}
+.classroom-notice[hidden] {
+  display: none;
 }
 .classroom-side {
+  flex: 0 0 var(--classroom-side-w, 360px);
+  width: var(--classroom-side-w, 360px);
+  max-width: 75vw;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
   background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-left: 1px solid var(--line);
   padding: 0.75rem;
   min-width: 0;
+  overflow-y: auto;
+}
+.classroom-side[hidden] {
+  display: none;
 }
 .classroom-history {
   list-style: none;
   margin: 0;
   padding: 0;
-  max-height: 16rem;
+  flex: 1 1 auto;
+  min-height: 6rem;
   overflow-y: auto;
+  /* The conversation is the one place to copy text from. */
+  user-select: text;
+  cursor: text;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -155,7 +187,107 @@
   border-radius: 0.35rem;
   padding: 0.5rem;
   font: inherit;
-  resize: vertical;
+  /* The box grows with the text, up to a limit, then scrolls. */
+  resize: none;
+  max-height: 12rem;
+}
+.classroom-status {
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+.classroom-status[hidden] {
+  display: none;
+}
+.classroom-listening {
+  margin: 0;
+  color: var(--accent);
+  font-size: 0.8rem;
+}
+.classroom-listening[hidden] {
+  display: none;
+}
+.classroom-controls button.classroom-mic {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border-radius: 999px;
+  padding: 0.4rem 0.8rem;
+}
+.classroom-controls button.classroom-mic.is-muted {
+  border-color: var(--accent);
+}
+.classroom-mic-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: var(--muted, inherit);
+  white-space: nowrap;
+}
+.classroom-mic-chip::before {
+  content: "";
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+}
+.classroom-mic-chip.is-listening::before {
+  background: var(--accent);
+  opacity: 1;
+}
+.classroom-mic-chip.is-hearing {
+  color: var(--accent);
+}
+.classroom-mic-chip.is-hearing::before {
+  background: var(--accent);
+  opacity: 1;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.classroom-mic-chip[hidden] {
+  display: none;
+}
+.classroom-said {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.classroom-counter {
+  align-self: center;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+}
+.classroom-counter[hidden],
+.classroom-row button[hidden] {
+  display: none;
+}
+.classroom-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 0.7rem;
+  cursor: row-resize;
+  touch-action: none;
+}
+.classroom-grip span {
+  width: 2.5rem;
+  height: 0.25rem;
+  border-radius: 999px;
+  background: var(--line);
+}
+.classroom-grip:hover span,
+.classroom-grip:focus-visible span {
+  background: var(--accent);
+}
+.classroom-grip:focus-visible {
+  outline: none;
+}
+.classroom-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
 }
 .classroom-row {
   display: flex;
@@ -167,77 +299,210 @@
   flex-direction: column;
   gap: 0.4rem;
 }
+/* Quiet ghost buttons everywhere; Raise hand is the one accent pill. */
 .classroom-choice,
 .classroom-action,
 .classroom-controls button,
 .classroom-row button,
 .classroom-close {
-  background: var(--bg);
+  background: transparent;
   color: var(--ink);
-  border: 1px solid var(--line);
-  border-radius: 0.35rem;
-  padding: 0.4rem 0.75rem;
+  border: 1px solid transparent;
+  border-radius: 0.4rem;
+  padding: 0.4rem 0.7rem;
   font: inherit;
   cursor: pointer;
 }
 .classroom-choice {
   text-align: left;
+  border-color: var(--line);
 }
 .classroom-controls button:hover:not(:disabled),
 .classroom-row button:hover:not(:disabled),
 .classroom-choice:hover:not(:disabled),
-.classroom-action:hover {
-  border-color: var(--accent);
+.classroom-action:hover,
+.classroom-close:hover {
+  background: var(--line);
 }
 .classroom button:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: default;
 }
 .classroom button:focus-visible,
 .classroom-action:focus-visible,
-.classroom-input:focus-visible {
+.classroom-input:focus-visible,
+.classroom-timeline:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.classroom-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.4rem;
+}
 .classroom-controls {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
-}
-.classroom-dots {
-  display: flex;
-  flex-wrap: wrap;
   gap: 0.35rem;
-  margin-left: auto;
+  padding: 0.5rem 0.75rem;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
 }
-.classroom-controls .classroom-dot {
-  width: 0.9rem;
-  height: 0.9rem;
-  padding: 0;
-  border-radius: 50%;
-  background: var(--line);
-}
-.classroom-controls .classroom-dot.is-done {
-  background: var(--muted);
-}
-.classroom-controls .classroom-dot.is-current {
+.classroom-controls button.classroom-hand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   background: var(--accent);
+  color: var(--bg);
   border-color: var(--accent);
+  border-radius: 999px;
+  padding: 0.4rem 1rem;
+  font-weight: 600;
 }
-.classroom-controls .classroom-dot.is-right {
-  border-color: var(--accent);
-  box-shadow: inset 0 0 0 2px var(--accent);
+.classroom-controls button.classroom-hand:hover:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(1.12);
 }
-.classroom-controls .classroom-dot.is-partly {
-  border-style: dashed;
+.classroom-timeline-box {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 6rem;
+  height: 2rem;
+  display: flex;
+  align-items: stretch;
 }
-.classroom-controls .classroom-dot.is-not-yet {
-  border-color: var(--danger);
-  box-shadow: inset 0 0 0 2px var(--danger);
+/* The class timeline: a role=slider div. Blocks per slide coloured by teaching
+   stage (the colour is set inline as --stage), a lighter part before the
+   first reveal, check and detour ticks above, a playhead and a hover bubble. */
+.classroom-timeline {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  border-radius: 0.25rem;
 }
-.classroom-controls .classroom-dot.is-skipped {
-  border-style: dotted;
+.classroom-timeline[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.6;
+}
+.classroom-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0.2rem;
+  height: 0.7rem;
+}
+.classroom-segment {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--stage, var(--muted));
+}
+.classroom-segment-light {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: #fff;
+  opacity: 0.55;
+  pointer-events: none;
+}
+.classroom-segment.is-current {
+  box-shadow: 0 0 0 2px #fff;
+  z-index: 1;
+}
+.classroom-ticks {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0.15rem;
+  height: 0.6rem;
+  pointer-events: none;
+}
+.classroom-tick {
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 100%;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: rgba(255, 255, 255, 0.6);
+}
+.classroom-tick.is-detour {
+  top: 0.2rem;
+  height: calc(100% - 0.2rem);
+  width: 0;
+  margin-left: 0;
+  border-left: 2px dotted #fff;
+  background: none;
+}
+.classroom-tick.is-right {
+  background: #22c55e;
+}
+.classroom-tick.is-partly {
+  background: #f59e0b;
+}
+.classroom-tick.is-not-yet {
+  background: #ef4444;
+}
+.classroom-tick.is-skipped {
+  background: #94a3b8;
+}
+.classroom-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  pointer-events: none;
+  z-index: 2;
+}
+.classroom-playhead::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0.15rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-left: -0.4rem;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4);
+}
+.classroom-preview {
+  position: absolute;
+  bottom: calc(100% + 0.3rem);
+  left: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 0.25rem 0.5rem;
+  border-radius: 0.35rem;
+  background: #0f172a;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  z-index: 3;
+}
+.classroom-preview[hidden] {
+  display: none;
+}
+.classroom-time {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .classroom-verdict {
   margin: 0;
@@ -261,10 +526,12 @@
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   padding: 1.5rem;
+  margin: 1.5rem auto;
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  max-width: 36rem;
+  width: min(36rem, calc(100% - 2rem));
+  box-sizing: border-box;
 }
 .classroom-message-text {
   margin: 0;
@@ -280,8 +547,7 @@
 /* The first step of a class: what the learner already knows, and the tutor's
    follow-up question. */
 .classroom-message.classroom-intake {
-  width: 100%;
-  box-sizing: border-box;
+  width: min(36rem, calc(100% - 2rem));
 }
 .classroom-summary {
   margin: 0;
@@ -327,15 +593,72 @@
 }
 @media (max-width: 900px) {
   .classroom-main {
-    grid-template-columns: minmax(0, 1fr);
+    flex-direction: column;
   }
-  .classroom-dots {
-    margin-left: 0;
-    width: 100%;
+  .classroom-resize {
+    display: none;
   }
+  .classroom-side {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: none;
+    max-height: 45%;
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+  .classroom-controls {
+    flex-wrap: wrap;
+  }
+  .classroom-timeline-box {
+    order: 10;
+    flex-basis: 100%;
+  }
+}
+/* What the teacher is talking about: the block being narrated is current
+   (full strength, accent border); blocks whose narration is over are dimmed. */
+.classroom-block {
+  border-left: 3px solid transparent;
+  padding-left: 0.6rem;
+  transition:
+    opacity 200ms ease,
+    border-color 200ms ease;
+}
+.classroom-block.is-current {
+  opacity: 1;
+  border-left-color: var(--accent);
+}
+.classroom-block.is-done {
+  opacity: 0.55;
+}
+/* Code typed in sync with the voice: the full code is laid out and the
+   characters not typed yet are invisible, so the box never changes size. */
+.classroom-untyped {
+  visibility: hidden;
+}
+.classroom-caret {
+  display: inline-block;
+  width: 0;
+  height: 1.1em;
+  margin: 0 -1px;
+  border-left: 2px solid var(--accent);
+  vertical-align: text-bottom;
+  animation: classroom-caret-blink 1s steps(1) infinite;
+  pointer-events: none;
+}
+@keyframes classroom-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+.classroom-block .lesson-line.is-typing {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 @media (prefers-reduced-motion: reduce) {
   .classroom-block {
+    animation: none;
+    transition: none;
+  }
+  .classroom-caret {
     animation: none;
   }
 }
@@ -343,4 +666,271 @@
 .classroom.is-reduced-motion .classroom-block {
   animation: none;
   transition: none;
+}
+.is-reduced-motion .classroom-caret,
+.classroom.is-reduced-motion .classroom-caret {
+  animation: none;
+}
+
+/* The stage wrapper carries the overlays above the slide. */
+.classroom-stage-wrap {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.classroom-stage-wrap > .classroom-stage {
+  flex: 1 1 0;
+}
+
+/* Paused: a quiet notice over the slide that lets clicks through. */
+.classroom-paused {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  pointer-events: none;
+  user-select: none;
+  animation: classroom-fade 200ms ease-out;
+}
+.classroom-paused[hidden] {
+  display: none;
+}
+.classroom-paused-title {
+  font-size: clamp(1.8rem, 5vw, 3.2rem);
+  font-weight: 700;
+  letter-spacing: 0.3em;
+  text-indent: 0.3em;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.5);
+}
+.classroom-paused-hint {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+@keyframes classroom-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* The teacher is talking: three small bars in the corner of the stage. */
+.classroom-speaking {
+  position: absolute;
+  top: 0.6rem;
+  right: 0.75rem;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.75rem;
+  pointer-events: none;
+}
+.classroom-speaking[hidden] {
+  display: none;
+}
+.classroom-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 0.8rem;
+}
+.classroom-bars i {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--accent);
+  transform-origin: bottom;
+  animation: classroom-bar 900ms ease-in-out infinite;
+}
+.classroom-bars i:nth-child(2) {
+  animation-delay: 150ms;
+}
+.classroom-bars i:nth-child(3) {
+  animation-delay: 300ms;
+}
+@keyframes classroom-bar {
+  0%,
+  100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+/* Enlarging a figure. */
+.classroom-blocks .lesson-figure {
+  position: relative;
+}
+.classroom-enlarge {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+.lesson-figure:hover > .classroom-enlarge,
+.lesson-figure:focus-within > .classroom-enlarge,
+.classroom-enlarge:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .classroom-enlarge {
+    opacity: 0.8;
+  }
+}
+.classroom-enlarged {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  padding: 1rem;
+}
+.classroom-enlarged > .classroom-shrink {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 1;
+}
+.classroom-enlarged-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.classroom-enlarged-body > .lesson-figure {
+  width: 100%;
+  max-width: 100%;
+  font-size: 1.25rem;
+}
+.classroom-enlarged-body .lesson-photo-img {
+  max-height: 80vh;
+  width: auto;
+}
+.classroom-enlarged-body svg {
+  width: 100%;
+  height: auto;
+  max-height: 100%;
+}
+
+/* The draggable edge of the conversation. */
+.classroom-resize {
+  flex: 0 0 0.5rem;
+  margin: 0 -0.25rem 0 -0.25rem;
+  position: relative;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.classroom-resize[hidden] {
+  display: none;
+}
+.classroom-resize:hover,
+.classroom-resize.is-dragging,
+.classroom-resize:focus-visible {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+  outline: none;
+}
+
+/* Learner marks on the timeline. */
+.classroom-tick.is-hand {
+  top: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-left: -0.25rem;
+  border-radius: 50%;
+  background: #a78bfa;
+}
+.classroom-speed {
+  min-width: 3rem;
+  font-variant-numeric: tabular-nums;
+}
+.classroom-hint[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .classroom-paused,
+  .classroom-bars i,
+  .classroom-enlarge {
+    animation: none;
+    transition: none;
+  }
+}
+.classroom.is-reduced-motion .classroom-paused,
+.classroom.is-reduced-motion .classroom-bars i,
+.classroom.is-reduced-motion .classroom-enlarge {
+  animation: none;
+  transition: none;
+}
+.classroom.is-reduced-motion .classroom-bars i {
+  transform: scaleY(0.7);
+}
+.classroom-enlarge,
+.classroom-shrink {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  padding: 0.3rem;
+  cursor: pointer;
+}
+.classroom-enlarge:hover,
+.classroom-shrink:hover {
+  background: var(--line);
+}
+/* The finished screen: what to work on first and the questions asked. */
+.classroom-finish-headline {
+  margin: 0;
+  font-size: 1.05rem;
+}
+.classroom-finish-work,
+.classroom-finish-questions {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+}
+.classroom-finish-heading {
+  margin: 0 0 0.4rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.classroom-finish-list {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  line-height: 1.45;
+}
+/* Headings that take focus only so a screen reader starts there; they are
+   not controls, so no focus ring. */
+.classroom-slide-title:focus,
+.classroom-message > [tabindex="-1"]:focus {
+  outline: none;
+}
+/* An enlarged figure covers the stage; the speaking mark would show through. */
+.classroom:has(.classroom-enlarged) .classroom-speaking {
+  display: none;
 }

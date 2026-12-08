@@ -607,7 +607,10 @@ test("a failing voice falls back to silent with a notice", async () => {
   await flush();
   const state = ctx.player.state();
   assert.equal(state.notice, VOICE_NOTICE);
-  assert.equal(state.notice, "The voice is unavailable; captions continue.");
+  assert.equal(
+    state.notice,
+    "The voice is unavailable; the class continues without it.",
+  );
   assert.equal(state.phase, "playing");
   assert.equal(ctx.speaker.loads[0].url, undefined);
   const { spoken } = expectedClip(0);
@@ -686,4 +689,852 @@ test("destroy stops the speaker and the timers", async () => {
   ctx.player.destroy();
   assert.equal(ctx.speaker.playing, false);
   assert.equal(ctx.timers.pending().length, 0);
+});
+
+test("seek to another slide starts at sec with earlier blocks revealed", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0, VOICE_MS);
+  const t1 = clip.reveal.get(1) as number;
+  assert.ok(t1 > (clip.reveal.get(0) as number));
+  // Slide 0 has two blocks; seek to just after the second one is revealed.
+  const other = ctx.player.goTo(1);
+  await other;
+  await flush();
+  ctx.speaker.plays.length = 0;
+  await ctx.player.seek(0, t1);
+  await flush();
+  const state = ctx.player.state();
+  assert.equal(state.slide, 0);
+  assert.equal(state.phase, "playing");
+  assert.deepEqual(state.revealed, [0, 1]);
+  assert.equal(ctx.speaker.plays[ctx.speaker.plays.length - 1], t1);
+  // The block revealed after t1 on a later slide stays hidden before its time.
+  const next = expectedClip(1, VOICE_MS);
+  const at = next.reveal.get(0) as number;
+  await ctx.player.seek(1, at - 0.01);
+  await flush();
+  assert.equal(ctx.player.state().slide, 1);
+  assert.deepEqual(ctx.player.state().revealed, []);
+});
+
+test("seek on the current slide while paused stays paused at sec", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0, VOICE_MS);
+  const t1 = clip.reveal.get(1) as number;
+  ctx.speaker.t = 0.1;
+  ctx.player.pause();
+  assert.equal(ctx.player.state().phase, "paused");
+  const loads = ctx.speaker.loads.length;
+  const plays = ctx.speaker.plays.length;
+  await ctx.player.seek(0, t1);
+  await flush();
+  const state = ctx.player.state();
+  assert.equal(state.phase, "paused");
+  assert.equal(state.time, t1);
+  assert.deepEqual(state.revealed, [0, 1]);
+  assert.equal(ctx.speaker.loads.length, loads, "no reload");
+  assert.equal(ctx.speaker.plays.length, plays, "no new play while paused");
+  assert.equal(ctx.speaker.playing, false);
+  ctx.player.resume();
+  await flush();
+  assert.equal(ctx.player.state().phase, "playing");
+  assert.equal(ctx.speaker.plays[ctx.speaker.plays.length - 1], t1);
+});
+
+test("seek on the current slide is ignored during a check", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await ctx.player.goTo(1);
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  assert.equal(ctx.player.state().phase, "check");
+  const before = ctx.speaker.plays.length;
+  const time = ctx.player.state().time;
+  await ctx.player.seek(1, 0.5);
+  await flush();
+  assert.equal(ctx.player.state().phase, "check");
+  assert.equal(ctx.player.state().slide, 1);
+  assert.equal(ctx.player.state().time, time);
+  assert.equal(ctx.speaker.plays.length, before);
+  // A different slide still closes the check, exactly like goTo.
+  await ctx.player.seek(0, 0);
+  await flush();
+  assert.equal(ctx.player.state().slide, 0);
+  assert.equal(ctx.player.state().phase, "playing");
+  assert.equal(ctx.player.state().check, undefined);
+});
+
+test("slideDurations estimate from spoken words, then the real duration", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  const words = (i: number) =>
+    parseScript(DECK.slides[i].script).spoken.match(/\S+/gu)?.length ?? 0;
+  const estimate = ctx.player.state().slideDurations;
+  assert.equal(estimate.length, DECK.slides.length);
+  DECK.slides.forEach((_, i) =>
+    assert.ok(Math.abs(estimate[i] - (words(i) * 390) / 1000) < 1e-9),
+  );
+  // snapshot() hands out a copy.
+  estimate[0] = 999;
+  assert.notEqual(ctx.player.state().slideDurations[0], 999);
+  await ctx.player.start();
+  await flush();
+  const real = ctx.player.state().slideDurations;
+  assert.equal(real[0], ctx.speaker.loads[0].duration);
+  assert.notEqual(real[0], (words(0) * 390) / 1000);
+  // The slide not yet loaded keeps its estimate (it may be prefetched only).
+  assert.ok(real[3] > 0);
+});
+
+test("revealAt and narrationEnd describe the current slide's clip", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  // Before the clip loads: no marks known, the estimated duration.
+  const first = ctx.player.state();
+  assert.deepEqual(first.revealAt, [null, null]);
+  assert.equal(first.narrationEnd, first.slideDurations[0]);
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0, VOICE_MS);
+  const state = ctx.player.state();
+  assert.deepEqual(state.revealAt, [
+    clip.reveal.get(0) as number,
+    clip.reveal.get(1) as number,
+  ]);
+  assert.ok((state.revealAt[0] as number) < (state.revealAt[1] as number));
+  assert.equal(state.narrationEnd, ctx.speaker.loads[0].duration);
+  assert.equal(state.narrationEnd, state.slideDurations[0]);
+  assert.ok(state.narrationEnd > (state.revealAt[1] as number));
+  // The latest change the view saw carries them too.
+  assert.deepEqual(ctx.last().revealAt, state.revealAt);
+  // A slide change replaces them with the new slide's.
+  await ctx.player.goTo(1);
+  await flush();
+  const next = expectedClip(1, VOICE_MS);
+  assert.deepEqual(ctx.player.state().revealAt, [next.reveal.get(0)]);
+  assert.equal(
+    ctx.player.state().narrationEnd,
+    Math.max(...silentAlignment(next.spoken, VOICE_MS).ends),
+  );
+});
+
+test("revealAt and narrationEnd follow the silent rebase when muted", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  const voiced = ctx.player.state();
+  ctx.player.setMuted(true);
+  await flush();
+  const silent = expectedClip(0);
+  const state = ctx.player.state();
+  assert.deepEqual(state.revealAt, [
+    silent.reveal.get(0) as number,
+    silent.reveal.get(1) as number,
+  ]);
+  assert.notDeepEqual(state.revealAt, voiced.revealAt);
+  assert.equal(state.narrationEnd, state.slideDurations[0]);
+  assert.notEqual(state.narrationEnd, voiced.narrationEnd);
+  assert.equal(
+    state.narrationEnd,
+    Math.max(...silentAlignment(silent.spoken).ends),
+  );
+});
+
+test("silent narration still reports revealAt for the slide's blocks", async () => {
+  const ctx = setup({ voice: undefined });
+  await ctx.player.start();
+  await flush();
+  await ctx.player.goTo(3);
+  await flush();
+  const state = ctx.player.state();
+  assert.equal(state.revealAt.length, 1);
+  assert.equal(state.revealAt[0], expectedClip(3).reveal.get(0));
+});
+
+test("a seek to another slide while paused stays paused at the time", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.t = 0.1;
+  ctx.player.pause();
+  assert.equal(ctx.player.state().phase, "paused");
+  const plays = ctx.speaker.plays.length;
+  const clip = expectedClip(1, VOICE_MS);
+  const t1 = clip.reveal.get(0) as number;
+  await ctx.player.seek(1, t1);
+  await flush();
+  const state = ctx.player.state();
+  assert.equal(state.slide, 1);
+  assert.equal(state.phase, "paused");
+  assert.equal(state.time, t1);
+  assert.deepEqual(state.revealed, [0]);
+  assert.equal(ctx.speaker.plays.length, plays, "nothing started playing");
+  assert.equal(ctx.speaker.playing, false);
+  assert.equal(
+    ctx.speaker.loads[ctx.speaker.loads.length - 1].url,
+    `clip:${clip.spoken}`,
+  );
+  ctx.player.resume();
+  await flush();
+  assert.equal(ctx.player.state().phase, "playing");
+  assert.equal(ctx.speaker.plays[ctx.speaker.plays.length - 1], t1);
+});
+
+test("unmuting restores the real narration at the same word", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  const voiced = expectedClip(0, VOICE_MS);
+  const silent = expectedClip(0);
+  ctx.speaker.t = (voiced.words[5].start + voiced.words[5].end) / 2;
+  ctx.timers.fire();
+  ctx.player.setMuted(true);
+  await flush();
+  assert.equal(ctx.speaker.loads[ctx.speaker.loads.length - 1].url, undefined);
+  ctx.speaker.t = (silent.words[8].start + silent.words[8].end) / 2;
+  ctx.timers.fire();
+  ctx.player.setMuted(false);
+  await flush();
+  const last = ctx.speaker.loads[ctx.speaker.loads.length - 1];
+  assert.equal(last.url, `clip:${voiced.spoken}`, "real audio is back");
+  assert.equal(ctx.player.state().muted, false);
+  assert.equal(ctx.player.state().phase, "playing");
+  const at = ctx.speaker.plays[ctx.speaker.plays.length - 1];
+  assert.ok(
+    Math.abs(at - (voiced.words[8].start + voiced.words[8].end) / 2) < 1e-6,
+    "resumes at the same word",
+  );
+});
+
+test("unmuting while paused brings the voice back on resume", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  ctx.player.setMuted(true);
+  await flush();
+  ctx.player.pause();
+  ctx.player.setMuted(false);
+  await flush();
+  assert.equal(ctx.player.state().phase, "paused");
+  ctx.player.resume();
+  await flush();
+  assert.equal(
+    ctx.speaker.loads[ctx.speaker.loads.length - 1].url,
+    `clip:${expectedClip(0, VOICE_MS).spoken}`,
+  );
+  assert.equal(ctx.player.state().phase, "playing");
+});
+
+test("the first two slides are warmed when the deck arrives, bounded and never repeated", async () => {
+  const asked: string[] = [];
+  const ctx = setup({
+    startSlide: 1,
+    voice: {
+      speak(text) {
+        asked.push(text);
+        return new Promise(() => undefined);
+      },
+    },
+  });
+  assert.deepEqual(asked, [expectedClip(1).spoken, expectedClip(2).spoken]);
+  void ctx.player.start();
+  await flush();
+  // Slide 1's own clip is requested too; slide 3 is two ahead but the cap of
+  // in-flight look-ahead requests keeps the relay from being flooded.
+  assert.ok(asked.length <= 5);
+  assert.equal(
+    asked.filter((t) => t === expectedClip(2).spoken).length,
+    1,
+    "a warmed slide is not requested again",
+  );
+});
+
+test("narration is prefetched two slides ahead once a slide plays", async () => {
+  const asked: string[] = [];
+  const ctx = setup({
+    voice: {
+      speak(text) {
+        asked.push(text);
+        return Promise.resolve(clipFor(text));
+      },
+    },
+  });
+  await ctx.player.start();
+  await flush();
+  for (const i of [0, 1, 2])
+    assert.ok(asked.includes(expectedClip(i).spoken), `slide ${i} requested`);
+  assert.ok(!asked.includes(expectedClip(3).spoken), "not three ahead");
+});
+
+test("a hand timer that fires before the audio reaches the word end waits for it", async () => {
+  // Playing slower than 1x, media time trails the timer set in media seconds.
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0);
+  const word = await handAtWord(ctx, clip, 4);
+  assert.equal(ctx.player.state().phase, "hand");
+  ctx.timers.fire(); // the early timer: the audio is still mid-word
+  assert.equal(ctx.player.state().phase, "hand", "did not stop early");
+  assert.ok(ctx.speaker.playing, "still speaking the word");
+  ctx.speaker.t = word.end;
+  ctx.timers.fire();
+  assert.equal(ctx.player.state().phase, "asking");
+  const asked = ctx.player.ask("Why?");
+  await flush();
+  const split = heardSplit(clip.spoken, clip.words, word.end);
+  assert.equal(ctx.teacher.requests[0].heard, split.heard);
+  ctx.teacher.reply({ text: "Because.", resume: "continue" });
+  await asked;
+});
+
+test("unmuting while the silent clip is still loading brings the voice back", async () => {
+  const ctx = setup({ voice: spokenVoice() });
+  await ctx.player.start();
+  await flush();
+  const voiced = expectedClip(0, VOICE_MS);
+  ctx.speaker.t = (voiced.words[5].start + voiced.words[5].end) / 2;
+  ctx.timers.fire();
+  // Hold the next load open, as a slow audio element would.
+  let release: () => void = () => undefined;
+  const realLoad = ctx.speaker.load.bind(ctx.speaker);
+  ctx.speaker.load = (url, duration) => {
+    const done = realLoad(url, duration);
+    if (url !== undefined) return done;
+    return new Promise<void>((resolve) => {
+      release = () => resolve(done);
+    });
+  };
+  ctx.player.setMuted(true);
+  await flush();
+  ctx.player.setMuted(false);
+  ctx.speaker.load = realLoad;
+  await flush();
+  release();
+  await flush();
+  const last = ctx.speaker.loads[ctx.speaker.loads.length - 1];
+  assert.equal(last.url, `clip:${voiced.spoken}`, "the real clip is playing");
+  assert.equal(ctx.player.state().muted, false);
+  assert.equal(ctx.player.state().phase, "playing");
+  assert.ok(ctx.speaker.playing, "and it is audible");
+});
+
+test("the teacher is told about a photo only while its picture is on screen", async () => {
+  const photoDeck = {
+    ...DECK,
+    slides: [
+      {
+        id: "p0",
+        title: "A photo",
+        blocks: [
+          {
+            kind: "photo",
+            alt: "A queue",
+            search: "queue",
+            shows: "A queue.",
+            picture: {
+              id: `pic-${"a".repeat(32)}`,
+              mediaType: "image/png",
+              width: 1,
+              height: 1,
+              description: "People in a line.",
+            },
+          },
+          prose("Label."),
+        ],
+        script:
+          "Look here. [[show 0]]The photo shows a queue. [[show 1]]A label.",
+      },
+    ],
+  } as unknown as PlayerDeps["deck"];
+  const ask = async (hasPicture?: (id: string) => boolean) => {
+    const ctx = setup({
+      deck: photoDeck,
+      ...(hasPicture ? { hasPicture } : {}),
+    });
+    await ctx.player.start();
+    await flush();
+    const clip = expectedClip(0);
+    const clipOf = { ...clip };
+    ctx.speaker.t = (clipOf.words[2].start + clipOf.words[2].end) / 2;
+    ctx.timers.fire();
+    ctx.player.raiseHand();
+    ctx.speaker.t = clipOf.words[2].end;
+    ctx.timers.fire();
+    void ctx.player.ask("What is this?");
+    await flush();
+    return ctx.teacher.requests[0].slide.shown;
+  };
+  assert.match(await ask(), /Photo: A queue\. People in a line\./);
+  assert.match(await ask(() => true), /Photo: A queue/);
+  const missing = await ask(() => false);
+  assert.doesNotMatch(missing, /Photo|People in a line/);
+  assert.match(missing, /Label\./);
+});
+
+// ---------------------------------------------------------------------------
+// Chat at any time, and holding the class until the confusion is resolved
+// ---------------------------------------------------------------------------
+
+test("a message sent while the class plays stops it at the sentence end and is answered", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0);
+  const word = clip.words[4];
+  ctx.speaker.t = (word.start + word.end) / 2;
+  ctx.timers.fire();
+  const sent = ctx.player.ask("  Why is that? ");
+  await flush();
+  // The narration plays on to the end of the word, then stops.
+  assert.equal(ctx.player.state().phase, "hand");
+  assert.equal(ctx.teacher.requests.length, 0);
+  assert.ok(ctx.speaker.playing);
+  ctx.speaker.t = word.end;
+  ctx.timers.fire();
+  await flush();
+  assert.equal(ctx.speaker.playing, false);
+  assert.equal(ctx.teacher.requests.length, 1);
+  const request = ctx.teacher.requests[0];
+  const split = heardSplit(clip.spoken, clip.words, word.end);
+  assert.equal(request.learner, "Why is that?");
+  assert.equal(request.heard, split.heard);
+  assert.equal(request.unheard, split.unheard);
+  assert.equal(request.thread, undefined);
+  assert.equal(ctx.player.state().phase, "teacher");
+  ctx.teacher.reply({ text: "Because.", resume: "continue", resolved: true });
+  assert.equal(await sent, true);
+});
+
+test("a message sent while stopped on a raised hand is answered at once", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 3);
+  const sent = ctx.player.ask("Now?");
+  assert.equal(ctx.teacher.requests.length, 1);
+  ctx.teacher.reply({ text: "Yes.", resume: "continue", resolved: true });
+  assert.equal(await sent, true);
+});
+
+test("a raised hand only stops the class and waits for as long as it takes", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 3);
+  const states = ctx.states.length;
+  for (let n = 0; n < 5; n++) {
+    ctx.timers.fire();
+    await flush();
+  }
+  assert.equal(ctx.player.state().phase, "asking");
+  assert.equal(ctx.speaker.playing, false);
+  assert.equal(ctx.timers.pending().length, 0);
+  assert.equal(ctx.teacher.requests.length, 0);
+  assert.equal(ctx.states.length, states, "nothing changes by itself");
+  assert.equal(ctx.player.state().slide, 0);
+  // Lowering the hand resumes the class.
+  ctx.player.cancelHand();
+  assert.equal(ctx.player.state().phase, "playing");
+});
+
+test("an unresolved answer holds the class until a later reply resolves it", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  const clip = expectedClip(0);
+  const stopT = await interrupt(ctx, clip, afterFirstReveal(clip));
+  const first = ctx.player.ask("What is a block?");
+  ctx.teacher.reply({
+    text: "A block is a part. Does that clear it up?",
+    resume: "continue",
+    resolved: false,
+  });
+  assert.equal(await first, true);
+  await flush();
+  assert.equal(ctx.player.state().thread, true);
+  assert.equal(ctx.player.state().phase, "teacher");
+  ctx.speaker.end();
+  await flush();
+  // The teacher finished speaking: the class waits for the learner.
+  let state = ctx.player.state();
+  assert.equal(state.phase, "asking");
+  assert.equal(state.thread, true);
+  assert.equal(ctx.speaker.playing, false);
+  // Nothing moves on, however long it takes, and the hand cannot be lowered.
+  ctx.timers.fire();
+  ctx.player.cancelHand();
+  await ctx.player.next();
+  await ctx.player.goTo(2);
+  await ctx.player.seek(0, 1);
+  ctx.player.resume();
+  await flush();
+  state = ctx.player.state();
+  assert.equal(state.phase, "asking");
+  assert.equal(state.slide, 0);
+  assert.equal(state.thread, true);
+  assert.equal(ctx.teacher.requests.length, 1);
+  // The learner is unsure: the thread goes along with the next request.
+  const second = ctx.player.ask("Not really.");
+  const request = ctx.teacher.requests[1];
+  assert.equal(request.learner, "Not really.");
+  assert.deepEqual(request.thread, [
+    { role: "learner", text: "What is a block?" },
+    { role: "teacher", text: "A block is a part. Does that clear it up?" },
+  ]);
+  assert.equal(request.heard, undefined);
+  assert.deepEqual(request.history, []);
+  ctx.teacher.reply({
+    text: "Think of a box. Is that clearer?",
+    resume: "continue",
+    resolved: false,
+  });
+  await second;
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  assert.equal(ctx.player.state().phase, "asking");
+  // Understood: the teacher says so briefly and the class resumes.
+  const third = ctx.player.ask("Got it.");
+  assert.equal(ctx.teacher.requests[2].thread?.length, 4);
+  ctx.teacher.reply({
+    text: "Good. Back to the class.",
+    resume: "continue",
+    resolved: true,
+  });
+  await third;
+  await flush();
+  assert.equal(ctx.player.state().thread, false);
+  assert.equal(ctx.player.state().phase, "teacher");
+  assert.equal(ctx.player.state().teacherText, "Good. Back to the class.");
+  ctx.speaker.end();
+  await flush();
+  state = ctx.player.state();
+  assert.equal(state.phase, "playing");
+  assert.equal(
+    ctx.speaker.plays[ctx.speaker.plays.length - 1],
+    resumeTime(clip.spoken, clip.words, clip.times, stopT),
+  );
+  assert.equal(state.history.length, 6);
+  // The question is closed: the class moves again.
+  await ctx.player.goTo(1);
+  await flush();
+  assert.equal(ctx.player.state().slide, 1);
+});
+
+test("a later question starts a new thread and the earlier turns are history", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 3);
+  const one = ctx.player.ask("First?");
+  ctx.teacher.reply({ text: "Yes.", resume: "continue", resolved: true });
+  await one;
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 6);
+  const two = ctx.player.ask("Second?");
+  const request = ctx.teacher.requests[1];
+  assert.equal(request.thread, undefined);
+  assert.deepEqual(request.history, [
+    { role: "learner", text: "First?" },
+    { role: "teacher", text: "Yes." },
+  ]);
+  ctx.teacher.reply({ text: "Sure.", resume: "continue", resolved: true });
+  await two;
+});
+
+test("a message sent while the teacher speaks stops the teacher at the sentence end", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 2);
+  const first = ctx.player.ask("First?");
+  const reply = "One two three four five six seven.";
+  ctx.teacher.reply({ text: reply, resume: "continue", resolved: false });
+  await first;
+  await flush();
+  const alignment = silentAlignment(reply);
+  const times = alignToSpoken(reply, alignment);
+  const words = spokenWords(reply, times, alignment);
+  ctx.speaker.t = (words[2].start + words[2].end) / 2;
+  ctx.timers.fire();
+  const second = ctx.player.ask("Wait, why?");
+  await flush();
+  assert.equal(ctx.player.state().phase, "hand");
+  assert.equal(ctx.teacher.requests.length, 1);
+  ctx.speaker.t = stopTime(words, ctx.speaker.t);
+  ctx.timers.fire();
+  await flush();
+  const request = ctx.teacher.requests[1];
+  assert.ok(request.heard);
+  assert.ok(request.unheard);
+  assert.equal(request.thread?.length, 2);
+  ctx.teacher.reply({ text: "Ok.", resume: "continue", resolved: true });
+  assert.equal(await second, true);
+});
+
+test("a message that cannot be sent is handed back and leaves the class as it was", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 3);
+  const sent = ctx.player.ask("Hello?");
+  ctx.teacher.fail();
+  assert.equal(await sent, false);
+  const state = ctx.player.state();
+  assert.equal(state.phase, "asking");
+  assert.equal(state.thread, false);
+  assert.equal(state.error, TEACHER_ERROR);
+  assert.deepEqual(state.history, []);
+  // An empty message, a finished class and a destroyed player take nothing.
+  assert.equal(await ctx.player.ask("   "), false);
+  assert.equal(await ctx.player.ask("x".repeat(2001)), false);
+});
+
+test("a failed follow-up leaves the open question open", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  await interrupt(ctx, expectedClip(0), 3);
+  const first = ctx.player.ask("Why?");
+  ctx.teacher.reply({
+    text: "Because. Clear?",
+    resume: "continue",
+    resolved: false,
+  });
+  await first;
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  const second = ctx.player.ask("Yes.");
+  ctx.teacher.fail();
+  assert.equal(await second, false);
+  const state = ctx.player.state();
+  assert.equal(state.thread, true);
+  assert.equal(state.phase, "asking");
+  assert.equal(state.history.length, 2);
+});
+
+test("a message sent while a slide loads waits for it and then stops it", async () => {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const ctx = setup({
+    voice: {
+      speak: async (text) => {
+        await gate;
+        return clipFor(text);
+      },
+    },
+  });
+  const starting = ctx.player.start();
+  await flush();
+  assert.equal(ctx.player.state().phase, "loading");
+  const sent = ctx.player.ask("Early question");
+  await flush();
+  assert.equal(ctx.teacher.requests.length, 0);
+  release();
+  await starting;
+  await flush();
+  assert.equal(ctx.player.state().phase, "hand");
+  const clip = expectedClip(0, VOICE_MS);
+  ctx.speaker.t = clip.words[0].end;
+  ctx.timers.fire();
+  await flush();
+  assert.equal(ctx.teacher.requests[0]?.learner, "Early question");
+  ctx.teacher.reply({ text: "Ok.", resume: "continue", resolved: true });
+  assert.equal(await sent, true);
+});
+
+test("a question during a check is answered without the answer and leaves the check open", async () => {
+  const ctx = setup({ startSlide: 1 });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  assert.equal(ctx.player.state().phase, "check");
+  const sent = ctx.player.ask("What does idea mean here?");
+  await flush();
+  const request = ctx.teacher.requests[0];
+  assert.equal(request.kind, "question");
+  assert.deepEqual(request.duringCheck, {
+    prompt: "What is the idea?",
+    reviewed: false,
+  });
+  assert.equal(request.check, undefined);
+  assert.ok(!JSON.stringify(request).includes("The idea is X."));
+  ctx.teacher.reply({
+    text: "It means the main point. Does that help?",
+    resume: "continue",
+    resolved: false,
+  });
+  await sent;
+  await flush();
+  let state = ctx.player.state();
+  assert.equal(state.phase, "check", "the check stays where it was");
+  assert.equal(state.check?.answer, undefined);
+  assert.equal(state.thread, true);
+  assert.equal(state.teacherText, "It means the main point. Does that help?");
+  ctx.speaker.end();
+  await flush();
+  state = ctx.player.state();
+  assert.equal(state.phase, "check");
+  assert.equal(state.waiting, true);
+  // While the teacher waits, the check cannot be answered or skipped.
+  await ctx.player.answerCheck("A thing");
+  ctx.player.skipCheck();
+  assert.equal(ctx.player.state().phase, "check");
+  assert.equal(ctx.teacher.requests.length, 1);
+  const again = ctx.player.ask("Yes, thanks.");
+  await flush();
+  assert.equal(ctx.teacher.requests[1].thread?.length, 2);
+  ctx.teacher.reply({ text: "Good.", resume: "continue", resolved: true });
+  await again;
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  state = ctx.player.state();
+  assert.equal(state.thread, false);
+  assert.equal(state.waiting, undefined);
+  assert.equal(state.phase, "check");
+  // The check can now be answered as usual.
+  const answered = ctx.player.answerCheck("A thing");
+  await flush();
+  assert.equal(ctx.player.state().phase, "judging");
+  assert.equal(ctx.teacher.requests[2].kind, "check");
+  ctx.teacher.reply({ text: "Good.", resume: "continue", verdict: "right" });
+  await answered;
+  assert.equal(ctx.player.state().phase, "review");
+});
+
+test("a message sent while a verdict is being judged is answered after it", async () => {
+  const ctx = setup({ startSlide: 1 });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  const answered = ctx.player.answerCheck("A thing");
+  await flush();
+  assert.equal(ctx.player.state().phase, "judging");
+  const sent = ctx.player.ask("Wait, what?");
+  await flush();
+  assert.equal(ctx.teacher.requests.length, 1);
+  ctx.teacher.reply({ text: "Good.", resume: "continue", verdict: "right" });
+  await answered;
+  await flush();
+  assert.equal(ctx.player.state().phase, "review");
+  assert.equal(ctx.teacher.requests.length, 2);
+  assert.equal(ctx.teacher.requests[1].kind, "question");
+  assert.equal(ctx.teacher.requests[1].duringCheck?.reviewed, true);
+  ctx.teacher.reply({ text: "Sure.", resume: "continue", resolved: true });
+  assert.equal(await sent, true);
+  assert.equal(ctx.player.state().phase, "review");
+  assert.deepEqual(ctx.player.state().checks, { s1: "right" });
+});
+
+test("raising a hand in a check stops the teacher's speech", async () => {
+  const ctx = setup({ startSlide: 1 });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  assert.equal(ctx.player.state().phase, "check");
+  assert.ok(ctx.speaker.playing, "the prompt is being read");
+  ctx.player.raiseHand();
+  assert.equal(ctx.speaker.playing, false);
+  assert.equal(ctx.player.state().phase, "check");
+  assert.equal(ctx.teacher.requests.length, 0);
+});
+
+test("a hand raised while paused, or between slides, waits for the learner", async () => {
+  const ctx = setup();
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  // The slide has ended and the next one is about to start.
+  assert.equal(ctx.player.state().phase, "playing");
+  assert.equal(ctx.timers.pending().length > 0, true);
+  ctx.player.raiseHand();
+  assert.equal(ctx.player.state().phase, "asking");
+  ctx.timers.fire();
+  await flush();
+  assert.equal(ctx.player.state().slide, 0, "the class does not move on");
+});
+
+/** A voice whose clip for `slow` is held back until `release()` is called. */
+function slowVoice(slow: string) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  return {
+    release: () => release(),
+    voice: {
+      speak: async (text: string) => {
+        if (text === slow) await gate;
+        return clipFor(text);
+      },
+    },
+  };
+}
+
+test("a hand raised while the check prompt is still loading stops it", async () => {
+  const slow = slowVoice("What is the idea?");
+  const ctx = setup({ startSlide: 1, voice: slow.voice });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  assert.equal(ctx.player.state().phase, "check");
+  const plays = ctx.speaker.plays.length;
+  ctx.player.raiseHand();
+  slow.release();
+  await flush();
+  assert.equal(ctx.speaker.plays.length, plays, "the prompt never starts");
+  assert.equal(ctx.speaker.playing, false);
+});
+
+test("stopping an unresolved check aside shows the class is waiting", async () => {
+  const ctx = setup({ startSlide: 1 });
+  await ctx.player.start();
+  await flush();
+  ctx.speaker.end();
+  await flush();
+  const sent = ctx.player.ask("What does idea mean here?");
+  await flush();
+  ctx.teacher.reply({
+    text: "The main point. Clear?",
+    resume: "continue",
+    resolved: false,
+  });
+  await sent;
+  await flush();
+  assert.ok(ctx.speaker.playing);
+  assert.equal(ctx.player.state().waiting, undefined);
+  ctx.player.raiseHand();
+  assert.equal(ctx.speaker.playing, false);
+  assert.equal(ctx.player.state().waiting, true);
+  assert.equal(ctx.player.state().thread, true);
+});
+
+test("a hand raised while a slide loads stops it before it starts", async () => {
+  const slow = slowVoice(expectedClip(0).spoken);
+  const ctx = setup({ voice: slow.voice });
+  const started = ctx.player.start();
+  await flush();
+  assert.equal(ctx.player.state().phase, "loading");
+  ctx.player.raiseHand();
+  slow.release();
+  await started;
+  await flush();
+  assert.equal(ctx.player.state().phase, "asking");
+  assert.equal(ctx.speaker.plays.length, 0, "the narration never plays");
+  ctx.player.cancelHand();
+  assert.equal(ctx.player.state().phase, "playing");
 });

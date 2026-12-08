@@ -7,7 +7,9 @@ import {
   BOARD_LIMITS,
   applyChange,
   describeBoard,
+  changeWithout,
   describeDrawing,
+  lintBoard,
   normalizeChange,
   normalizeDrawing,
   sceneAt,
@@ -1003,4 +1005,133 @@ test("text made only of zero-width or bidi characters is rejected", () => {
     tutor,
   );
   assert.equal((change as J).ops[0].elements[0].text, "ab");
+});
+
+// ---------------------------------------------------------------------------
+// lintBoard
+// ---------------------------------------------------------------------------
+
+const txt = (id: string, x: number, y: number, text: string, extra: J = {}): J => ({ id, type: "text", x, y, text, ...extra }); // prettier-ignore
+
+test("lintBoard flags text that crosses text, and names the later text to drop", () => {
+  const found = lintBoard([
+    txt("a", 100, 100, "cache hit"),
+    txt("b", 110, 103, "miss"),
+  ]);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].rule, "text-overlap");
+  assert.deepEqual(found[0].drop, ["b"]);
+  assert.match(
+    found[0].message,
+    /text "cache hit" \(a\) overlaps text "miss" \(b\) near \(110,/,
+  );
+});
+
+test("lintBoard leaves a tight list and well spaced text alone", () => {
+  assert.deepEqual(
+    lintBoard([txt("a", 100, 100, "front"), txt("b", 100, 114, "next")]),
+    [],
+  ); // 14 apart: touching
+  assert.deepEqual(
+    lintBoard([txt("a", 100, 100, "front"), txt("b", 400, 100, "back")]),
+    [],
+  );
+  assert.equal(
+    lintBoard([txt("a", 100, 100, "front"), txt("b", 100, 107, "next")]).length,
+    1,
+  );
+});
+
+test("lintBoard flags text across a shape's label, never dropping the label", () => {
+  const rectEl: J = {
+    id: "r",
+    type: "rect",
+    x: 100,
+    y: 100,
+    w: 200,
+    h: 60,
+    label: "queue",
+  };
+  const found = lintBoard([rectEl, txt("t", 170, 135, "queue")]);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /the label of rect r/);
+  assert.deepEqual(found[0].drop, ["t"]);
+  assert.deepEqual(lintBoard([rectEl, txt("t", 100, 200, "below")]), []);
+});
+
+test("lintBoard flags anything outside the 960x600 canvas", () => {
+  assert.deepEqual(lintBoard([txt("a", 20, 20, "ok"), { id: "r", type: "rect", x: 0, y: 0, w: 960, h: 600 }]), []); // prettier-ignore
+  const off = lintBoard([txt("a", 940, 100, "far too wide to fit"), { id: "r", type: "rect", x: 900, y: 580, w: 100, h: 40 }]); // prettier-ignore
+  assert.deepEqual(
+    off.map((p) => p.rule),
+    ["off-canvas", "off-canvas"],
+  );
+  assert.deepEqual(off[0].drop, ["a"]);
+  assert.deepEqual(off[1].drop, [], "a shape is never dropped");
+  assert.match(off[1].message, /outside the 960x600 canvas/);
+});
+
+test("lintBoard flags a label too long for its shape", () => {
+  const long = "a label that goes on and on and on and on and on";
+  const found = lintBoard([
+    { id: "r", type: "rect", x: 100, y: 100, w: 90, h: 30, label: long } as J,
+  ]);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].rule, "label-overflow");
+  assert.match(found[0].message, /needs \d+ lines but the shape holds 1/);
+  assert.deepEqual(lintBoard([{ id: "r", type: "rect", x: 100, y: 100, w: 200, h: 60, label: "short" } as J]), []); // prettier-ignore
+});
+
+test("lintBoard reads macro output too", () => {
+  const { change } = normalizeChange(
+    {
+      ops: [
+        {
+          op: "boxes",
+          id: "g",
+          nodes: [{ id: "a", label: "Load balancer in front", col: 0, row: 0 }],
+          edges: [],
+        },
+      ],
+    },
+    [],
+    tutor,
+  );
+  const found = lintBoard(applyChange([], change as J, "tutor"));
+  assert.deepEqual(
+    found.map((p) => p.rule),
+    ["label-overflow"],
+  );
+});
+
+test("changeWithout removes free text only, and never empties the figure", () => {
+  const change: J = {
+    ops: [
+      {
+        op: "add",
+        elements: [rect("r"), txt("a", 1, 1, "x"), txt("b", 1, 1, "y")],
+      },
+    ],
+  };
+  const out: J = changeWithout(change, ["a", "r"]);
+  assert.deepEqual(
+    out.ops[0].elements.map((e: J) => e.id),
+    ["r", "b"],
+  );
+  assert.equal(change.ops[0].elements.length, 3, "the input is not touched");
+  const lone: J = { ops: [{ op: "add", elements: [txt("a", 1, 1, "x")] }] };
+  assert.equal(changeWithout(lone, ["a"]), lone);
+  const pointed: J = {
+    ops: [
+      {
+        op: "add",
+        elements: [
+          txt("a", 1, 1, "x"),
+          rect("r"),
+          { id: "c", type: "connector", from: "a", to: "r" },
+        ],
+      },
+    ],
+  };
+  assert.equal((changeWithout(pointed, ["a"]) as J).ops[0].elements.length, 3);
 });

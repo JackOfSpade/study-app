@@ -41,7 +41,6 @@ interface InspectorHost {
   persistOrThrow(context?: string): Promise<void>;
   /** The last save failure, or "" when the last save worked. */
   saveError(): string;
-  renderCareerControls(): void;
 }
 
 /** Returns the function that rebuilds the inspector from the current record. */
@@ -57,7 +56,6 @@ export function createInspector(host: InspectorHost) {
   }
   function render() {
     roadmap = host.roadmap;
-    host.renderCareerControls();
     const c = eligibleNow();
     const readiness = BREADTH_TRACKS.map((track) =>
       readinessHtml(host.studyRecord(), roadmap, track),

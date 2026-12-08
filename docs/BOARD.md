@@ -126,6 +126,40 @@ bad drawing never costs the learner a reply.
   in `drawingParts` it does not accept an answer without a drawing.
 - `generate` may return `board` (one change, add/sequence/boxes only) and `drawingParts`.
 
+## Free-form SVG figure
+
+The typed board cannot draw everything: a chart, a map, anatomy, a physics
+setup. For those a classroom slide may carry an `svg` figure:
+`{ kind: "svg", alt, caption?, shows, svg? }`. Prefer a board figure whenever
+it can show the idea.
+
+- The deck author writes only `alt` (what the picture shows, for screen
+  readers) and `shows` (what the figure must contain: its parts, labels and
+  numbers). It never writes SVG.
+- A separate drawing pass reads `shows` and fills in `svg` later. Until then the
+  figure is pending: it is valid, and the slide shows nothing for it.
+- Whatever is drawn must pass `safeSvg` (`scripts/lib/svg-safe.mjs`). A figure
+  that does not is dropped like any other invalid optional block, with its
+  `[[show N]]` mark removed and later marks renumbered (`dropSlideBlock`).
+
+Safety rules. Only plain, self-contained SVG is accepted: one `<svg>` with a
+`viewBox`, at most 16,000 characters, using only these elements: svg, g, rect,
+circle, ellipse, line, polyline, polygon, path, text, tspan, defs, marker,
+linearGradient, stop, title, desc. Only presentation and geometry attributes are
+allowed (positions, sizes, `d`, `points`, `transform`, fill and stroke
+properties, font properties, marker and gradient settings, `id`); `style`,
+`class`, links and every event handler are refused. Scripts, images, filters,
+`foreignObject`, `<style>`, `@import`, `data:` and `javascript:` URLs, and any
+`url(...)` that is not a `#fragment` are refused. `parseSvg` reads the accepted
+subset into a small tree, and the lesson renderer builds the figure from that
+tree node by node; the SVG text is never inserted as markup.
+
+On screen the drawing sits on a white rounded card so the colours the model
+chose stay readable in dark mode. The figure's accessible name is `alt`. The
+words inside the drawing (`svgText`: title, desc, text and tspan) go to screen
+readers as a hidden text version and to the teacher with `alt` and the caption
+as what is on screen.
+
 ## Limitation
 
 Pictures stay in this browser, so on another device, after clearing site data, or once a picture has

@@ -10,6 +10,7 @@ import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
 import { createBugReports } from "./bug-report-route.mjs";
 import { stampConsole } from "./lib/stamp-console.mjs";
 import { createVoiceRoute } from "./voice-route.mjs";
+import { createPictureRoute } from "./picture-route.mjs";
 import { BRIDGE_CODE_DIRECTORY, bridgeCodeHash } from "./lib/bridge-code.mjs";
 
 const CONTROL = "/_bridge-service";
@@ -70,6 +71,7 @@ async function startBridgeService(boot, options = {}) {
   const server = createStudyBridgeServer({
     claude,
     voice: createVoiceRoute(),
+    pictures: createPictureRoute({ claude }),
     reports: createBugReports({
       directory: join(local, "bug-reports"),
       usageLog,

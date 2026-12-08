@@ -25,7 +25,7 @@ test("the app opens straight into the learning workspace with its own menu and s
   await expect(page.locator("#agent-tools")).toBeHidden();
   await page.locator("#settings-toggle").click();
   await expect(page.locator("#settings")).toBeVisible();
-  await expect(page.locator("#settings-career-focus")).toBeFocused();
+  await expect(page.locator("#display-scale")).toBeFocused();
   await expect(page.locator("#display-scale-label")).toHaveText("Text size");
   await page.locator("#display-scale").fill("125");
   await expect(page.locator("#display-scale-value")).toHaveText("125%");

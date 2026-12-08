@@ -244,3 +244,30 @@ test("userMessageLine adds a label and an image block per picture", () => {
     },
   });
 });
+
+test("userMessageLine uses a picture's own label and media type when it has them", () => {
+  const line = userMessageLine("q", [
+    {
+      label: "Candidate image 1: Rack (web search)",
+      mediaType: "image/webp",
+      data: "QUJD",
+    },
+    { messageId: "m1", mediaType: "image/png", data: "REVG" },
+  ]);
+  const content = JSON.parse(line).message.content;
+  assert.equal(content[1].text, "Candidate image 1: Rack (web search)");
+  assert.equal(content[2].source.media_type, "image/webp");
+  // The drawing label stays exactly what tutor and assess have always sent.
+  assert.equal(
+    content[3].text,
+    "Picture of the learner drawing in message m1: the board as they saw it, with their own marks on top.",
+  );
+  assert.equal(content[4].source.media_type, "image/png");
+});
+
+test("the general attachment check refuses pictures for a classroom picture request", () => {
+  const { problem } = validateAttachments("classroom-picture", {}, [
+    { sha256: "a".repeat(64), mediaType: "image/png", data: "QUJD" },
+  ]);
+  assert.match(problem, /only accepted with a tutor or assessment/);
+});

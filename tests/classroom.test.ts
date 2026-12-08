@@ -180,10 +180,10 @@ test("the store's deck validator keeps valid decks and drops the rest", () => {
 test("a teacher reply is checked for the kind of turn", () => {
   assert.deepEqual(
     acceptTeacherReply(
-      { text: "Yes.", resume: "continue", requestId: "x" },
+      { text: "Yes.", resume: "continue", resolved: false, requestId: "x" },
       "question",
     ),
-    { text: "Yes.", resume: "continue" },
+    { text: "Yes.", resume: "continue", resolved: false },
   );
   assert.equal(
     acceptTeacherReply(
@@ -193,6 +193,10 @@ test("a teacher reply is checked for the kind of turn", () => {
     "partly",
   );
   assert.throws(() => acceptTeacherReply({ text: "Close." }, "question"));
+  assert.throws(
+    () => acceptTeacherReply({ text: "Yes.", resume: "continue" }, "question"),
+    /needs resolved/,
+  );
   assert.throws(() =>
     acceptTeacherReply({ text: "Hm.", resume: "continue" }, "check"),
   );
@@ -398,6 +402,7 @@ async function failingGeneration(
           rows.set(record.key, record);
         },
         methodsTried: async () => methods,
+        deletePicturesFor: async () => undefined,
         addMethodsTried: async (_key: string, list: string[]) => {
           added.push(list);
           return list;
@@ -463,4 +468,164 @@ test("a follow-up class records only its reteach methods in the topic's history"
     first,
   ).catch(() => {});
   assert.deepEqual(first, [deck().methods]);
+});
+
+test("photos stored for a class that was closed while it was prepared are deleted", async () => {
+  const PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const withPhoto = () => {
+    const d = deck();
+    d.slides[1].blocks = [
+      {
+        kind: "photo",
+        alt: "A queue of people",
+        search: "people queue",
+        shows: "People waiting in a line.",
+      },
+    ] as never;
+    return d;
+  };
+  const stored: string[] = [];
+  const deleted: string[] = [];
+  const saved: any[] = [];
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  let classroom: ReturnType<typeof createClassroom> | undefined;
+  try {
+    classroom = createClassroom({
+      container: container as any,
+      request: (async (_op: string, payload: any) => ({
+        requestId: payload.requestId,
+        deck: withPhoto(),
+      })) as any,
+      picture: (async () => {
+        return {
+          mediaType: "image/png",
+          data: PNG_B64,
+          width: 1,
+          height: 1,
+          description: "People standing in a line.",
+        };
+      }) as any,
+      capabilities: () => ["classroom"],
+      curriculum: () => "CURRICULUM",
+      store: {
+        deck: async () => ({
+          key: "dsa:queues",
+          topic,
+          requestId: "old",
+          state: "ready",
+          deck: validateDeck(deck()),
+          createdAt: "2026-12-01T09:00:00.000Z",
+          finishedAt: "2026-12-02T09:00:00.000Z",
+          slide: 0,
+          checks: {},
+        }),
+        putDeck: async (record: any) => void saved.push(record),
+        methodsTried: async () => [],
+        addMethodsTried: async (_k: string, list: string[]) => list,
+        savePicture: async (id: string) => {
+          stored.push(id);
+          // The learner leaves while the photo is being written.
+          classroom!.close();
+        },
+        deletePicture: async (id: string) => void deleted.push(id),
+        deletePicturesFor: async () => undefined,
+        loadPictures: async () => new Map(),
+      } as any,
+      intake: { note: () => undefined } as any,
+      reducedMotion: () => true,
+      log: () => {},
+      onClose: () => {},
+      attemptRecord: () =>
+        attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+    } as any);
+    await classroom.open(topic);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(stored.length, 1, "the photo was written");
+    assert.deepEqual(deleted, stored, "and then let go, as no class kept it");
+    assert.ok(!saved.some((r) => r.state === "ready"));
+  } finally {
+    (globalThis as any).document = previous;
+  }
+});
+
+test("a run superseded while its class is being recorded neither saves the class nor cleans the topic's other photos", async () => {
+  const PNG_B64 =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+  const d = deck();
+  d.slides[1].blocks = [
+    {
+      kind: "photo",
+      alt: "A queue of people",
+      search: "people queue",
+      shows: "People waiting in a line.",
+    },
+  ] as never;
+  const stored: string[] = [];
+  const deleted: string[] = [];
+  const saved: any[] = [];
+  const cleaned: unknown[] = [];
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  let classroom: ReturnType<typeof createClassroom> | undefined;
+  try {
+    classroom = createClassroom({
+      container: container as any,
+      request: (async (_op: string, payload: any) => ({
+        requestId: payload.requestId,
+        deck: d,
+      })) as any,
+      picture: (async () => ({
+        mediaType: "image/png",
+        data: PNG_B64,
+        width: 1,
+        height: 1,
+        description: "People standing in a line.",
+      })) as any,
+      capabilities: () => ["classroom"],
+      curriculum: () => "CURRICULUM",
+      store: {
+        deck: async () => ({
+          key: "dsa:queues",
+          topic,
+          requestId: "old",
+          state: "ready",
+          deck: validateDeck(deck()),
+          createdAt: "2026-12-01T09:00:00.000Z",
+          finishedAt: "2026-12-02T09:00:00.000Z",
+          slide: 0,
+          checks: {},
+        }),
+        putDeck: async (record: any) => void saved.push(record),
+        methodsTried: async () => [],
+        // A newer run takes over while the methods are being recorded.
+        addMethodsTried: async (_k: string, list: string[]) => {
+          classroom!.close();
+          return list;
+        },
+        savePicture: async (id: string) => void stored.push(id),
+        deletePicture: async (id: string) => void deleted.push(id),
+        deletePicturesFor: async (...args: unknown[]) =>
+          void cleaned.push(args),
+        loadPictures: async () => new Map(),
+      } as any,
+      intake: { note: () => undefined } as any,
+      reducedMotion: () => true,
+      log: () => {},
+      onClose: () => {},
+      attemptRecord: () =>
+        attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+    } as any);
+    await classroom.open(topic);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(stored.length, 1, "the photo was written");
+    assert.ok(!saved.some((r) => r.state === "ready"), "no ready class saved");
+    assert.deepEqual(cleaned, [], "other photos of the topic are left alone");
+    assert.deepEqual(deleted, stored, "only this run's own photos are let go");
+  } finally {
+    (globalThis as any).document = previous;
+  }
 });

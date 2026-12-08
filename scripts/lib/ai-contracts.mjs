@@ -37,9 +37,12 @@ import { LESSON_CHAT_POLICY, LESSON_POLICY } from "./lesson-policy.mjs";
 import { LESSON_LIMITS, normalizeLesson } from "./lesson-schema.mjs";
 import {
   CLASSROOM_POLICY,
+  CLASSROOM_FIGURE_POLICY,
+  CLASSROOM_PICTURE_POLICY,
   CLASSROOM_TURN_POLICY,
 } from "./classroom-policy.mjs";
 import { normalizeDeck, normalizeTeacherReply } from "./classroom-schema.mjs";
+import { safeSvg } from "./svg-safe.mjs";
 import { normalizeIntakeAnswer } from "./topic-intake.mjs";
 import { normalizePlanAnswer } from "./path-plan.mjs";
 import {
@@ -60,6 +63,8 @@ export const AI_OPERATIONS = Object.freeze([
   "lesson-chat",
   "classroom",
   "classroom-turn",
+  "classroom-figure",
+  "classroom-picture",
   "topic-intake",
   "cheat-sheet",
   "plan-path",
@@ -72,6 +77,8 @@ const contracts = {
   "plan-path":
     "Plan the learner's route through their remaining roadmap topics. payload.topics is [{key,name,track,done,needs,objectives,evidence}] in the current route order: needs lists topic keys that must come first, evidence summarises the learner's real results on that topic. payload.background is the learner's own note about their background (or absent), payload.previousLearner the earlier description of how they learn, payload.recentClasses the latest class check results, payload.trigger what prompted this plan, payload.pinned the topic in progress and payload.last the topic that must end the route. Follow payload.planPolicy exactly. The route is scheduling only, never evidence, credit or a visit.",
   "classroom-turn": CLASSROOM_TURN_POLICY,
+  "classroom-figure": CLASSROOM_FIGURE_POLICY,
+  "classroom-picture": CLASSROOM_PICTURE_POLICY,
   lesson: LESSON_POLICY,
   "lesson-chat": LESSON_CHAT_POLICY,
   "review-environment":
@@ -129,8 +136,12 @@ const OPENINGS = {
     "Read a learner's own notes on what they know and don't know about one roadmap topic, and write the profile their class will be tailored to, following the operation contract below. ",
   "plan-path":
     "Plan one learner's route through an interview-preparation curriculum, following the operation contract below. This is a planning task, not a tutoring turn: never claim mastery. ",
+  "classroom-figure":
+    "Draw one SVG figure for one slide of a narrated class for a learner preparing for software engineering interviews, following the operation contract below. ",
+  "classroom-picture":
+    "Choose the best photograph for one slide of a narrated class for a learner preparing for software engineering interviews, following the operation contract below. ",
   "classroom-turn":
-    "Reply as the teacher of a class to a learner's raised hand or check answer, following the operation contract below. ",
+    "Reply as the teacher of a class to a learner's message or check answer, following the operation contract below. ",
 };
 /** The system-prompt text for one task. It sits in the cached system prompt,
  * so it must stay stable and deterministic. */
@@ -143,8 +154,9 @@ export function taskInstructions(operation, payload) {
   );
 }
 /** `final` marks the last attempt, when checks that only read style are
- * waived so a question is never refused over them. */
-export function validateAnswer(job, answer, { final = false } = {}) {
+ * waived so a question is never refused over them. Left out, a caller that does
+ * not run attempts (a saved class) gets no soft lint at all. */
+export function validateAnswer(job, answer, { final } = {}) {
   if (!object(answer) || Buffer.byteLength(JSON.stringify(answer)) > 6_000_000)
     throw Error("Answer must be a bounded JSON object");
   const fail = (note) => {
@@ -501,7 +513,7 @@ export function validateAnswer(job, answer, { final = false } = {}) {
         fail("Copy requestId exactly from the request");
       let deck;
       try {
-        deck = normalizeDeck(answer.deck).deck;
+        deck = normalizeDeck(answer.deck, { final }).deck;
       } catch (error) {
         fail(
           `The class cannot be used: ${error instanceof Error ? error.message : String(error)}`,
@@ -579,6 +591,63 @@ export function validateAnswer(job, answer, { final = false } = {}) {
           `The reply cannot be used: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      break;
+    }
+    case "classroom-figure": {
+      const p = job.payload ?? {};
+      const extra = Object.keys(answer).find(
+        (key) => !["requestId", "svg", "description"].includes(key),
+      );
+      if (extra !== undefined)
+        fail(
+          `Return only requestId, svg and description; remove "${extra.slice(0, 40)}"`,
+        );
+      if (answer.requestId !== p.requestId)
+        fail("Copy requestId exactly from the request");
+      if (typeof answer.svg !== "string")
+        fail(
+          "svg must be a string: the whole SVG document, or '' for no figure",
+        );
+      if (
+        typeof answer.description !== "string" ||
+        answer.description.length > 400
+      )
+        fail("description must be a string of at most 400 characters");
+      if (answer.svg.trim() !== "" && safeSvg(answer.svg) === null)
+        fail(
+          "The svg cannot be used: it must be one <svg> element with a viewBox, no longer than the limit, using only the allowed elements and no scripts, styles, links, images or external references. Return '' if no figure would help",
+        );
+      break;
+    }
+    case "classroom-picture": {
+      const p = job.payload ?? {};
+      const extra = Object.keys(answer).find(
+        (key) => !["requestId", "choice", "description"].includes(key),
+      );
+      if (extra !== undefined)
+        fail(
+          `Return only requestId, choice and description; remove "${extra.slice(0, 40)}"`,
+        );
+      if (answer.requestId !== p.requestId)
+        fail("Copy requestId exactly from the request");
+      const count = Array.isArray(p.candidates) ? p.candidates.length : 0;
+      if (
+        !Number.isInteger(answer.choice) ||
+        answer.choice < 0 ||
+        answer.choice > count
+      )
+        fail(
+          `choice must be a whole number from 0 to ${count}: the candidate number, or 0 for none`,
+        );
+      if (
+        typeof answer.description !== "string" ||
+        answer.description.length > 400
+      )
+        fail("description must be a string of at most 400 characters");
+      if (answer.choice === 0 && answer.description !== "")
+        fail("description must be an empty string when choice is 0");
+      if (answer.choice > 0 && answer.description.trim() === "")
+        fail("description must say what the chosen image shows");
       break;
     }
     case "cheat-sheet": {

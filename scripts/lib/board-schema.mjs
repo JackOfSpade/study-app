@@ -1414,6 +1414,181 @@ export function describeDrawing(drawing, baseElements = []) {
 }
 
 // ---------------------------------------------------------------------------
+// Layout lint for authored figures
+// ---------------------------------------------------------------------------
+
+// The figure builder (src/board-figure.ts) draws a label with these numbers;
+// the lint measures the same way so it agrees with what the learner sees.
+const LINT_CHAR_W = 0.56 * 14;
+const LINT_LINE_H = 16;
+const LINT_LABEL_WRAP = ["rect", "ellipse", "polygon"];
+
+const shortText = (value) =>
+  String(value)
+    .replace(/[^\x20-\x7e]/g, "?")
+    .replace(/"/g, "'")
+    .slice(0, 24);
+
+/** How many lines a label wraps to at `chars` per line, the way wrapLabel
+ * breaks it (greedy by word, an over-long word is cut). */
+function wrappedLines(text, chars) {
+  let lines = 0;
+  let width = 0;
+  for (let word of text.trim().split(/\s+/).filter(Boolean)) {
+    while (word.length > chars) {
+      if (width > 0) lines += 1;
+      lines += 1;
+      width = 0;
+      word = word.slice(chars);
+    }
+    if (width === 0) {
+      width = word.length;
+    } else if (width + 1 + word.length <= chars) {
+      width += 1 + word.length;
+    } else {
+      lines += 1;
+      width = word.length;
+    }
+  }
+  return width > 0 ? lines + 1 : lines;
+}
+
+const overlapOf = (a, b) => ({
+  w: Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x),
+  h: Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y),
+});
+
+/**
+ * A soft layout check of a board's elements, for a figure the model authored.
+ * Returns problems, each `{ rule, message, ids, drop }`: `drop` names the
+ * free text elements whose removal fixes the problem (never a shape).
+ *   text-overlap   a free text element crosses another text or a shape's label
+ *   off-canvas     an element reaches outside the 960x600 canvas
+ *   label-overflow a shape's label wraps to more lines than the shape holds
+ * Touching text (a tight list) is not an overlap: the boxes must cross by more
+ * than 2 units across and by a third of the shorter text's height.
+ */
+export function lintBoard(elements) {
+  const byId = new Map(elements.map((el) => [el.id, el]));
+  const problems = [];
+  const texts = []; // { id, name, box, free }
+  for (const el of elements) {
+    if (isInvisible(el)) continue;
+    if (el.type === "text") {
+      const box = elementBox(el, byId);
+      if (box)
+        texts.push({
+          id: el.id,
+          name: `text "${shortText(el.text)}"`,
+          box,
+          free: true,
+        });
+      continue;
+    }
+    if (typeof el.label !== "string" || !LINT_LABEL_WRAP.includes(el.type))
+      continue;
+    const box = elementBox(el, byId);
+    if (!box) continue;
+    const room = el.type === "rect" ? box.w - 12 : box.w * 0.7;
+    const chars = Math.max(1, Math.floor(room / LINT_CHAR_W));
+    const rows = Math.max(1, Math.floor((box.h - 8) / LINT_LINE_H));
+    const lines = wrappedLines(el.label, chars);
+    if (lines > rows)
+      problems.push({
+        rule: "label-overflow",
+        message: `the label of ${el.type} ${el.id} ("${shortText(el.label)}") needs ${lines} lines but the shape holds ${rows}: shorten the label or make the shape larger`,
+        ids: [el.id],
+        drop: [],
+      });
+    const shown = Math.min(lines, rows);
+    const widest = Math.min(el.label.length, chars);
+    const w = widest * LINT_CHAR_W;
+    const h = shown * LINT_LINE_H;
+    texts.push({
+      id: el.id,
+      name: `the label of ${el.type} ${el.id}`,
+      box: {
+        x: box.x + box.w / 2 - w / 2,
+        y: box.y + box.h / 2 - h / 2,
+        w,
+        h,
+      },
+      free: false,
+    });
+  }
+  for (let i = 0; i < texts.length; i++)
+    for (let j = i + 1; j < texts.length; j++) {
+      const a = texts[i];
+      const b = texts[j];
+      if (!a.free && !b.free) continue;
+      const { w, h } = overlapOf(a.box, b.box);
+      if (w <= 2 || h <= Math.min(a.box.h, b.box.h) / 3) continue;
+      // Drop the free text that came later; a label is never dropped.
+      const gone = b.free ? b : a;
+      problems.push({
+        rule: "text-overlap",
+        message: `${a.name} (${a.id}) overlaps ${b.name} (${b.id}) near (${whole(Math.max(a.box.x, b.box.x))},${whole(Math.max(a.box.y, b.box.y))}): move one so the two never cross`,
+        ids: [a.id, b.id],
+        drop: [gone.id],
+      });
+    }
+  for (const el of elements) {
+    if (isInvisible(el) || el.type === "callout") continue;
+    const box = elementBox(el, byId);
+    if (!box) continue;
+    if (
+      box.x < -1 ||
+      box.y < -1 ||
+      box.x + box.w > BOARD_CANVAS.width + 1 ||
+      box.y + box.h > BOARD_CANVAS.height + 1
+    )
+      problems.push({
+        rule: "off-canvas",
+        message: `${el.type} ${el.id} reaches (${whole(box.x)},${whole(box.y)})-(${whole(box.x + box.w)},${whole(box.y + box.h)}), outside the ${BOARD_CANVAS.width}x${BOARD_CANVAS.height} canvas: keep everything inside it`,
+        ids: [el.id],
+        drop: el.type === "text" ? [el.id] : [],
+      });
+  }
+  return problems;
+}
+
+/** The change without the free elements `ids` (in "add" ops only; a macro's
+ * parts, and any element a connector or callout points at, stay). Returns the
+ * change unchanged when removal would empty the figure. */
+export function changeWithout(change, ids) {
+  const wanted = new Set(ids);
+  const pointed = new Set();
+  for (const op of change.ops)
+    if (op.op === "add")
+      for (const el of op.elements) {
+        if (el.type === "connector") {
+          pointed.add(el.from);
+          pointed.add(el.to);
+        } else if (el.type === "callout") pointed.add(el.target);
+      }
+  const ops = change.ops
+    .map((op) =>
+      op.op === "add"
+        ? {
+            ...op,
+            elements: op.elements.filter(
+              (el) =>
+                !(
+                  wanted.has(el.id) &&
+                  el.type === "text" &&
+                  !pointed.has(el.id)
+                ),
+            ),
+          }
+        : op,
+    )
+    .filter((op) => op.op !== "add" || op.elements.length > 0);
+  const out = { ...change, ops };
+  const empty = !applyChange([], out, "tutor").some((el) => !isInvisible(el));
+  return empty ? change : out;
+}
+
+// ---------------------------------------------------------------------------
 // What the tutor is sent, and what the model is told
 // ---------------------------------------------------------------------------
 

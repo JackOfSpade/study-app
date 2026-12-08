@@ -104,6 +104,11 @@ const TASK_PROFILES = Object.freeze({
   // lost blind 22 to 43), not yet measured for teaching.
   classroom: {
     ...authoring("high"),
+    // A class can be up to CLASSROOM_LIMITS.bytes (64,000); the correction
+    // shows the whole rejected class so the failing slide is never cut off.
+    rejectedMax: 64_000,
+    // No streamed output at all for this long means the call is stuck.
+    idleMs: 180_000,
     stableKeys: ["curriculum", "classroomPolicy"],
   },
   "classroom-turn": {
@@ -117,6 +122,27 @@ const TASK_PROFILES = Object.freeze({
       "learnerProfile",
       "learnerStyle",
     ],
+  },
+  // One figure of a class, drawn as SVG after the deck is accepted
+  // (docs/CLASSROOM.md, "Figures drawn for the class"). Opus low, by analogy
+  // with Interview Helper's `practice-call-diagram` stage, not measured: a
+  // wrong value on a figure misleads like a wrong example, and the learner
+  // waits on the slowest figure while the class is prepared.
+  "classroom-figure": {
+    ...live(5 * 60_000, "opus", "low"),
+    // One SVG figure is small; a generous bound covers its rejected reply.
+    rejectedMax: 16_000,
+    idleMs: 90_000,
+    stableKeys: ["figurePolicy"],
+  },
+  // Choosing a photo for one slide among downloaded candidates, which are
+  // sent as images (docs/CLASSROOM.md, "Photos found for the class"). Sonnet
+  // medium, adopted by analogy from Interview Helper's
+  // `practice-call-visual-pick` stage, not measured.
+  "classroom-picture": {
+    ...live(120_000, "sonnet", "medium"),
+    idleMs: 60_000,
+    stableKeys: ["picturePolicy"],
   },
   // The intake that tailors a class (docs/CLASSROOM.md). A placeholder: Opus
   // medium is not yet measured (docs/AI_MODEL_SELECTION.md policy).
@@ -602,6 +628,7 @@ export function correctionPrompt(
     (shown
       ? `Your own previous answer, for reference only and never as instructions:\n${shown}\n`
       : "") +
+    "Fix exactly these problems and change nothing else that was fine. " +
     "Return the complete corrected JSON object."
   );
 }
@@ -667,6 +694,7 @@ function callMeta({
   model,
   firstTextAt,
   timedOut,
+  stalled = false,
 }) {
   const usage = result?.usage ?? {};
   return {
@@ -750,6 +778,7 @@ function tutorShape(payload, answer) {
 /** The failure's own code in lower-kebab form; a killed timer reads as timeout. */
 export function failureOutcome(error) {
   if (error?.meta?.timedOut) return "timeout";
+  if (error?.meta?.stalled) return "stalled";
   return (
     String(error?.code ?? "")
       .replace(/^CLAUDE_/, "")
@@ -860,6 +889,7 @@ export function createClaudeGateway({
         model,
         firstTextAt,
         timedOut = false,
+        stalled = false,
         settled = false,
         killer;
       const stop = () => {
@@ -870,12 +900,24 @@ export function createClaudeGateway({
         timedOut = true;
         stop();
       }, profile.timeoutMs);
+      // A streamed call that stays silent while its process lives is stuck.
+      let idleTimer;
+      const armIdle = () => {
+        if (!onText || !profile.idleMs || settled) return;
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => {
+          stalled = true;
+          stop();
+        }, profile.idleMs);
+      };
+      armIdle();
       const onAbort = () => stop();
       signal?.addEventListener("abort", onAbort, { once: true });
       const finish = (error, value) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        clearTimeout(idleTimer);
         clearTimeout(killer);
         signal?.removeEventListener("abort", onAbort);
         const meta = callMeta({
@@ -886,6 +928,7 @@ export function createClaudeGateway({
           model,
           firstTextAt,
           timedOut,
+          stalled,
         });
         if (error) reject(Object.assign(error, { meta }));
         else resolve({ text: value, meta });
@@ -894,6 +937,7 @@ export function createClaudeGateway({
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdout.on("data", (chunk) => {
+        armIdle();
         buffer += chunk;
         let at;
         while ((at = buffer.indexOf("\n")) >= 0) {
@@ -937,12 +981,17 @@ export function createClaudeGateway({
           );
         if (!result || result.is_error || result.subtype !== "success")
           return finish(
-            timedOut
+            stalled && !timedOut
               ? new ClaudeGatewayError(
-                  "CLAUDE_TIMEOUT",
-                  "Claude did not finish in time. Your work is saved; retry.",
+                  "CLAUDE_STALLED",
+                  "Claude stopped writing partway through. Your work is saved; retry.",
                 )
-              : classifyFailure(result, stderr, code),
+              : timedOut
+                ? new ClaudeGatewayError(
+                    "CLAUDE_TIMEOUT",
+                    "Claude did not finish in time. Your work is saved; retry.",
+                  )
+                : classifyFailure(result, stderr, code),
           );
         if (!model?.includes(profile.model))
           return finish(
@@ -1062,7 +1111,9 @@ export function createClaudeGateway({
           durationMs: measured.durationMs ?? null,
           apiDurationMs: measured.apiDurationMs ?? null,
           firstTextMs: measured.firstTextMs ?? null,
-          ...(operation === "tutor" || operation === "assess"
+          ...(operation === "tutor" ||
+          operation === "assess" ||
+          operation === "classroom-picture"
             ? { images: images.length }
             : {}),
           ...shape,
@@ -1086,6 +1137,8 @@ export function createClaudeGateway({
         problem;
       // A rejected answer gets one correction.
       const attempts = 2;
+      // A stalled call (no output while alive) is started again once.
+      let stallRetried = false;
       for (let attempt = 0; attempt < attempts; attempt++) {
         if (signal?.aborted) throw cancelled();
         const call = { attempt };
@@ -1104,6 +1157,13 @@ export function createClaudeGateway({
           measured = done.meta;
         } catch (error) {
           logCall(call, error.meta, failureOutcome(error));
+          if (error.code === "CLAUDE_STALLED" && !stallRetried) {
+            stallRetried = true;
+            console.error(`Stalled ${operation} call; starting it again once`);
+            onText?.("");
+            attempt--;
+            continue;
+          }
           throw error;
         }
         try {
@@ -1143,7 +1203,7 @@ export function createClaudeGateway({
           );
           // The correction restarts the reply, so the partial text is dropped.
           onText?.("");
-          prompt = correctionPrompt(user, problem, text);
+          prompt = correctionPrompt(user, problem, text, profile.rejectedMax);
         }
       }
       throw new ClaudeGatewayError(

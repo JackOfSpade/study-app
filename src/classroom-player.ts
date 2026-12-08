@@ -24,6 +24,7 @@ import {
   spokenWords,
   stopTime,
   wordAt,
+  MS_PER_WORD,
 } from "./classroom-timing";
 import type { Alignment, CheckVerdict, SpokenWord } from "./classroom-types";
 
@@ -61,6 +62,16 @@ export interface PlayerState {
   phase: PlayerPhase;
   slide: number;
   slideCount: number;
+  /** Seconds into the current slide's narration. */
+  time: number;
+  /** One per slide: the real clip duration once that slide's clip has loaded,
+   * otherwise an estimate from its spoken words. */
+  slideDurations: number[];
+  /** Seconds into the current slide's narration at which each block is shown
+   * (its `[[show N]]` mark), per block; null when the block has no mark. */
+  revealAt: (number | null)[];
+  /** The end of the current slide's narration: its clip's duration. */
+  narrationEnd: number;
   revealed: number[];
   captionWords: CaptionWord[];
   muted: boolean;
@@ -75,6 +86,13 @@ export interface PlayerState {
     verdict?: CheckVerdict;
   };
   history: HistoryTurn[];
+  /** True from the learner's first message of a question until the teacher
+   * has confirmed the confusion is resolved: the class does not move on, and
+   * the timeline, skip and Continue are closed. */
+  thread: boolean;
+  /** The teacher has finished speaking in a check and waits for the learner's
+   * reply to the open question (in the slide the phase is "asking"). */
+  waiting?: boolean;
   checks: Record<string, CheckVerdict>;
   error?: string;
 }
@@ -88,7 +106,14 @@ export interface TurnRequest {
   heard?: string;
   unheard?: string;
   check?: SlideCheck;
+  /** Set when the learner asks while a check is on screen: the check's
+   * prompt, and whether its answer is already shown. Never the answer. */
+  duringCheck?: { prompt: string; reviewed: boolean };
+  /** The turns before the question being discussed now. */
   history: HistoryTurn[];
+  /** The turns of the open question so far, oldest first (absent for the
+   * first message of a question). */
+  thread?: HistoryTurn[];
 }
 
 export interface PlayerDeps {
@@ -106,6 +131,9 @@ export interface PlayerDeps {
   startSlide?: number;
   checks?: Record<string, CheckVerdict>;
   onProgress?(slide: number, checks: Record<string, CheckVerdict>): void;
+  /** Whether the bytes of a photo are on screen. A photo that is not shown is
+   * left out of the text the teacher is told is shown. Absent: all are. */
+  hasPicture?(id: string): boolean;
 }
 
 export interface Player {
@@ -116,9 +144,14 @@ export interface Player {
   next(): Promise<void>;
   back(): Promise<void>;
   goTo(i: number): Promise<void>;
+  /** Moves to second `sec` of slide `slide` (goTo(i) is seek(i, 0)). */
+  seek(slide: number, sec: number): Promise<void>;
   setMuted(b: boolean): void;
   raiseHand(): void;
-  ask(text: string): Promise<void>;
+  /** Sends a message. Any time the class is not finished: a playing class or
+   * a speaking teacher stops at the end of the sentence first. Resolves false
+   * when the message was not taken (the caller keeps the text). */
+  ask(text: string): Promise<boolean>;
   cancelHand(): void;
   answerCheck(answer: string | { choice: string }): Promise<void>;
   skipCheck(): void;
@@ -127,9 +160,14 @@ export interface Player {
   state(): PlayerState;
 }
 
-export const VOICE_NOTICE = "The voice is unavailable; captions continue.";
+export const VOICE_NOTICE =
+  "The voice is unavailable; the class continues without it.";
 export const TEACHER_ERROR = "The teacher could not answer. Try again.";
+export const SEND_ERROR =
+  "That message was not sent. It is back in the box: try again.";
 export const TICK_MS = 100;
+/** Most look-ahead narration requests allowed in flight at once. */
+const MAX_WARMING = 3;
 export const ADVANCE_MS = 600;
 
 /** The words of the sentence being said at `t`, marked said, now or next. */
@@ -214,26 +252,48 @@ interface Hand {
   unheard: string;
 }
 
-type Purpose = "question" | "prompt" | "review";
+/** question: a resolved answer, then the class resumes. hold: an answer the
+ * learner has yet to confirm, then the class waits. aside: an answer about an
+ * open check, which stays as it was. */
+type Purpose = "question" | "hold" | "aside" | "prompt" | "review";
+
+/** What a slide's narration is expected to last before its clip is loaded. */
+function estimateDuration(script: string): number {
+  try {
+    const words = parseScript(script).spoken.match(/\S+/gu)?.length ?? 0;
+    return (words * MS_PER_WORD) / 1000;
+  } catch {
+    return 0;
+  }
+}
 
 export function createPlayer(deps: PlayerDeps): Player {
   const { deck, speaker } = deps;
   const count = deck.slides.length;
   const log = (type: string, data?: unknown) => deps.log?.(type, data);
+  const durations = deck.slides.map((s) => estimateDuration(s.script));
   const st: PlayerState = {
     phase: "loading",
     slide: Math.max(0, Math.min(count - 1, Math.trunc(deps.startSlide ?? 0))),
     slideCount: count,
+    time: 0,
+    slideDurations: durations,
+    revealAt: [],
+    narrationEnd: 0,
     revealed: [],
     captionWords: [],
     muted: false,
     history: [],
+    thread: false,
     checks: { ...deps.checks },
   };
   const revealed = new Set<number>();
   let muted = false;
   let destroyed = false;
   let gen = 0;
+  /** Where a slide reload in flight will start (in the loading clip's own
+   * time), so a mute change during the load can redo it with the other clip. */
+  let reloading: number | undefined;
   let slideClip: Clip | undefined;
   let teacherClip: (Clip & { purpose: Purpose; resume?: string }) | undefined;
   let loaded: "slide" | "teacher" | undefined;
@@ -242,14 +302,39 @@ export function createPlayer(deps: PlayerDeps): Player {
   let stopId: number | undefined;
   let autoId: number | undefined;
   let advanceDue = false;
+  /** The generation of a teacher clip that is still being fetched. */
+  let teacherPending: number | undefined;
+  /** A raised hand asked for while a slide was loading. */
+  let handWanted = false;
   let hand: Hand | undefined;
   let slideResume: number | undefined;
   let pausedAt = 0;
   let pausedPhase: "playing" | "teacher" = "playing";
+  /** Index in st.history of the first turn of the open question. */
+  let threadStart: number | undefined;
+  /** A message is being taken: a second one waits for the first. */
+  let asking = false;
+  const stopWaiters: ((stopped: boolean) => void)[] = [];
+  const settleWaiters: (() => void)[] = [];
+  // The real-audio clip of the current slide, kept while muting swaps in a
+  // silent copy, so unmuting can bring the voice back at the same place.
+  let mutedReal: { slide: number; clip: Clip } | undefined;
+  // Slides whose narration was already requested ahead of time, and how many
+  // of those requests are still in flight (a hard cap keeps a burst of seeks
+  // from flooding the relay).
+  const warmed = new Set<number>();
+  let warming = 0;
 
   function snapshot(): PlayerState {
     const out: PlayerState = {
       ...st,
+      slideDurations: [...durations],
+      // Read from the current clip on every snapshot, so a new clip, the
+      // silent rebase and a slide change are all reflected at once.
+      revealAt: deck.slides[st.slide].blocks.map(
+        (_, block) => slideClip?.reveal.get(block) ?? null,
+      ),
+      narrationEnd: slideClip?.duration ?? durations[st.slide] ?? 0,
       revealed: [...revealed].sort((a, b) => a - b),
       captionWords: st.captionWords.map((w) => ({ ...w })),
       history: st.history.map((h) => ({ ...h })),
@@ -264,8 +349,21 @@ export function createPlayer(deps: PlayerDeps): Player {
     }
     return out;
   }
+  /** Whether the class is in a moment when a message cannot be acted on yet:
+   * a slide or a verdict is on its way, or the teacher's reply is. */
+  const unsettled = () =>
+    st.phase === "loading" ||
+    st.phase === "judging" ||
+    (st.phase === "teacher" && active === undefined) ||
+    (st.phase === "playing" && active === undefined && !advanceDue);
   const emit = () => {
-    if (!destroyed) deps.onChange(snapshot());
+    if (destroyed) return;
+    deps.onChange(snapshot());
+    if (settleWaiters.length && !unsettled())
+      for (const wake of settleWaiters.splice(0)) wake();
+  };
+  const dropStopWaiters = () => {
+    for (const done of stopWaiters.splice(0)) done(false);
   };
   const progress = () => deps.onProgress?.(st.slide, { ...st.checks });
 
@@ -290,6 +388,9 @@ export function createPlayer(deps: PlayerDeps): Player {
   function update(t: number): boolean {
     let changed = false;
     if (active === "slide" && slideClip) {
+      // The time moves every tick; it is announced each quarter second.
+      if (Math.floor(t * 4) !== Math.floor(st.time * 4)) changed = true;
+      st.time = t;
       for (const [block, at] of slideClip.reveal)
         if (at <= t && !revealed.has(block)) {
           revealed.add(block);
@@ -362,10 +463,16 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   function prefetch(i: number) {
     const slide = deck.slides[i];
-    if (!deps.voice || muted || !slide) return;
+    if (!deps.voice || muted || !slide || warmed.has(i)) return;
+    if (warming >= MAX_WARMING) return;
     try {
       const { spoken } = parseScript(slide.script);
-      void Promise.resolve(deps.voice.speak(spoken)).catch(() => undefined);
+      warmed.add(i);
+      warming++;
+      const done = () => {
+        warming--;
+      };
+      void Promise.resolve(deps.voice.speak(spoken)).then(done, done);
     } catch {
       /* a slide that cannot be parsed is reported when it is reached */
     }
@@ -394,7 +501,9 @@ export function createPlayer(deps: PlayerDeps): Player {
       silentAlignment(old.text),
       undefined,
     );
+    if (old.url !== undefined) mutedReal = { slide: st.slide, clip: old };
     slideClip = silent;
+    durations[st.slide] = silent.duration;
     if (slideResume !== undefined)
       slideResume = mapTime(old.words, silent.words, slideResume);
     return mapTime(old.words, silent.words, t);
@@ -417,12 +526,16 @@ export function createPlayer(deps: PlayerDeps): Player {
         speaker.pause();
         at = rebase(t);
       }
+      reloading = at;
       try {
         const clip = await loadClip(slideClip as Clip);
         if (my !== gen) return;
+        reloading = undefined;
         slideClip = clip;
+        durations[st.slide] = clip.duration;
       } catch {
         if (my !== gen) return;
+        reloading = undefined;
         st.error = "This slide could not be played.";
         st.phase = "paused";
         emit();
@@ -451,6 +564,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     loaded = undefined;
     advanceDue = false;
     hand = undefined;
+    dropStopWaiters();
+    st.thread = false;
+    threadStart = undefined;
+    delete st.waiting;
     st.phase = "finished";
     delete st.check;
     delete st.teacherText;
@@ -480,6 +597,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     if (!clip) return;
     for (const block of clip.reveal.keys()) revealed.add(block);
     st.captionWords = captionWords(clip.text, clip.words, clip.duration);
+    st.time = clip.duration;
     const check = deck.slides[st.slide].check;
     if (check) {
       st.phase = "check";
@@ -504,6 +622,26 @@ export function createPlayer(deps: PlayerDeps): Player {
     active = undefined;
     if (!clip) return;
     st.teacherWords = captionWords(clip.text, clip.words, clip.duration);
+    if (clip.purpose === "hold") {
+      // The teacher asked whether that cleared it up: the class waits, with
+      // nothing to time out, until the learner answers.
+      hand = {
+        source: "teacher",
+        stopT: clip.duration,
+        resume: clip.duration,
+        heard: "",
+        unheard: "",
+      };
+      st.phase = "asking";
+      emit();
+      log("waiting");
+      return;
+    }
+    if (clip.purpose === "aside") {
+      if (st.thread) st.waiting = true;
+      emit();
+      return;
+    }
     if (clip.purpose !== "question") {
       emit();
       return;
@@ -524,6 +662,7 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   async function speakTeacher(text: string, purpose: Purpose, resume?: string) {
     const my = gen;
+    teacherPending = my;
     st.teacherText = text;
     st.teacherWords = [];
     active = undefined;
@@ -538,6 +677,7 @@ export function createPlayer(deps: PlayerDeps): Player {
       failed = true;
     }
     if (my !== gen) return;
+    teacherPending = undefined;
     teacherClip = { ...clip, purpose, ...(resume ? { resume } : {}) };
     active = "teacher";
     if (failed) {
@@ -551,11 +691,17 @@ export function createPlayer(deps: PlayerDeps): Player {
     emit();
   }
 
-  async function goTo(i: number): Promise<void> {
-    if (destroyed) return;
-    if (count === 0) return finish();
-    const to = Math.max(0, Math.min(count - 1, Math.trunc(i)));
+  /** Loads slide `to` and starts its narration at `sec` (clamped). */
+  async function load(
+    to: number,
+    sec: number,
+    stayPaused = false,
+  ): Promise<void> {
     const my = ++gen;
+    handWanted = false;
+    teacherPending = undefined;
+    mutedReal = undefined;
+    st.time = 0;
     clearTick();
     clearStop();
     clearAuto();
@@ -564,6 +710,10 @@ export function createPlayer(deps: PlayerDeps): Player {
     loaded = undefined;
     advanceDue = false;
     hand = undefined;
+    dropStopWaiters();
+    st.thread = false;
+    threadStart = undefined;
+    delete st.waiting;
     slideResume = undefined;
     slideClip = undefined;
     teacherClip = undefined;
@@ -600,8 +750,85 @@ export function createPlayer(deps: PlayerDeps): Player {
     }
     if (my !== gen) return;
     slideClip = clip;
-    startSlidePlay(0);
+    durations[to] = clip.duration;
+    const at = Math.max(0, Math.min(clip.duration, sec));
+    if (handWanted && !stayPaused) {
+      // The hand went up while the slide was loading: it stops before a word.
+      handWanted = false;
+      active = "slide";
+      loaded = "slide";
+      st.time = at;
+      update(at);
+      openAsking("slide", clip, at);
+    } else if (stayPaused) {
+      // Same as a paused seek within a slide: land on the time, stay paused.
+      active = "slide";
+      loaded = "slide";
+      pausedAt = at;
+      pausedPhase = "playing";
+      st.time = at;
+      update(at);
+      st.phase = "paused";
+      emit();
+    } else startSlidePlay(at);
     prefetch(to + 1);
+    prefetch(to + 2);
+  }
+
+  /** Moves to second `sec` of slide `slideNo`. Within the current slide
+   * (clip loaded) it repositions without reloading, and is ignored while a
+   * check, raised hand, question or teacher reply is open. */
+  async function seek(slideNo: number, secs: number): Promise<void> {
+    if (destroyed) return;
+    if (count === 0) return finish();
+    // The class does not move on past a question the teacher has not
+    // confirmed the learner understood.
+    if (st.thread) return;
+    const to = Math.max(0, Math.min(count - 1, Math.trunc(slideNo)));
+    const sec = Number.isFinite(secs) ? Math.max(0, secs) : 0;
+    const here =
+      to === st.slide &&
+      slideClip !== undefined &&
+      (st.phase === "playing" || st.phase === "paused");
+    if (!here) {
+      if (
+        to === st.slide &&
+        ["check", "judging", "review", "hand", "asking", "teacher"].includes(
+          st.phase,
+        )
+      )
+        return;
+      return load(to, sec, st.phase === "paused");
+    }
+    const clip = slideClip as Clip;
+    if (st.phase === "paused" && pausedPhase === "teacher") return;
+    const at = Math.min(clip.duration, sec);
+    gen++;
+    clearAuto();
+    clearStop();
+    advanceDue = false;
+    hand = undefined;
+    slideResume = undefined;
+    revealed.clear();
+    if (st.phase === "paused") {
+      clearTick();
+      speaker.pause();
+      pausedAt = at;
+      pausedPhase = "playing";
+      active = "slide";
+      st.time = at;
+      update(at);
+      st.phase = "paused";
+      emit();
+      return;
+    }
+    clearTick();
+    st.time = at;
+    resumeSlide(at);
+  }
+
+  function goTo(i: number): Promise<void> {
+    return seek(i, 0);
   }
 
   // -------------------------------------------------------------------------
@@ -618,11 +845,20 @@ export function createPlayer(deps: PlayerDeps): Player {
     st.phase = "asking";
     emit();
     log("hand", { source, stopT: t, resume });
+    for (const done of stopWaiters.splice(0)) done(true);
   }
 
   function pauseForHand() {
     stopId = undefined;
     if (st.phase !== "hand" || !hand) return;
+    // Playing slower than 1x, the timer (set in media seconds) fires before
+    // the audio has reached the word end: wait out what is left, so what the
+    // learner "heard" is what was actually played.
+    const behind = hand.stopT - speaker.time();
+    if (behind > 0.05) {
+      stopId = deps.setTimer(pauseForHand, Math.ceil(behind * 1000));
+      return;
+    }
     clearStop();
     clearTick();
     speaker.pause();
@@ -631,8 +867,30 @@ export function createPlayer(deps: PlayerDeps): Player {
     if (clip) openAsking(hand.source, clip, hand.stopT);
   }
 
+  /** Stops the teacher's speech now (a check prompt, a review or an answer
+   * about a check): these have no narration to resume, so there is no
+   * sentence to wait for. */
+  function stopSpeech() {
+    // A clip still being fetched counts: it must not start talking afterwards.
+    if (active !== "teacher" && teacherPending !== gen) return;
+    gen++;
+    teacherPending = undefined;
+    silenceTeacher();
+    delete st.teacherWords;
+    // An open question stays unresolved: say the class is waiting for them.
+    if (st.thread) st.waiting = true;
+    emit();
+  }
+
+  /** "Stop and wait for me": the narration or the teacher stops at the end of
+   * the sentence being said and the class waits for the learner, who may
+   * write or say a message. Nothing is sent and nothing times out. */
   function raiseHand() {
     if (destroyed) return;
+    if (st.phase === "check" || st.phase === "review") {
+      stopSpeech();
+      return;
+    }
     if (st.phase === "paused") {
       const source = pausedPhase === "teacher" ? "teacher" : "slide";
       const clip = source === "teacher" ? teacherClip : slideClip;
@@ -642,12 +900,24 @@ export function createPlayer(deps: PlayerDeps): Player {
       openAsking(source, clip, pausedAt);
       return;
     }
+    if (st.phase === "playing" && advanceDue && slideClip) {
+      // The slide has ended and the next one is about to start.
+      clearAuto();
+      advanceDue = false;
+      openAsking("slide", slideClip, slideClip.duration);
+      return;
+    }
+    if (st.phase === "loading") {
+      handWanted = true;
+      return;
+    }
     const source =
       st.phase === "playing" && active === "slide"
         ? "slide"
         : st.phase === "teacher" &&
             active === "teacher" &&
-            teacherClip?.purpose === "question"
+            (teacherClip?.purpose === "question" ||
+              teacherClip?.purpose === "hold")
           ? "teacher"
           : undefined;
     const clip = source === "slide" ? slideClip : teacherClip;
@@ -665,9 +935,13 @@ export function createPlayer(deps: PlayerDeps): Player {
       );
   }
 
+  /** Lowers the hand and resumes. Not while a question is open: the class
+   * waits for the teacher to confirm the learner understood. */
   function cancelHand() {
+    if (st.thread) return;
     if (st.phase === "hand" && hand) {
       clearStop();
+      dropStopWaiters();
       st.phase = hand.source === "slide" ? "playing" : "teacher";
       hand = undefined;
       emit();
@@ -686,10 +960,15 @@ export function createPlayer(deps: PlayerDeps): Player {
   function request(
     kind: "question" | "check",
     learner: string,
-    extra: Pick<TurnRequest, "heard" | "unheard" | "check">,
+    extra: Pick<TurnRequest, "heard" | "unheard" | "check" | "duringCheck">,
   ): TurnRequest {
     const slide = deck.slides[st.slide];
-    const plain = slidePlainText(slide);
+    const plain = slidePlainText(slide, deps.hasPicture);
+    const split = threadStart ?? st.history.length;
+    const thread = st.history
+      .slice(split)
+      .slice(-CLASSROOM_LIMITS.thread)
+      .map((h) => ({ ...h }));
     return {
       kind,
       deck: { title: deck.title },
@@ -702,44 +981,126 @@ export function createPlayer(deps: PlayerDeps): Player {
       learner,
       ...extra,
       history: st.history
+        .slice(0, split)
         .slice(-CLASSROOM_LIMITS.history)
         .map((h) => ({ ...h })),
+      ...(thread.length ? { thread } : {}),
     };
   }
 
-  async function ask(raw: string): Promise<void> {
-    if (destroyed || st.phase !== "asking" || !hand) return;
+  /** Waits until the class is stopped and ready for a message: a playing
+   * slide or a speaking teacher stops at the end of the sentence, a slide or
+   * verdict on its way is waited for. False when the class moved on. */
+  async function reachStop(): Promise<boolean> {
+    for (let n = 0; n < 6; n++) {
+      if (destroyed) return false;
+      const phase = st.phase;
+      if (phase === "asking") return true;
+      if (phase === "finished") return false;
+      if (phase === "check" || phase === "review") {
+        stopSpeech();
+        return true;
+      }
+      if (unsettled()) {
+        await new Promise<void>((wake) => settleWaiters.push(wake));
+        continue;
+      }
+      if (phase !== "hand") {
+        raiseHand();
+        if (st.phase === "asking") return true;
+        if (st.phase !== "hand") return false;
+      }
+      if (!(await new Promise<boolean>((done) => stopWaiters.push(done))))
+        return false;
+    }
+    return false;
+  }
+
+  function ask(raw: string): Promise<boolean> {
+    if (destroyed || st.phase === "finished" || asking)
+      return Promise.resolve(false);
     const text = raw.trim();
-    if (!text || text.length > CLASSROOM_LIMITS.learnerText) return;
-    const h = hand;
+    if (!text || text.length > CLASSROOM_LIMITS.learnerText)
+      return Promise.resolve(false);
+    asking = true;
+    return (async () => {
+      try {
+        // Already stopped: the question goes at once, with no wait.
+        if (st.phase !== "asking" && !(await reachStop())) return false;
+        return await sendQuestion(text);
+      } finally {
+        asking = false;
+      }
+    })();
+  }
+
+  async function sendQuestion(text: string): Promise<boolean> {
+    const inCheck = st.phase === "check" || st.phase === "review";
+    const h = inCheck ? undefined : hand;
+    if (destroyed || (!inCheck && (st.phase !== "asking" || !h))) return false;
+    const slide = deck.slides[st.slide];
     const my = ++gen;
+    const opens = !st.thread;
     const turn = request("question", text, {
-      ...(h.heard ? { heard: h.heard } : {}),
-      ...(h.unheard ? { unheard: h.unheard } : {}),
+      ...(h?.heard ? { heard: h.heard } : {}),
+      ...(h?.unheard ? { unheard: h.unheard } : {}),
+      ...(inCheck && slide.check
+        ? {
+            duringCheck: {
+              prompt: slide.check.prompt,
+              reviewed: st.phase === "review",
+            },
+          }
+        : {}),
     });
+    if (opens) threadStart = st.history.length;
+    st.thread = true;
     st.history.push({ role: "learner", text });
     delete st.error;
+    delete st.waiting;
     delete st.teacherText;
     delete st.teacherWords;
-    st.phase = "teacher";
-    active = undefined;
+    if (!inCheck) {
+      st.phase = "teacher";
+      active = undefined;
+    }
     emit();
     let reply: TeacherReply;
     try {
       reply = await deps.teacher(turn);
     } catch (error) {
-      if (my !== gen) return;
+      if (my !== gen) return true;
       log("teacher-failed", String(error));
       st.history.pop();
+      if (opens) {
+        st.thread = false;
+        threadStart = undefined;
+      }
       st.error = TEACHER_ERROR;
-      st.phase = "asking";
+      if (inCheck) {
+        if (st.thread) st.waiting = true;
+      } else st.phase = "asking";
       emit();
-      return;
+      return false;
     }
-    if (my !== gen) return;
-    hand = undefined;
+    if (my !== gen) return true;
     st.history.push({ role: "teacher", text: reply.text });
-    await speakTeacher(reply.text, "question", reply.resume);
+    const resolved = reply.resolved !== false;
+    if (resolved) {
+      st.thread = false;
+      threadStart = undefined;
+    }
+    if (inCheck) {
+      await speakTeacher(reply.text, "aside");
+      return true;
+    }
+    if (resolved) hand = undefined;
+    await speakTeacher(
+      reply.text,
+      resolved ? "question" : "hold",
+      reply.resume,
+    );
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -758,7 +1119,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   async function answerCheck(
     answer: string | { choice: string },
   ): Promise<void> {
-    if (destroyed || st.phase !== "check") return;
+    if (destroyed || st.phase !== "check" || st.thread) return;
     const slide = deck.slides[st.slide];
     const check = slide.check;
     if (!check) return;
@@ -811,7 +1172,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   }
 
   function skipCheck() {
-    if (destroyed || st.phase !== "check") return;
+    if (destroyed || st.phase !== "check" || st.thread) return;
     const slide = deck.slides[st.slide];
     if (!slide.check) return;
     gen++;
@@ -831,7 +1192,7 @@ export function createPlayer(deps: PlayerDeps): Player {
   }
 
   function continueAfterCheck() {
-    if (destroyed || st.phase !== "review") return;
+    if (destroyed || st.phase !== "review" || st.thread) return;
     gen++;
     silenceTeacher();
     delete st.teacherText;
@@ -878,17 +1239,65 @@ export function createPlayer(deps: PlayerDeps): Player {
   }
 
   async function next(): Promise<void> {
-    if (destroyed || st.phase === "finished") return;
+    if (destroyed || st.phase === "finished" || st.thread) return;
     const slide = deck.slides[st.slide];
     if (slide?.check && st.checks[slide.id] === undefined)
       st.checks[slide.id] = "skipped";
     await advance();
   }
 
+  /** Swaps the silent copy back for the real narration kept at mute time.
+   * Returns true when it took over (and emitted). */
+  function restoreVoice(): boolean {
+    const real = mutedReal;
+    const silent = slideClip;
+    if (
+      !real ||
+      real.slide !== st.slide ||
+      !silent ||
+      silent.url !== undefined ||
+      destroyed
+    )
+      return false;
+    mutedReal = undefined;
+    const map = (t: number) => mapTime(silent.words, real.clip.words, t);
+    if (slideResume !== undefined) slideResume = map(slideResume);
+    slideClip = real.clip;
+    durations[st.slide] = real.clip.duration;
+    loaded = undefined;
+    if (st.phase === "playing" && active === "slide") {
+      const t = map(speaker.time());
+      speaker.pause();
+      clearTick();
+      resumeSlide(t);
+    } else if (
+      st.phase === "playing" &&
+      active === undefined &&
+      reloading !== undefined
+    ) {
+      // The silent clip is still loading: drop that load and start the real
+      // clip where the silent one was going to.
+      const t = map(reloading);
+      reloading = undefined;
+      gen++;
+      resumeSlide(t);
+    } else if (st.phase === "paused" && pausedPhase === "playing") {
+      pausedAt = map(pausedAt);
+      st.time = pausedAt;
+      update(pausedAt);
+      emit();
+    } else {
+      // Mid-teacher or in a check: the slide reloads when it next plays.
+      emit();
+    }
+    return true;
+  }
+
   function setMuted(value: boolean) {
     if (destroyed || muted === value) return;
     muted = value;
     st.muted = value;
+    if (!value && restoreVoice()) return;
     if (
       value &&
       st.phase === "playing" &&
@@ -902,6 +1311,11 @@ export function createPlayer(deps: PlayerDeps): Player {
     } else emit();
   }
 
+  // Warm the first two slides' narration as soon as the deck arrives, so
+  // pressing play does not wait for a cold synthesis.
+  prefetch(st.slide);
+  prefetch(st.slide + 1);
+
   return {
     start: () => goTo(deps.startSlide ?? 0),
     pause,
@@ -913,6 +1327,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     next,
     back: () => goTo(st.slide - 1),
     goTo,
+    seek,
     setMuted,
     raiseHand,
     ask,
@@ -924,6 +1339,8 @@ export function createPlayer(deps: PlayerDeps): Player {
       if (destroyed) return;
       destroyed = true;
       gen++;
+      dropStopWaiters();
+      for (const wake of settleWaiters.splice(0)) wake();
       clearTick();
       clearStop();
       clearAuto();

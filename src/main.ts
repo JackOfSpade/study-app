@@ -22,10 +22,8 @@ import { resumableAssessments, resumableTutorRequest } from "./resume-work";
 import { mountBugReport } from "./bug-report";
 import {
   activateCareerFocus,
-  careerProfileSummary,
   focusOf,
   savedCareerFocus,
-  type CareerFocus,
 } from "./career-profile";
 import { connectionSteps } from "./connection-steps";
 import { initialStudy, syncLearningView } from "./curriculum";
@@ -99,6 +97,7 @@ import {
 import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
 import { createIntake } from "./classroom-intake";
 import { createKnowBlocks } from "./classroom-intake-view";
+import { topicQuestion } from "./topic-questions";
 import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
 import { eligible as eligibleContract } from "./curriculum";
@@ -451,7 +450,6 @@ function openPanel(id: string, focus: string) {
   $("#menu-panels").hidden = false;
   $("#menu-panel-header").hidden = false;
   $(`#${id}`).hidden = false;
-  if (id === "settings") renderCareerControls();
   panelToggle(id).setAttribute("aria-expanded", "true");
   const menu = $<HTMLDialogElement>("#menu");
   menu.dataset.panel = id;
@@ -517,26 +515,6 @@ $("#save-button").onclick = async () => {
     saveError ||
     "Progress saved locally. Export a backup from Settings to move between browsers.";
 };
-function renderCareerControls() {
-  const profile = careerProfileSummary(roadmap, studyRecord.study);
-  for (const id of ["career-focus", "settings-career-focus"])
-    $<HTMLSelectElement>(`#${id}`).value = profile.focus;
-  const text = `${profile.label}: ${profile.active.passed}/${profile.active.required} required depth checkpoints. Full original scope: ${profile.full.passed}/${profile.full.required}. The role profile requires ${profile.core} core PE objectives through D3; reference and optional topics do not gate advancement. Python interview fundamentals stay unchanged. Existing questions and learning evidence are preserved.`;
-  setText("#career-focus-summary", text);
-  setText("#settings-career-summary", text);
-}
-for (const id of ["career-focus", "settings-career-focus"])
-  $(`#${id}`).onchange = () => {
-    activateCareerFocus(
-      roadmap,
-      studyRecord.study,
-      $<HTMLSelectElement>(`#${id}`).value as CareerFocus,
-    );
-    syncLearningView(studyRecord.study);
-    renderCareerControls();
-    void persist();
-    if (!$("#inspector").hidden) renderInspector();
-  };
 const renderInspector = createInspector({
   studyRecord: () => studyRecord,
   get roadmap() {
@@ -548,7 +526,6 @@ const renderInspector = createInspector({
   persist,
   persistOrThrow,
   saveError: () => saveError,
-  renderCareerControls,
 });
 $("#curriculum-button").onclick = () => {
   openPanel("inspector", "#inspector-title");
@@ -572,7 +549,7 @@ $("#display-scale").oninput = () => {
 $("#display-scale").onchange = () => void persist();
 $("#settings-toggle").onclick = () => {
   syncDisplayScale();
-  if ($("#settings").hidden) openPanel("settings", "#settings-career-focus");
+  if ($("#settings").hidden) openPanel("settings", "#display-scale");
   else closePanel("settings");
   $("#bridge-detail").textContent = status().detail;
 };
@@ -811,12 +788,9 @@ function refreshKnow() {
       // Keep the know block current while the learner writes.
       const list = document.querySelector<HTMLElement>("#rate-topics-list");
       const topic = topicByKey(pendingIntake);
-      const control = list?.querySelector<HTMLElement>(
-        ".rate-topics-row > div",
-      );
-      if (list && topic && control) {
+      if (list && topic) {
         const focus = know.capture(list);
-        control.innerHTML = know.html(pendingIntake, "dialog");
+        list.innerHTML = know.html(pendingIntake, "dialog");
         know.restore(list, focus);
       }
       return;
@@ -829,7 +803,8 @@ function refreshKnow() {
   }
 }
 /** Whether a settled intake dialog goes on to Start next (it was opened by
- * Start next) or only closes (opened from the home's "Tell the tutor"). */
+ * Start next) or only closes (opened from the home's "Update what you know
+ * about this topic"). */
 let intakeContinues = true;
 const know = createKnowBlocks(
   {
@@ -844,6 +819,10 @@ const know = createKnowBlocks(
     answer: (key, text) => {
       const topic = topicByKey(key);
       if (topic) void intake.answer(topic, text);
+    },
+    markNew: (key) => {
+      const topic = topicByKey(key);
+      if (topic) void intake.submit(topic, NEW_TO_TOPIC);
     },
   },
   refreshKnow,
@@ -1000,25 +979,11 @@ function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   $("#rate-topics-close").hidden = continues;
   pendingIntake = key;
   pendingIntakeTopic = topic;
-  setText(
-    "#rate-topics-title",
-    `Tell the tutor what you know about ${topic.name}`,
-  );
+  const question = topicQuestion(key, topic.name);
+  setText("#rate-topics-title", question.ask);
+  setText("#rate-topics-detail", question.detail);
   const list = $("#rate-topics-list");
-  list.replaceChildren();
-  const block = document.createElement("div");
-  block.className = "rate-topics-row";
-  const control = document.createElement("div");
-  control.innerHTML = know.html(key, "dialog");
-  const newButton = document.createElement("button");
-  newButton.type = "button";
-  newButton.id = "rate-topics-new";
-  newButton.textContent = "Or say you're new to it";
-  newButton.onclick = () => {
-    void intake.submit(topic, NEW_TO_TOPIC);
-  };
-  block.append(control, newButton);
-  list.append(block);
+  list.innerHTML = know.html(key, "dialog");
   const dialog = $<HTMLDialogElement>("#rate-topics");
   if (!dialog.open) dialog.showModal();
 }

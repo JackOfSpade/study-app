@@ -12,9 +12,12 @@
  * Nothing here touches the learner's saved record: answers go out through the
  * caller's `onResponse` and nowhere else.
  */
+import type { PhotoBlock } from "../scripts/lib/classroom-schema.mjs";
 import { applyChange, expandBoxes } from "../scripts/lib/board-schema.mjs";
 import type { BoardChange } from "../scripts/lib/board-schema.mjs";
 import { LESSON_ID, lessonBlockKey } from "../scripts/lib/lesson-schema.mjs";
+import { parseSvg, svgText } from "../scripts/lib/svg-safe.mjs";
+import type { SvgNode } from "../scripts/lib/svg-safe.mjs";
 import { boardSvg, boardTextVersion } from "./board-figure";
 import { setNodeText } from "./dom";
 import {
@@ -22,6 +25,7 @@ import {
   rich,
   codePanel,
   n,
+  s,
   pointerText,
   prepareSteps,
   stepCount,
@@ -42,12 +46,12 @@ export const LESSON_NOTICE =
 // ---------------------------------------------------------------------------
 
 export const HTML_TAGS: ReadonlySet<string> = new Set(
-  "div section article header p h2 h3 ul ol li pre code span button details summary table thead tbody tr th td textarea label figure figcaption nav".split(
+  "div section article header p h2 h3 ul ol li pre code span button details summary table thead tbody tr th td textarea label figure figcaption nav img".split(
     " ",
   ),
 );
 export const SVG_TAGS: ReadonlySet<string> = new Set(
-  "svg g rect line path text title desc defs marker circle ellipse polygon polyline".split(
+  "svg g rect line path text title desc defs marker circle ellipse polygon polyline tspan linearGradient stop".split(
     " ",
   ),
 );
@@ -60,9 +64,12 @@ const HTML_ATTRS = new Set([
   "name",
   "value",
   "scope",
+  "src",
+  "alt",
+  "decoding",
 ]);
 export const SVG_ATTRS: ReadonlySet<string> = new Set(
-  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end marker-start rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits fill stroke stroke-width stroke-dasharray opacity font-size font-weight".split(
+  "x y x1 y1 x2 y2 width height d viewBox points transform marker-end marker-start rx ry cx cy r text-anchor dominant-baseline markerWidth markerHeight refX refY orient markerUnits fill stroke stroke-width stroke-dasharray opacity font-size font-weight stroke-linecap stroke-linejoin fill-opacity stroke-opacity font-family marker-mid offset stop-color stop-opacity gradientUnits preserveAspectRatio dx dy rotate".split(
     " ",
   ),
 );
@@ -85,6 +92,8 @@ export const PROSE_CLASSES: readonly string[] = [
 ];
 /** Letters, digits, space, and the punctuation of ids, numbers, paths and url(#id). */
 const VALUE_CHARS = /^[\w\s.,:#()/%-]*$/;
+/** An image source is an object URL the app made for a stored picture. */
+const PICTURE_URL = /^blob:https?:\/\/[\w.:-]+\/[\w-]+$/;
 const ID_LIKE = /^[A-Za-z][\w-]*$/;
 const PROSE_TAGS = new Set("p br strong em code pre ul ol li h4".split(" "));
 
@@ -124,14 +133,26 @@ function assertAttr(
     (svg ? SVG_ATTRS.has(name) : HTML_ATTRS.has(name));
   if (!allowed || /^on/i.test(name))
     throw new Error(`Lesson attribute not allowed: ${name}`);
+  if (
+    (name === "src" || name === "alt" || name === "decoding") &&
+    (svg || tag !== "img")
+  )
+    throw new Error(`Lesson attribute ${name} is only for images`);
   if (typeof value !== "string")
     throw new Error(`Lesson attribute ${name} is not text`);
   if (/javascript:/i.test(value) || value.includes("<"))
     throw new Error(`Lesson attribute ${name} holds a script or markup`);
-  if (!VALUE_CHARS.test(value))
+  // An image's alt is the block's own plain text: any characters but markup.
+  if (tag === "img" && name === "alt") {
+    if (value.length > 240) throw new Error("Lesson image alt is too long");
+  } else if (!VALUE_CHARS.test(value))
     throw new Error(
       `Lesson attribute ${name} holds characters that are not allowed`,
     );
+  if (name === "src" && !PICTURE_URL.test(value))
+    throw new Error("Lesson image source must be a picture the app made");
+  if (name === "decoding" && value !== "async")
+    throw new Error("Lesson image decoding not allowed");
   if (name === "value" && tag !== "button")
     throw new Error("Lesson attribute value is only for buttons");
   if (name === "role" && !ROLES.has(value))
@@ -241,6 +262,96 @@ function boardFigure(
       ],
     },
   );
+}
+
+/** An id as an attribute value the renderer accepts, made unique per figure so
+ * two figures on one page can both define a marker called "arrow". */
+const svgId = (uid: string, id: string) =>
+  `${uid}-${id.replace(/[^\w-]/g, "_")}`;
+
+/** One parsed SVG element as a lesson node. Strings inside text and tspan keep
+ * their order by becoming tspans when an element also holds elements. */
+function svgNodeTree(node: SvgNode, uid: string): LessonNode {
+  const attrs: Record<string, string> = {};
+  for (const [name, value] of Object.entries(node.attrs)) {
+    if (name === "xmlns") continue;
+    attrs[name] =
+      name === "id"
+        ? svgId(uid, value)
+        : value.replace(
+            /url\(\s*#([^)\s]*)\s*\)/g,
+            (_m, id: string) => `url(#${svgId(uid, id)})`,
+          );
+  }
+  const textual = node.children.every((child) => typeof child === "string");
+  if (textual) {
+    const text = node.children.join("");
+    return text === "" ? s(node.tag, attrs) : s(node.tag, attrs, { text });
+  }
+  const children: LessonNode[] = [];
+  for (const child of node.children)
+    children.push(
+      typeof child === "string"
+        ? s("tspan", {}, { text: child })
+        : svgNodeTree(child, uid),
+    );
+  return s(node.tag, attrs, { children });
+}
+
+/** A free-form svg figure in the lesson figure wrapper, built node by node
+ * from the parsed subset (never as markup). A pending block, or one whose svg
+ * does not parse or pass the renderer's checks, draws nothing. */
+function svgFigure(block: BlockOf<"svg">, uid: string): LessonNode | undefined {
+  const root = block.svg === undefined ? null : parseSvg(block.svg);
+  if (root === null) return undefined;
+  // Model ids start with a letter, so the double hyphen cannot collide.
+  const titleId = `${uid}--title`;
+  const keep: Record<string, string> = {};
+  for (const name of ["viewBox", "preserveAspectRatio"])
+    if (root.attrs[name] !== undefined) keep[name] = root.attrs[name];
+  const inner = root.children
+    .filter((child) => typeof child !== "string" && child.tag !== "title")
+    .map((child) => svgNodeTree(child as SvgNode, uid));
+  const drawing = s(
+    "svg",
+    {
+      ...keep,
+      class: "lesson-svg",
+      role: "img",
+      "aria-labelledby": titleId,
+    },
+    { children: [s("title", { id: titleId }, { text: block.alt }), ...inner] },
+  );
+  const words = svgText(block.svg as string);
+  const figure = n(
+    "figure",
+    { class: "lesson-figure lesson-svg-figure" },
+    {
+      children: [
+        n(
+          "div",
+          { class: "lesson-figure-body", tabindex: "0" },
+          { children: [drawing] },
+        ),
+        n("figcaption", {}, rich(block.caption || block.alt)),
+        ...(words
+          ? [
+              n(
+                "p",
+                { class: "lesson-svg-text" },
+                { text: `${block.alt} Text in the figure: ${words}` },
+              ),
+            ]
+          : []),
+      ],
+    },
+  );
+  try {
+    assertSafeTree(figure);
+  } catch {
+    return undefined;
+  }
+  return figure;
 }
 
 const hiddenIf = (hide: boolean): Record<string, string> =>
@@ -409,19 +520,66 @@ function recallNode(
   );
 }
 
+/** Where the renderer finds a stored picture's object URL by picture id. */
+export type PictureUrl = (id: string) => string | undefined;
+
+/** A photo found for the class: the picture, an optional caption and its
+ * credit. A photo with no picture or no URL draws nothing. */
+export function photoFigure(
+  block: PhotoBlock,
+  pictureUrl: PictureUrl | undefined,
+): LessonNode | undefined {
+  const picture = block.picture;
+  const src = picture ? pictureUrl?.(picture.id) : undefined;
+  if (!picture || !src) return undefined;
+  const kids: LessonNode[] = [
+    n(
+      "div",
+      { class: "lesson-figure-body", tabindex: "0" },
+      {
+        children: [
+          n("img", {
+            class: "lesson-photo-img",
+            src,
+            alt: block.alt,
+            decoding: "async",
+          }),
+        ],
+      },
+    ),
+  ];
+  if (block.caption) kids.push(n("figcaption", {}, rich(block.caption)));
+  if (picture.credit)
+    kids.push(
+      n(
+        "p",
+        { class: "lesson-photo-credit" },
+        { text: `Photo: ${picture.credit}` },
+      ),
+    );
+  return n(
+    "figure",
+    { class: "lesson-figure lesson-photo" },
+    { children: kids },
+  );
+}
+
 interface Place {
   section: number;
   block: number;
 }
 
 function blockNode(
-  block: LessonBlock,
+  block: LessonBlock | PhotoBlock,
   at: Place,
   key: string,
   responses: Record<string, string>,
+  pictureUrl?: PictureUrl,
 ): LessonNode | undefined {
   const uid = `lesson-b-${at.section}-${at.block}`;
   switch (block.kind) {
+    case "photo":
+      return photoFigure(block, pictureUrl);
     case "prose":
       return n(
         "div",
@@ -512,6 +670,8 @@ function blockNode(
     }
     case "board":
       return boardFigure(block.alt, block.caption, block.change, uid);
+    case "svg":
+      return svgFigure(block, uid);
     case "diagram": {
       // A figure saved before board blocks: the same boxes, drawn as a board.
       const elements = expandBoxes({
@@ -920,6 +1080,9 @@ export function mountLesson(
 
 export interface MountedBlocks {
   elements: HTMLElement[];
+  /** Moves block `blockIndex`'s step-through figure to `frame` (clamped); a
+   * no-op for blocks that are not steps figures. */
+  goStep?(blockIndex: number, frame: number): void;
   destroy(): void;
 }
 
@@ -928,8 +1091,13 @@ export interface MountedBlocks {
  * figures work as in a lesson; predict and recall are not used in slides. */
 export function mountBlocks(
   container: HTMLElement,
-  blocks: LessonBlock[],
-  options: { reducedMotion(): boolean; uid: string },
+  blocks: (LessonBlock | PhotoBlock)[],
+  options: {
+    reducedMotion(): boolean;
+    uid: string;
+    /** Finds the object URL of a stored picture by its id. */
+    pictureUrl?: PictureUrl;
+  },
 ): MountedBlocks {
   const actions = new Map<Element, LessonNode>();
   const steps = new Map<Element, StepsView>();
@@ -940,6 +1108,7 @@ export function mountBlocks(
       { section: 0, block: i },
       lessonBlockKey(options.uid, i),
       {},
+      options.pictureUrl,
     ),
   );
   for (const tree of trees) if (tree) assertSafeTree(tree);
@@ -996,6 +1165,11 @@ export function mountBlocks(
 
   return {
     elements,
+    goStep(blockIndex, frame) {
+      const figure = elements[blockIndex]?.querySelector("figure.lesson-steps");
+      const view = figure ? steps.get(figure) : undefined;
+      if (view && Number.isFinite(frame)) view.go(Math.trunc(frame));
+    },
     destroy() {
       container.removeEventListener("click", onClick);
       container.removeEventListener("keydown", onKey);

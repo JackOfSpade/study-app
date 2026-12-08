@@ -1,7 +1,7 @@
 /**
- * The "What you know" block: a free-text note about a topic, what the tutor
+ * The "what you know" block: a free-text note about a topic, what the reader
  * made of it, and the controls around it. It is drawn into the skill map's
- * topic panel and into the "Tell the tutor what you know" dialog. Both are
+ * topic panel and into the topic question dialog (src/topic-questions.ts). Both are
  * re-rendered whenever the record changes, so half-typed text, the focused
  * control and the caret live here in memory and are put back after a render.
  */
@@ -17,8 +17,10 @@ export interface KnowHost {
   canRead(): boolean;
   submit(key: string, text: string): void;
   retry(key: string): void;
-  /** An answer to the tutor's follow-up; undefined skips the question. */
+  /** An answer to the follow-up question; undefined skips the question. */
   answer(key: string, text: string | undefined): void;
+  /** "This is all new to me", offered beside Continue in the dialog scope. */
+  markNew?(key: string): void;
 }
 
 export interface KnowFocus {
@@ -27,10 +29,12 @@ export interface KnowFocus {
   end: number | null;
 }
 
-export const NOTE_LABEL =
-  "Tell the tutor what you already know about this topic, and what you don't";
-export const NOTE_PLACEHOLDER =
-  "e.g. I know what a binary tree is, but not how to sort one.";
+/** Where a block is the topic question dialog, whose title and detail
+ * paragraph name its note box instead of a visible label. */
+const DIALOG_SCOPE = "dialog";
+
+const PANEL_NOTE_LABEL =
+  "What do you already know about this topic, and what don't you?";
 
 const NOTE_MAX = 2000;
 
@@ -42,14 +46,21 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
 
   const ctl = (key: string, field: string) => `${key}|${field}`;
 
+  /** A visible label, or none when the box is named by the dialog's text. */
   function textbox(
     scope: string,
     key: string,
     field: "note" | "answer",
-    label: string,
+    label?: string,
   ) {
     const id = `know-${scope}-${field}-${key.replace(/[^A-Za-z0-9_-]/g, "_")}`;
-    return `<label class="know-label" for="${esc(id)}">${esc(label)}</label><textarea id="${esc(id)}" class="know-text" rows="3" maxlength="${NOTE_MAX}" data-know-ctl="${esc(ctl(key, field))}" data-know-draft="${esc(ctl(key, field))}"${field === "note" ? ` placeholder="${esc(NOTE_PLACEHOLDER)}"` : ""}></textarea>`;
+    const name = label
+      ? `<label class="know-label" for="${esc(id)}">${esc(label)}</label>`
+      : "";
+    const named = label
+      ? ""
+      : ` aria-labelledby="rate-topics-title rate-topics-detail"`;
+    return `${name}<textarea id="${esc(id)}" class="know-text" rows="3" maxlength="${NOTE_MAX}"${named} data-know-ctl="${esc(ctl(key, field))}" data-know-draft="${esc(ctl(key, field))}"></textarea>`;
   }
 
   const action = (key: string, field: string, label: string, cls = "") =>
@@ -59,7 +70,7 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
   function html(key: string, scope: string): string {
     const note = host.notes()[key];
     const legacy = host.ratings()[key];
-    const parts: string[] = [`<span class="study-label">What you know</span>`];
+    const parts: string[] = [];
     const status = (text: string) =>
       `<p class="know-status" role="status" aria-live="polite" tabindex="-1" data-know-ctl="${esc(ctl(key, "status"))}">${esc(text)}</p>`;
     if (!note || adding.has(key)) {
@@ -67,9 +78,20 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
         parts.push(
           `<p class="know-legacy">Earlier you rated this: ${esc(RATING_LABELS[legacy.rating])}</p>`,
         );
-      parts.push(textbox(scope, key, "note", NOTE_LABEL));
       parts.push(
-        `<div class="know-row">${action(key, "save", "Save")}${note ? action(key, "cancel", "Cancel", "quiet") : ""}</div>`,
+        textbox(
+          scope,
+          key,
+          "note",
+          scope === DIALOG_SCOPE ? undefined : PANEL_NOTE_LABEL,
+        ),
+      );
+      const brandNew =
+        !note && scope === DIALOG_SCOPE && host.markNew
+          ? `<button type="button" id="rate-topics-new" class="know-button quiet" data-know-act="new" data-know-key="${esc(key)}">This is all new to me</button>`
+          : "";
+      parts.push(
+        `<div class="know-row">${action(key, "save", "Continue")}${brandNew}${note ? action(key, "cancel", "Cancel", "quiet") : ""}</div>`,
       );
       if (!host.canRead() && !note) parts.push(status(NO_INTAKE_CAPABILITY));
       else parts.push(status(""));
@@ -77,11 +99,9 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
     }
     const profile = note.profile;
     if (note.state === "pending") {
-      parts.push(status("The tutor is reading your note…"));
+      parts.push(status("Reading your answer…"));
     } else if (note.state === "failed") {
-      parts.push(
-        status("Your note is saved, but the tutor couldn't read it yet."),
-      );
+      parts.push(status("Your answer is saved, but it couldn't be read yet."));
       parts.push(
         `<div class="know-row">${action(key, "retry", "Retry")}</div>`,
       );
@@ -93,14 +113,14 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
     } else if (!host.canRead()) {
       parts.push(status(NO_INTAKE_CAPABILITY));
     } else {
-      parts.push(status("The tutor hasn't read your note yet."));
+      parts.push(status("Your answer hasn't been read yet."));
       parts.push(
         `<div class="know-row">${action(key, "retry", "Retry")}</div>`,
       );
     }
     const words = note.conversation.filter((t) => t.role === "learner");
     parts.push(
-      `<details class="know-words"><summary>What you told the tutor</summary>${words
+      `<details class="know-words"><summary>What you wrote</summary>${words
         .map((t) => `<p>${esc(t.text)}</p>`)
         .join("")}</details>`,
     );
@@ -206,6 +226,10 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
           focusCtl(container, ctl(key, "status"));
           return;
         }
+        case "new":
+          drafts.delete(ctl(key, "note"));
+          host.markNew?.(key);
+          return;
         case "more":
           adding.add(key);
           refresh();

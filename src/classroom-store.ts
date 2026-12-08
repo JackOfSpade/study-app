@@ -5,6 +5,7 @@
  * invalid row reads as missing and is left in place, never thrown on.
  */
 import type { ClassroomDeck } from "../scripts/lib/classroom-schema.mjs";
+import { PICTURE_ID, PICTURE_TYPES } from "../scripts/lib/classroom-schema.mjs";
 import {
   isRating,
   type CheckVerdict,
@@ -32,7 +33,8 @@ const DECKS = "decks",
   METHODS = "methods",
   SHEETS = "sheets",
   LEARNER = "learner",
-  DETOURS = "detours";
+  DETOURS = "detours",
+  PICTURES = "pictures";
 
 type ValidateDeck = (deck: unknown) => ClassroomDeck | undefined;
 
@@ -331,13 +333,57 @@ export function validStyleRecord(value: unknown): StyleRecord | undefined {
   };
 }
 
+/** The bytes of a class photo are kept at most this large. */
+export const PICTURE_MAX_BYTES = 8 * 1024 * 1024;
+
+/** One stored photo: the bytes of a picture a class asked for, kept apart
+ * from the deck (the deck holds only the picture's id). */
+export interface PictureRow {
+  key: string;
+  deckKey: string;
+  mediaType: (typeof PICTURE_TYPES)[number];
+  blob: Blob;
+  bytes: number;
+  createdAt: string;
+}
+
+/** A stored photo row, or undefined when it is not sound. */
+export function validPictureRow(value: unknown): PictureRow | undefined {
+  if (!isRecord(value)) return undefined;
+  const { key, deckKey, mediaType, blob, bytes, createdAt } = value;
+  if (
+    typeof key !== "string" ||
+    !PICTURE_ID.test(key) ||
+    !str(deckKey, LIMITS.key, 1) ||
+    typeof mediaType !== "string" ||
+    !(PICTURE_TYPES as readonly string[]).includes(mediaType) ||
+    typeof Blob === "undefined" ||
+    !(blob instanceof Blob) ||
+    !count(bytes, PICTURE_MAX_BYTES) ||
+    bytes < 1 ||
+    blob.size !== bytes ||
+    blob.type !== mediaType ||
+    !str(createdAt, 40, 1)
+  )
+    return undefined;
+  return {
+    key,
+    deckKey,
+    mediaType: mediaType as PictureRow["mediaType"],
+    blob,
+    bytes,
+    createdAt,
+  };
+}
+
 /** The current database: decks and ratings (version 1), notes (version 2),
  * the method history and cheat sheets (version 3), the learner's background
- * and description (version 4), and the detour log (version 5). An upgrade
- * only creates the stores that are missing, so every earlier row is kept. */
+ * and description (version 4), the detour log (version 5), and class photos
+ * (version 6). An upgrade only creates the stores that are missing, so every
+ * earlier row is kept. */
 function openDb(idb: Pick<IDBFactory, "open">) {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = idb.open(CLASSROOM_DB, 5);
+    const req = idb.open(CLASSROOM_DB, 6);
     let failed = false;
     const fail = (error: unknown) => {
       failed = true;
@@ -356,6 +402,10 @@ function openDb(idb: Pick<IDBFactory, "open">) {
       ])
         if (!db.objectStoreNames.contains(name))
           db.createObjectStore(name, { keyPath: "key" });
+      if (!db.objectStoreNames.contains(PICTURES)) {
+        const store = db.createObjectStore(PICTURES, { keyPath: "key" });
+        store?.createIndex?.("deckKey", "deckKey");
+      }
     };
     req.onsuccess = () => {
       const db = req.result;
@@ -525,6 +575,64 @@ export function createClassroomStore(
     },
     async removeDeck(key: string): Promise<void> {
       await deleteRow(DECKS, key);
+      await this.deletePicturesFor(key);
+    },
+    /** Keeps the bytes of one class photo. */
+    async savePicture(
+      id: string,
+      deckKey: string,
+      mediaType: PictureRow["mediaType"],
+      blob: Blob,
+    ): Promise<void> {
+      const row: PictureRow = {
+        key: id,
+        deckKey,
+        mediaType,
+        blob,
+        bytes: blob.size,
+        createdAt: now(),
+      };
+      if (!validPictureRow(row)) throw Error("The picture is not valid.");
+      await putRow(PICTURES, id, row);
+    },
+    /** The photos stored under these ids. A missing or unsound row is left
+     * out and left in place. */
+    async loadPictures(ids: string[]): Promise<Map<string, Blob>> {
+      const out = new Map<string, Blob>();
+      for (const id of new Set(ids)) {
+        if (!PICTURE_ID.test(id)) continue;
+        const row = validPictureRow(await getRow(PICTURES, id));
+        if (row) out.set(id, row.blob);
+      }
+      return out;
+    },
+    /** Deletes one photo by id; a missing one is not an error. */
+    async deletePicture(id: string): Promise<void> {
+      if (PICTURE_ID.test(id)) await deleteRow(PICTURES, id);
+    },
+    /** Deletes the photos of a class, except the ids in `keep`. */
+    async deletePicturesFor(
+      deckKey: string,
+      keep: Iterable<string> = [],
+    ): Promise<void> {
+      const kept = new Set(keep);
+      const rows = await transact<unknown[]>(
+        PICTURES,
+        "readonly",
+        (store, collect) => {
+          const req = store.getAll();
+          req.onsuccess = () => collect(req.result as unknown[]);
+        },
+        [],
+      );
+      for (const row of rows)
+        if (
+          isRecord(row) &&
+          row.deckKey === deckKey &&
+          typeof row.key === "string" &&
+          !kept.has(row.key)
+        )
+          await deleteRow(PICTURES, row.key);
     },
     /** Every teaching method used in decks generated for a topic, oldest
      * first. Empty when none is recorded. */

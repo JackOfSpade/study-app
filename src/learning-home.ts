@@ -94,7 +94,7 @@ function homeHtml(
         : "";
   const know =
     current?.kind === "topic" && route
-      ? `<button type="button" class="learning-know" data-know-topic="${esc(current.key)}">Tell the tutor what you know about it</button>`
+      ? `<button type="button" class="learning-know" data-know-topic="${esc(current.key)}">Update what you know about this topic</button>`
       : "";
   const attention = overview.steps.filter(
     (s) => s.kind === "topic" && s.status === "done" && (s.gap || s.reviewDue),

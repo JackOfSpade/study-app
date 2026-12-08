@@ -16,17 +16,22 @@ import {
   lessonText,
   normalizeLessonBlock,
 } from "./lesson-schema.mjs";
+import { applyChange, changeWithout, lintBoard } from "./board-schema.mjs";
 
 export const CLASSROOM_LIMITS = Object.freeze({
   detours: 3,
   bytes: 64_000,
   slides: Object.freeze([3, 14]),
   blocksPerSlide: 6,
+  /** The most characters a prose or callout block may hold: a label, not a sentence. */
+  labelChars: 80,
   script: Object.freeze([40, 1800]),
   checks: Object.freeze([2, 5]),
   turnText: 1500,
   learnerText: 2000,
   history: 6,
+  /** The most turns of one open question the teacher is shown. */
+  thread: 24,
 });
 
 /** The teaching methods a class may declare in `deck.methods`. */
@@ -49,9 +54,33 @@ export const SLIDE_BLOCK_KINDS = Object.freeze([
   "callout",
   "code",
   "board",
+  "svg",
   "table",
   "steps",
+  "photo",
 ]);
+
+/** The most photo blocks one class may carry. */
+export const PHOTO_MAX = 2;
+/** The longest text of one other block that a photo request carries. */
+export const PHOTO_BLOCK_TEXT_MAX = 2500;
+/** The id of a stored photo: `pic-` and 32 lowercase hex digits. */
+export const PICTURE_ID = /^pic-[a-f0-9]{32}$/;
+/** The media types a stored photo may have. */
+export const PICTURE_TYPES = Object.freeze([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+/** The photo block's line of the format. The deck author only asks for a
+ * photo; a separate pass finds it, so the author never writes a picture. */
+const PHOTO_LINE = `{"kind":"photo","alt":string 1-240 saying what the photo shows,"search":string 1-100 of plain words to search an image library for (2 to 6 words, no names of people),"shows":string 1-400 saying what the photo must show,"caption"?:string up to 160} A real photograph of a real thing (a physical object, place, machine, hardware, historic artefact or real-world scene), found by a separate step from "search" and "shows". At most ${PHOTO_MAX} per class. Never for anything with numbers, labels, structure or steps (use a board, table, steps or svg figure), never for identifiable people, logos, screenshots or text. The class must make sense if the photo is missing: the narration never depends on it. Never write a "picture" key.`;
+
+/** The svg figure's line of the format. The deck author names what the figure
+ * should show; a separate drawing pass writes the markup later, so the author
+ * never writes `svg` itself. */
+const SVG_LINE = `{"kind":"svg","alt":string 1-240 saying what the picture shows,"caption"?:string up to 160,"shows":string 1-400 saying what the figure must show: its parts, labels, numbers and how they relate} A free-form figure for what the board and table cannot draw (a chart, a map, anatomy, physics, a timeline). Prefer a board figure when it can show the idea. A separate step draws it from "shows" afterwards, so never write an "svg" key or any SVG markup here.`;
 
 const FORMAT_END = "Every string is plain text";
 /** LESSON_FORMAT's lines for the slide block kinds only (a board's change
@@ -67,6 +96,7 @@ function blockLines() {
     else if (kind === undefined) continue;
     if (kind !== undefined && SLIDE_BLOCK_KINDS.includes(kind)) out.push(line);
   }
+  out.push(SVG_LINE, PHOTO_LINE);
   return out;
 }
 
@@ -74,12 +104,14 @@ function blockLines() {
  * the prompt and the validator cannot drift apart. */
 export const CLASSROOM_FORMAT = [
   `The class is one JSON object: {"v":1,"title":string 3-100 characters,"summary":string up to 300,"minutes":integer 3-25,"methods":[1-6 distinct teaching methods you used, each one of ${CLASSROOM_METHODS.join(", ")}; the app adds every slide method to it],"reteach"?:[1-3 distinct methods from the same list: the methods the slides that explain the stuck points use; required exactly when payload.attemptRecord has stuck points, and never a method in payload.methodsTried],"detours"?:[at most ${CLASSROOM_LIMITS.detours} of {"topic":the key from payload.pathTopics of the earlier topic the skill belongs to,"skill":string 1-200 naming the skill,"slide":the id of the slide that teaches it}: every missing earlier skill the class teaches as a short detour, one entry per topic; never the class's own topic; omit it when there is no detour or no payload.pathTopics],"slides":[${CLASSROOM_LIMITS.slides[0]}-${CLASSROOM_LIMITS.slides[1]} slides]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
-  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide may have no blocks (a title slide).`,
+  `A slide is {"id":string,"title":string 1-80,"blocks":[0-${CLASSROOM_LIMITS.blocksPerSlide} blocks, each a code, board, svg, photo, table or steps figure, or a short label],"script":string,"method"?:the one teaching method the slide is built around, one of the methods above; required on every slide except the first and the last,"check"?:a check}. A slide id is lowercase letters, digits and hyphens, starts with a letter, at most 32 characters, unique in the class (for example "intro", "worked-example"). A slide whose idea has no code or figure has no blocks and shows only its title. The first slide is title-only: it has no blocks, and the agenda is spoken in its script.`,
+  `A slide is for code (hard to follow when only spoken) and for figures that show a concept (board, table, steps, a free-form svg, or at most ${PHOTO_MAX} real photographs). Never put a sentence of explanation, an agenda, a summary or anything the narration says on the slide: say it in the script. A prose or callout block is only a short label or key term of at most ${CLASSROOM_LIMITS.labelChars} characters (for example "O(1) average, O(n) worst"), never full sentences; a longer one is dropped from its slide, and its mark with it. Prefer giving most slides a code block or a figure.`,
   `The script is what the teacher says aloud over the slide, in plain speech: ${CLASSROOM_LIMITS.script[0]}-${CLASSROOM_LIMITS.script[1]} characters once the marks are removed. It is spoken, so write no markdown, no lists, no emoji, and never read code or symbols one by one: say what the code does. Say what is on screen rather than "as you can see". The mark [[show N]] makes block N (0-based index into the slide's blocks) appear at that point in the narration. Put a mark between words, never inside one. Every block index appears exactly once, in increasing order, so a slide with 3 blocks has [[show 0]], [[show 1]] and [[show 2]] once each, in that order. Words before the first mark are spoken over the slide title alone. Never write any other double-bracket sequence.`,
   `A check is a question the teacher asks after the slide's narration. Two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (same pattern as a slide id, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is what a good answer says, in your own words; the learner sees it only after they answer or skip.`,
   `Write at least ${CLASSROOM_LIMITS.checks[0]} and at most ${CLASSROOM_LIMITS.checks[1]} checks in the whole class, at most one per slide. The first slide has no check.`,
   `A block is an object with a "kind". The kinds a slide may use, with every key and limit (never write diagram, predict or recall blocks here):`,
   ...blockLines(),
+  `A slide's code block may also carry "builds"?:true: "builds"?:true on a code block shows it in place of the previous code block on the slide, typing only what changed. It is kept only when an earlier code block of the same language is on the slide; any other use of it is dropped.`,
   `Every string is plain text: no control characters other than newline and tab, no bidirectional override characters, no HTML. An optional block that breaks a rule is dropped from its slide, and its mark with it; a core field, a script, a mark or a check that breaks a rule makes the whole class unusable. The whole class is at most ${CLASSROOM_LIMITS.bytes} bytes of JSON and a slide holds at most ${CLASSROOM_LIMITS.blocksPerSlide} blocks.`,
 ].join("\n");
 
@@ -103,7 +135,7 @@ const FORBIDDEN = [
   "closes",
   "resolved",
 ];
-const REPLY_KEYS = ["text", "resume", "verdict", "requestId"];
+const REPLY_KEYS = ["text", "resume", "verdict", "resolved", "requestId"];
 const RESUMES = ["continue", "repeat-slide"];
 const VERDICTS = ["right", "partly", "not-yet"];
 const SHOWN_MAX = 4000;
@@ -249,8 +281,11 @@ function rewriteScript(parsed, renumber) {
   for (const part of parsed.parts) {
     const show = part.show === undefined ? undefined : renumber.get(part.show);
     if (part.show !== undefined && show === undefined) {
-      if (parts.length) parts[parts.length - 1].text += ` ${part.text}`;
-      else parts.push({ text: part.text });
+      if (parts.length) {
+        // Closing punctuation hugs the word before it, as parseScript joins it.
+        const glue = /^[,.;:!?)\]}…]/u.test(part.text) ? "" : " ";
+        parts[parts.length - 1].text += `${glue}${part.text}`;
+      } else parts.push({ text: part.text });
     } else parts.push({ text: part.text, show });
   }
   return parts
@@ -262,65 +297,370 @@ function rewriteScript(parsed, renumber) {
     .join(" ");
 }
 
-function slide(raw, index, dropped, seen) {
-  const where = `slide ${index + 1}`;
-  if (!plain(raw)) throw bad(`${where} must be an object`);
-  const id = identifier(own(raw, "id"), `${where} id`);
-  if (seen.has(id)) throw bad(`slide id ${id} is repeated`);
-  seen.add(id);
-  const title = lessonText(own(raw, "title"), `slide ${id} title`, 1, 80);
-  const rawBlocks = own(raw, "blocks");
-  if (!Array.isArray(rawBlocks))
-    throw bad(`slide ${id} blocks must be an array`);
-  if (rawBlocks.length > CLASSROOM_LIMITS.blocksPerSlide)
-    throw bad(
-      `slide ${id} has more than ${CLASSROOM_LIMITS.blocksPerSlide} blocks`,
-    );
-  const script = parseScript(
-    lessonText(own(raw, "script"), `slide ${id} script`, 0, 3000),
+/** The photo block: what to find (`search`, `shows`) and, once the photo pass
+ * has run, the stored picture's metadata. The bytes are never in the deck. */
+function photoBlock(raw) {
+  const out = {
+    kind: "photo",
+    alt: lessonText(own(raw, "alt"), "photo alt", 1, 240),
+  };
+  const caption = own(raw, "caption");
+  if (caption !== undefined && caption !== null)
+    out.caption = lessonText(caption, "photo caption", 1, 160);
+  out.search = lessonText(own(raw, "search"), "photo search", 1, 100);
+  out.shows = lessonText(own(raw, "shows"), "photo shows", 1, 400);
+  const picture = own(raw, "picture");
+  if (picture !== undefined && picture !== null) {
+    if (!plain(picture)) throw bad("photo picture must be an object");
+    const id = own(picture, "id");
+    if (typeof id !== "string" || !PICTURE_ID.test(id))
+      throw bad("photo picture id must be pic- and 32 lowercase hex digits");
+    const mediaType = own(picture, "mediaType");
+    if (typeof mediaType !== "string" || !PICTURE_TYPES.includes(mediaType))
+      throw bad(`photo picture mediaType must be ${PICTURE_TYPES.join(", ")}`);
+    const made = {
+      id,
+      mediaType,
+      width: integer(own(picture, "width"), "photo picture width", 1, 10000),
+      height: integer(own(picture, "height"), "photo picture height", 1, 10000),
+      description: lessonText(
+        own(picture, "description"),
+        "photo picture description",
+        1,
+        400,
+      ),
+    };
+    const credit = own(picture, "credit");
+    if (credit !== undefined && credit !== null)
+      made.credit = lessonText(credit, "photo picture credit", 1, 240);
+    out.picture = made;
+  }
+  return out;
+}
+
+/** The plain text a block shows or says, for the teacher and the lint. A photo
+ * is its alt and what the chosen picture shows; its search and brief never. */
+export function slideBlockText(block, hasPicture) {
+  if (block.kind === "photo") {
+    // A photo whose bytes are not there shows nothing, so the teacher is not
+    // told it is on the slide.
+    if (
+      typeof hasPicture === "function" &&
+      block.picture &&
+      !hasPicture(block.picture.id)
+    )
+      return "";
+    return `Photo: ${block.alt}${block.picture ? `. ${block.picture.description}` : ""}`;
+  }
+  return lessonBlockText(block);
+}
+
+/** The slide without block `index`: its `[[show index]]` mark is removed (the
+ * words stay) and later marks are renumbered. A new slide; an index that is not
+ * a block of the slide returns an unchanged copy. */
+export function dropSlideBlock(slideEntry, index) {
+  const count = slideEntry.blocks.length;
+  if (!Number.isInteger(index) || index < 0 || index >= count)
+    return { ...slideEntry, blocks: [...slideEntry.blocks] };
+  const renumber = new Map();
+  for (let at = 0; at < count; at++)
+    if (at !== index) renumber.set(at, at < index ? at : at - 1);
+  return {
+    ...slideEntry,
+    blocks: slideEntry.blocks.filter((_, at) => at !== index),
+    script: rewriteScript(parseScript(slideEntry.script), renumber),
+  };
+}
+
+/** A code block may build on the most recent earlier code block of its slide
+ * when both are in the same language. */
+function acceptBuild(block, earlier) {
+  const previous = earlier.findLast((entry) => entry.kind === "code");
+  return previous !== undefined && previous.language === block.language;
+}
+
+const message = (error) =>
+  error instanceof Error ? error.message : String(error);
+
+// ---------------------------------------------------------------------------
+// Numbers: what a figure writes must be said or shown somewhere on its slide.
+// ---------------------------------------------------------------------------
+
+const WORD_UNITS = {
+  zero: 0, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7,
+  eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, thirteen: 13,
+  fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18,
+  nineteen: 19,
+}; // prettier-ignore
+const WORD_TENS = {
+  twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70,
+  eighty: 80, ninety: 90,
+}; // prettier-ignore
+const SCALE = {
+  hundred: 100,
+  thousand: 1e3,
+  million: 1e6,
+  billion: 1e9,
+};
+const canon = (n) => String(Number(n.toPrecision(12)));
+
+/** Every number written in `text`, as canonical strings: "2,000,000",
+ * "2 million", "two million" and "2000000" are all "2000000"; "0.50" is
+ * "0.5"; "half" is "0.5". A digit run glued to a letter before it ("n1",
+ * "v2", "t3") is a name, not a number. */
+export function numbersIn(text) {
+  const found = new Set();
+  const lower = String(text).toLowerCase();
+  for (const m of lower.matchAll(
+    /(?<![a-z_\d.,])(\d{1,3}(?:,\d{3})+|\d+)(\.\d+)?(?:\s*(hundred|thousand|million|billion)\b)?/g,
+  )) {
+    const base = Number(`${m[1].replaceAll(",", "")}${m[2] ?? ""}`);
+    found.add(canon(m[3] ? base * SCALE[m[3]] : base));
+  }
+  const tens = Object.keys(WORD_TENS).join("|");
+  const units = Object.keys(WORD_UNITS).join("|");
+  const word = new RegExp(
+    `\\b(?:(a|one|${units}|${tens})(?:[- ](one|two|three|four|five|six|seven|eight|nine))?(?:\\s+(hundred|thousand|million|billion))?)\\b`,
+    "g",
   );
-  const [low, high] = CLASSROOM_LIMITS.script;
-  if (script.spoken.length < low || script.spoken.length > high)
-    throw bad(
-      `slide ${id} script must be ${low}-${high} characters once the marks are removed (it is ${script.spoken.length})`,
+  for (const m of lower.matchAll(word)) {
+    const head = m[1];
+    if (head === "a" && !m[3]) continue;
+    let value = head === "a" ? 1 : (WORD_UNITS[head] ?? WORD_TENS[head]);
+    if (m[2]) value += WORD_UNITS[m[2]];
+    if (m[3]) value *= SCALE[m[3]];
+    found.add(canon(value));
+  }
+  if (/\bhalf\b/.test(lower)) found.add("0.5");
+  if (/\bquarter\b/.test(lower)) found.add("0.25");
+  return found;
+}
+
+/** The text a board or table figure writes, for the grounding lint. */
+function figureText(block) {
+  if (block.kind === "table")
+    return [block.caption ?? "", ...block.columns, ...block.rows.flat()].join(
+      "\n",
     );
-  checkMarks(script.marks, rawBlocks.length, id);
+  const out = [];
+  for (const el of applyChange([], block.change, "tutor")) {
+    if (typeof el.text === "string") out.push(el.text);
+    if (typeof el.label === "string") out.push(el.label);
+  }
+  return out.join("\n");
+}
+
+/**
+ * Soft grounding lint. Every number a board or table figure writes must also
+ * appear in the slide's script, title or another block, or the figure shows a
+ * number the learner is never told about (and the model may have invented
+ * it). The decision on small numbers: a whole number 0-9 is ignored, because
+ * a figure uses them as positions, steps, indices and exponents ("step 2",
+ * "n^2"); everything else (10, 450, 0.5, 2000000) is checked. Spoken number
+ * words count as evidence ("two million" grounds "2,000,000"). Only the
+ * number is quoted back, never the model's own text.
+ */
+function groundingProblems(blocks, spoken, title) {
+  const out = [];
+  blocks.forEach((block, at) => {
+    if (block.kind !== "board" && block.kind !== "table") return;
+    const evidence = new Set(numbersIn(`${title}\n${spoken}`));
+    blocks.forEach((other, i) => {
+      if (i !== at)
+        for (const n of numbersIn(slideBlockText(other))) evidence.add(n);
+    });
+    const seen = new Set();
+    for (const n of numbersIn(figureText(block))) {
+      if (/^\d$/.test(n) || evidence.has(n) || seen.has(n)) continue;
+      seen.add(n);
+      out.push({
+        rule: "lint.number-not-grounded",
+        block: at,
+        message: `${block.kind} block ${at} writes the number ${n}, which neither the script nor another block on the slide says: say it in the script or take it out of the figure`,
+      });
+    }
+  });
+  return out;
+}
+
+/** Layout lint of every board block; on the final attempt the text elements
+ * at fault are dropped from the block and the rest is kept. */
+function layoutProblems(blocks, final) {
+  const out = [];
+  blocks.forEach((block, at) => {
+    if (block.kind !== "board") return;
+    const found = lintBoard(applyChange([], block.change, "tutor"));
+    if (!found.length) return;
+    if (final) {
+      const drop = [...new Set(found.flatMap((p) => p.drop))];
+      if (drop.length)
+        blocks[at] = { ...block, change: changeWithout(block.change, drop) };
+      return;
+    }
+    for (const p of found)
+      out.push({
+        rule: `lint.${p.rule}`,
+        block: at,
+        message: `board block ${at}: ${p.message}`,
+      });
+  });
+  return out;
+}
+
+/** One slide. Every fault is recorded in `ctx.problems` (with the slide's
+ * number) rather than thrown, so a class with several faults reports them all;
+ * the slide is returned only when it came out whole. */
+function slide(raw, index, ctx) {
+  const { problems, dropped, seen, lint } = ctx;
+  const num = index + 1;
+  const where = `slide ${num}`;
+  const fault = (rule, text, block) =>
+    problems.push({
+      rule,
+      slide: num,
+      ...(block === undefined ? {} : { block }),
+      message: text,
+    });
+  const guard = (rule, fn) => {
+    try {
+      return fn();
+    } catch (error) {
+      fault(rule, message(error));
+      return undefined;
+    }
+  };
+  if (!plain(raw)) {
+    fault("slide.shape", `${where} must be an object`);
+    return undefined;
+  }
+  const before = problems.length;
+  const id = guard("slide.id", () => {
+    const value = identifier(own(raw, "id"), `${where} id`);
+    if (seen.has(value)) throw bad(`slide id ${value} is repeated`);
+    seen.add(value);
+    return value;
+  });
+  const name = id ?? String(num);
+  const title = guard("slide.title", () =>
+    lessonText(own(raw, "title"), `slide ${name} title`, 1, 80),
+  );
+  const rawBlocks = guard("slide.blocks", () => {
+    const list = own(raw, "blocks");
+    if (!Array.isArray(list))
+      throw bad(`slide ${name} blocks must be an array`);
+    if (list.length > CLASSROOM_LIMITS.blocksPerSlide)
+      throw bad(
+        `slide ${name} has more than ${CLASSROOM_LIMITS.blocksPerSlide} blocks`,
+      );
+    return list;
+  });
+  const script = guard("slide.script", () =>
+    parseScript(
+      lessonText(own(raw, "script"), `slide ${name} script`, 0, 3000),
+    ),
+  );
+  if (script)
+    guard("slide.script", () => {
+      const [low, high] = CLASSROOM_LIMITS.script;
+      if (script.spoken.length < low || script.spoken.length > high)
+        throw bad(
+          `slide ${name} script must be ${low}-${high} characters once the marks are removed (it is ${script.spoken.length})`,
+        );
+    });
+  if (script && rawBlocks)
+    guard("slide.marks", () =>
+      checkMarks(script.marks, rawBlocks.length, name),
+    );
   const blocks = [];
   const renumber = new Map();
-  rawBlocks.forEach((rawBlock, at) => {
+  (rawBlocks ?? []).forEach((rawBlock, at) => {
     const kind = plain(rawBlock) ? own(rawBlock, "kind") : undefined;
-    const note = (reason) =>
-      dropped.push(`${lessonBlockKey(id, at)}:${kindLabel(kind)}: ${reason}`);
+    const note = (reason, kept = false) => {
+      dropped.push(`${lessonBlockKey(name, at)}:${kindLabel(kind)}: ${reason}`);
+      ctx.droppedInfo.push({
+        slide: num,
+        block: at,
+        kind: kindLabel(kind),
+        reason,
+        kept,
+      });
+    };
     if (typeof kind !== "string" || !SLIDE_BLOCK_KINDS.includes(kind))
       return note(
         plain(rawBlock) ? "not a block kind a slide can show" : "not a block",
       );
     try {
-      const block = normalizeLessonBlock(rawBlock);
+      // `builds` is not a lesson-block key: take it off before validating and
+      // put it back on the normalized block when it holds.
+      const { builds, ...lessonBlock } = rawBlock;
+      const block =
+        kind === "photo"
+          ? photoBlock(lessonBlock)
+          : normalizeLessonBlock(lessonBlock);
+      if (
+        block.kind === "code" &&
+        builds === true &&
+        !acceptBuild(block, blocks)
+      )
+        note(
+          "builds:true dropped: it needs an earlier code block of the same language on the slide to build on",
+          true,
+        );
+      else if (block.kind === "code" && builds === true) block.builds = true;
+      if (
+        (block.kind === "prose" || block.kind === "callout") &&
+        block.text.length > CLASSROOM_LIMITS.labelChars
+      )
+        return note(
+          `a ${block.kind} block on a slide is a label of at most ${CLASSROOM_LIMITS.labelChars} characters (it is ${block.text.length}); say sentences in the script`,
+        );
       renumber.set(at, blocks.length);
       blocks.push(block);
     } catch (error) {
-      note(error instanceof Error ? error.message : String(error));
+      note(message(error));
     }
   });
+  // The soft lint reads the blocks as they stand, before marks are renumbered
+  // (a dropped text element never changes a block's index).
+  if (lint !== undefined) {
+    const soft = [
+      ...layoutProblems(blocks, lint.final),
+      ...(script ? groundingProblems(blocks, script.spoken, title ?? "") : []),
+    ];
+    for (const p of soft) {
+      // Block indices are in the normalized list; name the model's own index.
+      const original = [...renumber].find(([, to]) => to === p.block)?.[0];
+      if (lint.final) lint.kept.push(`${where}: ${p.message}`);
+      else
+        fault(
+          p.rule,
+          p.message.replace(/block \d+/, `block ${original ?? p.block}`),
+          original ?? p.block,
+        );
+    }
+  }
   const out = {
     id,
     title,
     blocks,
-    script: rewriteScript(script, renumber),
+    script: script ? rewriteScript(script, renumber) : "",
   };
-  const method = own(raw, "method");
-  if (method !== undefined && method !== null) {
-    if (typeof method !== "string" || !CLASSROOM_METHODS.includes(method))
+  const method = guard("slide.method", () => {
+    const value = own(raw, "method");
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== "string" || !CLASSROOM_METHODS.includes(value))
       throw bad(
-        `slide ${id} method must be one of ${CLASSROOM_METHODS.join(", ")}`,
+        `slide ${name} method must be one of ${CLASSROOM_METHODS.join(", ")}`,
       );
-    out.method = method;
-  }
+    return value;
+  });
+  if (method !== undefined) out.method = method;
   const rawCheck = own(raw, "check");
-  if (rawCheck !== undefined && rawCheck !== null)
-    out.check = check(rawCheck, `slide ${id}`);
-  return out;
+  if (rawCheck !== undefined && rawCheck !== null) {
+    const made = guard("slide.check", () => check(rawCheck, `slide ${name}`));
+    if (made) out.check = made;
+  }
+  return problems.length > before ? undefined : out;
 }
 
 /** The declared teaching methods: 1-6 distinct values of CLASSROOM_METHODS. */
@@ -376,62 +716,178 @@ function detoursOf(value, slides) {
   return out;
 }
 
-/** Rebuilds a deck field by field. Throws when a core field breaks a rule;
- * an invalid optional block is dropped with its mark and named in `dropped`. */
-export function normalizeDeck(value) {
+const MOST_LINES = 12;
+const MOST_PER_LINE = 3;
+
+/**
+ * The collected problems as one message the model can fix in one correction:
+ * grouped by rule (one line per rule, in the order the rules first failed),
+ * each line naming the slide (and block) of each problem, capped at 12 lines
+ * with a closing "and N more" line. One lone problem is its own sentence.
+ */
+export function renderProblems(problems) {
+  const where = (p) =>
+    p.slide === undefined
+      ? ""
+      : `slide ${p.slide}${p.block === undefined ? "" : ` block ${p.block}`}: `;
+  const groups = new Map();
+  for (const p of problems) {
+    if (!groups.has(p.rule)) groups.set(p.rule, []);
+    groups.get(p.rule).push(p);
+  }
+  if (problems.length === 1)
+    return `${where(problems[0])}${problems[0].message}`;
+  const lines = [...groups.values()].map((group) => {
+    const shown = group
+      .slice(0, MOST_PER_LINE)
+      .map((p) => `${where(p)}${p.message}`);
+    const more = group.length - shown.length;
+    return more > 0
+      ? `${shown.join("; ")}; and ${more} more of this kind`
+      : shown.join("; ");
+  });
+  const listed = lines.slice(0, MOST_LINES);
+  const hidden = lines.length - listed.length;
+  const head = `The class has ${problems.length} problems; fix every one of them: `;
+  const tail =
+    hidden > 0
+      ? ` | and ${hidden} more kinds of problem beyond those listed; fix every problem of the kinds listed`
+      : "";
+  return (
+    head + listed.map((line, i) => `(${i + 1}) ${line}`).join(" | ") + tail
+  );
+}
+
+/** Rebuilds a deck field by field. Throws one error naming every hard
+ * problem (grouped, capped; see renderProblems) when a core field breaks a
+ * rule; an invalid optional block is dropped with its mark and named in
+ * `dropped`.
+ *
+ * `options.final` switches on the soft lint (layout of board figures, numbers
+ * a figure writes that the slide never says). It is off when `final` is
+ * absent, so a saved class always loads. With `final: false` (a first
+ * attempt) lint problems and dropped blocks are hard problems, so the model
+ * repairs them. With `final: true` the deck is accepted: the text elements at
+ * fault are dropped from a board figure (never the figure or the deck), an
+ * ungrounded number stays, and what was tolerated is listed in `lint`. */
+export function normalizeDeck(value, options = {}) {
   if (!plain(value)) throw bad("The class must be a JSON object");
+  const lint =
+    typeof options.final === "boolean"
+      ? { final: options.final, kept: [] }
+      : undefined;
+  const problems = [];
+  const guard = (rule, fn) => {
+    try {
+      return fn();
+    } catch (error) {
+      problems.push({ rule, message: message(error) });
+      return undefined;
+    }
+  };
   const keys = Object.keys(value);
   const forbidden = keys.find((key) => FORBIDDEN.includes(key));
   if (forbidden !== undefined)
-    throw bad(
-      `The class must not contain "${forbidden.slice(0, 40)}": a class teaches and never records knowledge, completion, an outcome, help, mastery, findings or a closed gap`,
-    );
-  const unknown = keys.find((key) => !TOPLEVEL.includes(key));
+    problems.push({
+      rule: "deck.forbidden-key",
+      message: `The class must not contain "${forbidden.slice(0, 40)}": a class teaches and never records knowledge, completion, an outcome, help, mastery, findings or a closed gap`,
+    });
+  const unknown = keys.find(
+    (key) => !TOPLEVEL.includes(key) && !FORBIDDEN.includes(key),
+  );
   if (unknown !== undefined)
-    throw bad(
-      `The class has an unknown top-level key (allowed: ${TOPLEVEL.join(", ")})`,
-    );
-  if (own(value, "v") !== 1) throw bad("v must be 1");
-  const title = lessonText(own(value, "title"), "title", 3, 100);
-  const summary = lessonText(own(value, "summary"), "summary", 0, 300);
-  const minutes = integer(own(value, "minutes"), "minutes", 3, 25);
-  const rawSlides = listOf(
-    own(value, "slides"),
-    "slides",
-    CLASSROOM_LIMITS.slides[0],
-    CLASSROOM_LIMITS.slides[1],
+    problems.push({
+      rule: "deck.unknown-key",
+      message: `The class has an unknown top-level key (allowed: ${TOPLEVEL.join(", ")})`,
+    });
+  if (own(value, "v") !== 1)
+    problems.push({ rule: "deck.version", message: "v must be 1" });
+  const title = guard("deck.title", () =>
+    lessonText(own(value, "title"), "title", 3, 100),
   );
-  const declared = methodsOf(own(value, "methods"));
+  const summary = guard("deck.summary", () =>
+    lessonText(own(value, "summary"), "summary", 0, 300),
+  );
+  const minutes = guard("deck.minutes", () =>
+    integer(own(value, "minutes"), "minutes", 3, 25),
+  );
+  const rawSlides = guard("deck.slides", () =>
+    listOf(
+      own(value, "slides"),
+      "slides",
+      CLASSROOM_LIMITS.slides[0],
+      CLASSROOM_LIMITS.slides[1],
+    ),
+  );
+  const declared = guard("deck.methods", () =>
+    methodsOf(own(value, "methods")),
+  );
   const dropped = [];
+  const droppedInfo = [];
   const seen = new Set();
-  const slides = rawSlides.map((raw, index) =>
-    slide(raw, index, dropped, seen),
+  const ctx = { problems, dropped, droppedInfo, seen, lint };
+  const made = (rawSlides ?? []).map((raw, index) => slide(raw, index, ctx));
+  const slides = made.filter((entry) => entry !== undefined);
+  if (lint?.final === false)
+    for (const d of droppedInfo)
+      problems.push(
+        d.kept
+          ? {
+              rule: "block.builds-ignored",
+              slide: d.slide,
+              block: d.block,
+              message: `the ${d.kind} block was kept, but ${d.reason}`,
+            }
+          : {
+              rule: "block.dropped",
+              slide: d.slide,
+              block: d.block,
+              message: `a ${d.kind} block was dropped (its mark with it): ${d.reason}`,
+            },
+      );
+  const photos = slides.reduce(
+    (n, entry) => n + entry.blocks.filter((b) => b.kind === "photo").length,
+    0,
   );
+  if (photos > PHOTO_MAX)
+    problems.push({
+      rule: "deck.photos",
+      message: `The class has ${photos} photo blocks; at most ${PHOTO_MAX} are allowed: keep the ${PHOTO_MAX} that help most and remove the rest (with their marks)`,
+    });
+  if (made[0]?.check !== undefined)
+    problems.push({
+      rule: "deck.first-check",
+      message: "The first slide must have no check",
+    });
+  if (rawSlides) {
+    const checks = made.filter((entry) => entry?.check !== undefined).length;
+    // A slide that failed may have held a check: count only when all are whole.
+    if (
+      slides.length === made.length &&
+      (checks < CLASSROOM_LIMITS.checks[0] ||
+        checks > CLASSROOM_LIMITS.checks[1])
+    )
+      problems.push({
+        rule: "deck.checks",
+        message: `The class needs ${CLASSROOM_LIMITS.checks[0]}-${CLASSROOM_LIMITS.checks[1]} checks (it has ${checks})`,
+      });
+  }
+  const rawReteach = own(value, "reteach");
+  const reteach =
+    rawReteach === undefined || rawReteach === null
+      ? undefined
+      : guard("deck.reteach", () => methodsOf(rawReteach, "reteach", 3));
+  const rawDetours = own(value, "detours");
+  const detours =
+    rawDetours === undefined || rawDetours === null
+      ? undefined
+      : guard("deck.detours", () => detoursOf(rawDetours, slides));
+  if (problems.length) throw bad(renderProblems(problems));
   // The app builds the list: the declared methods, then each new slide method.
   const methods = [...declared];
   for (const entry of slides)
     if (entry.method !== undefined && !methods.includes(entry.method))
       methods.push(entry.method);
-  if (slides[0].check !== undefined)
-    throw bad("The first slide must have no check");
-  const checks = slides.filter((entry) => entry.check !== undefined).length;
-  if (
-    checks < CLASSROOM_LIMITS.checks[0] ||
-    checks > CLASSROOM_LIMITS.checks[1]
-  )
-    throw bad(
-      `The class needs ${CLASSROOM_LIMITS.checks[0]}-${CLASSROOM_LIMITS.checks[1]} checks (it has ${checks})`,
-    );
-  const rawReteach = own(value, "reteach");
-  const reteach =
-    rawReteach === undefined || rawReteach === null
-      ? undefined
-      : methodsOf(rawReteach, "reteach", 3);
-  const rawDetours = own(value, "detours");
-  const detours =
-    rawDetours === undefined || rawDetours === null
-      ? undefined
-      : detoursOf(rawDetours, slides);
   const deck = {
     v: 1,
     title,
@@ -447,7 +903,7 @@ export function normalizeDeck(value) {
     CLASSROOM_LIMITS.bytes
   )
     throw bad(`The class is larger than ${CLASSROOM_LIMITS.bytes} bytes`);
-  return { deck, dropped };
+  return lint ? { deck, dropped, lint: lint.kept } : { deck, dropped };
 }
 
 /** Validates a classroom-turn reply for a request of `kind`. */
@@ -458,7 +914,7 @@ export function normalizeTeacherReply(value, kind) {
   const extra = Object.keys(value).find((key) => !REPLY_KEYS.includes(key));
   if (extra !== undefined)
     throw bad(
-      `a classroom reply records nothing: return only text, resume and verdict, and remove "${extra.slice(0, 40)}"`,
+      `a classroom reply records nothing: return only text, resume, resolved (questions) and verdict (checks), and remove "${extra.slice(0, 40)}"`,
     );
   const reply = {
     text: lessonText(
@@ -480,14 +936,23 @@ export function normalizeTeacherReply(value, kind) {
     reply.verdict = verdict;
   } else if (verdict !== undefined)
     throw bad("a question reply has no verdict: only a check is judged");
+  const resolved = own(value, "resolved");
+  if (kind === "question") {
+    if (typeof resolved !== "boolean")
+      throw bad(
+        "a question reply needs resolved: true or false (false when the learner has not yet confirmed the confusion is cleared up)",
+      );
+    reply.resolved = resolved;
+  } else if (resolved !== undefined)
+    throw bad("a check reply has no resolved: only a question is resolved");
   return reply;
 }
 
 /** A slide's narration and shown text as plain text, for a turn request. */
-export function slidePlainText(slideEntry) {
+export function slidePlainText(slideEntry, hasPicture) {
   const spoken = parseScript(slideEntry.script).spoken;
   const full = slideEntry.blocks
-    .map(lessonBlockText)
+    .map((block) => slideBlockText(block, hasPicture))
     .filter(Boolean)
     .join("\n\n");
   if (full.length <= SHOWN_MAX) return { spoken, shown: full };

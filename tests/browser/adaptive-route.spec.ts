@@ -51,9 +51,10 @@ async function topicNote(page: Page) {
   await page.locator("#study-next").click();
   const dialog = page.locator("#rate-topics");
   await expect(dialog).toBeVisible();
-  await expect(page.locator("#rate-topics-title")).toContainText(
-    "Tell the tutor what you know about ",
-  );
+  const title = page.locator("#rate-topics-title");
+  await expect(title).toHaveText(/\?$/);
+  await expect(title).not.toContainText("tutor", { ignoreCase: true });
+  await expect(page.locator("#rate-topics-detail")).toBeVisible();
   await expect(page.locator("#rate-topics-close")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
@@ -75,7 +76,7 @@ test("each topic starts with its own note, which plans the route, then the class
   await dialog
     .locator("textarea.know-text")
     .fill("Two years of Python at work; never used TypeScript.");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
 
   await expect.poll(() => study.intakeCalls().length).toBeGreaterThan(0);
@@ -104,7 +105,7 @@ test("a topic whose note says the learner knows it well goes straight to its tes
   await dialog
     .locator("textarea.know-text")
     .fill("I know it well: I use it every day.");
-  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(() => study.generateCalls().length).toBeGreaterThan(0);
   expect(study.classroomCalls()).toHaveLength(0);
@@ -167,6 +168,9 @@ test("the path starts fresh: a question left open from before it is discarded an
   // Nothing pops up on its own; Start next asks for the topic's note.
   await expect(page.locator("#rate-topics")).toBeHidden();
   const dialog = await topicNote(page);
+  await expect(dialog.locator("#rate-topics-new")).toHaveText(
+    "This is all new to me",
+  );
   await dialog.locator("#rate-topics-new").click();
   await expect(dialog).toBeHidden();
   // The first step is a class, not the discarded question.

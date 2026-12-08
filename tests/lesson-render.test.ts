@@ -13,6 +13,7 @@ import {
   lessonTree,
   ON_NAMES,
   predictOutcome,
+  photoFigure,
   PROSE_CLASSES,
   SVG_ATTRS,
   SVG_TAGS,
@@ -220,7 +221,12 @@ test("assertSafeTree refuses what the allowlist does not hold", () => {
   const bads: LessonNode[] = [
     { tag: "a", attrs: { class: "x" } },
     { tag: "script" },
-    { tag: "img", attrs: { class: "x" } },
+    { tag: "img", attrs: { src: "https://example.com/x.png", alt: "x" } },
+    { tag: "img", attrs: { src: "blob:http://localhost/x", onerror: "x" } },
+    { tag: "img", attrs: { src: "data:image/png;base64,AAAA" } },
+    { tag: "div", attrs: { src: "blob:http://localhost/x" } },
+    { tag: "img", attrs: { alt: "<b>x" } },
+    { tag: "img", attrs: { alt: "x".repeat(241) } },
     { tag: "div", attrs: { href: "x" } },
     { tag: "div", attrs: { onclick: "x" } },
     { tag: "div", attrs: { style: "color:red" } },
@@ -640,4 +646,171 @@ test("a legacy diagram block renders as board svg with its node labels as text",
       assert.ok(!value.includes("pushes"), value);
     }
   });
+});
+
+const SVG_FIGURE =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><title>Own title</title><defs><marker id="a" markerWidth="5" markerHeight="5" refX="5" refY="2" orient="auto"><path d="M0 0L5 2L0 4z"/></marker></defs><line x1="0" y1="10" x2="80" y2="10" stroke="#333" marker-end="url(#a)"/><text x="5" y="30">Rate <tspan>per hour</tspan></text></svg>';
+
+test("an svg block with svg renders a white-card figure built from nodes only", () => {
+  const doc = withBlocks([
+    { kind: "prose", text: "p" },
+    {
+      kind: "svg",
+      alt: 'A "rate" line',
+      caption: "Cap",
+      shows: "A line",
+      svg: SVG_FIGURE,
+    },
+  ] as never);
+  const [figure] = figuresOf(doc, "lesson-svg-figure");
+  assert.ok(figure, "a figure.lesson-svg-figure is drawn");
+  assert.equal(figure.attrs?.class, "lesson-figure lesson-svg-figure");
+  const body = figure.children?.[0];
+  assert.equal(body?.attrs?.class, "lesson-figure-body");
+  const svg = body?.children?.[0];
+  assert.equal(svg?.ns, "svg");
+  assert.equal(svg?.attrs?.class, "lesson-svg");
+  assert.equal(svg?.attrs?.role, "img");
+  assert.equal(svg?.attrs?.viewBox, "0 0 100 50");
+  assert.equal(svg?.attrs?.xmlns, undefined);
+  const titles: string[] = [];
+  walk(svg as LessonNode, (node) => {
+    if (node.tag === "title") titles.push(node.text ?? "");
+  });
+  assert.deepEqual(titles, ['A "rate" line'], "alt is the only title");
+  const spans: string[] = [];
+  walk(figure, (node) => {
+    if (node.tag === "tspan" && node.text !== undefined) spans.push(node.text);
+  });
+  assert.deepEqual(spans, ["Rate ", "per hour"], "mixed text keeps its order");
+  const ids = new Set<string>();
+  walk(figure, (node) => {
+    if (node.attrs?.id) ids.add(node.attrs.id);
+    for (const value of Object.values(node.attrs ?? {}))
+      assert.ok(!/javascript|<|onmouse/.test(value), value);
+  });
+  const marker = [...ids].find((id) => id.endsWith("-a"));
+  assert.ok(marker, "the marker id is made unique per figure");
+  let ref = "";
+  walk(figure, (node) => {
+    if (node.attrs?.["marker-end"]) ref = node.attrs["marker-end"];
+  });
+  assert.equal(ref, `url(#${marker})`);
+  assert.ok(
+    svg?.attrs?.["aria-labelledby"] && ids.has(svg.attrs["aria-labelledby"]),
+  );
+  assert.doesNotThrow(() => assertSafeTree(lessonTree(doc, {})));
+});
+
+test("an svg block with no svg, or an svg that fails the checks, draws nothing", () => {
+  for (const svg of [
+    undefined,
+    '<svg viewBox="0 0 1 1"><script>x</script></svg>',
+    '<svg viewBox="0 0 1 1" onload="x"></svg>',
+  ]) {
+    const doc = withBlocks([
+      { kind: "prose", text: "p" },
+      { kind: "svg", alt: "A", shows: "S", ...(svg ? { svg } : {}) },
+    ] as never);
+    assert.equal(figuresOf(doc, "lesson-svg-figure").length, 0);
+    assert.doesNotThrow(() => assertSafeTree(lessonTree(doc, {})));
+  }
+});
+
+test("the render allow-lists cover every tag and attribute svg-safe can produce", () => {
+  for (const tag of ["tspan", "linearGradient", "stop"])
+    assert.ok(SVG_TAGS.has(tag), tag);
+  for (const name of [
+    "stroke-linecap",
+    "stroke-linejoin",
+    "fill-opacity",
+    "stroke-opacity",
+    "font-family",
+    "marker-mid",
+    "offset",
+    "stop-color",
+    "stop-opacity",
+    "gradientUnits",
+    "preserveAspectRatio",
+    "dx",
+    "dy",
+    "rotate",
+  ])
+    assert.ok(SVG_ATTRS.has(name), name);
+});
+
+test("a figure's own title id never collides with an id the drawing chose", () => {
+  const svg =
+    '<svg viewBox="0 0 10 10"><defs><marker id="title" markerWidth="1" markerHeight="1"/></defs><rect width="5" height="5"/></svg>';
+  const doc = withBlocks([
+    { kind: "prose", text: "p" },
+    { kind: "svg", alt: "A", shows: "S", svg },
+  ] as never);
+  const [figure] = figuresOf(doc, "lesson-svg-figure");
+  assert.ok(figure);
+  const counts = new Map<string, number>();
+  walk(figure, (node) => {
+    const id = node.attrs?.id;
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  });
+  assert.ok(counts.size >= 2, "both the title and the marker have ids");
+  for (const [id, n] of counts) assert.equal(n, 1, `id ${id} is unique`);
+});
+
+const PHOTO_ID = `pic-${"a".repeat(32)}`;
+const photo = (over: Record<string, unknown> = {}) =>
+  ({
+    kind: "photo",
+    alt: 'A rack of servers, it\'s "loud"',
+    caption: "A server rack",
+    search: "server rack",
+    shows: "A rack",
+    picture: {
+      id: PHOTO_ID,
+      mediaType: "image/png",
+      width: 4,
+      height: 3,
+      description: "A rack of servers.",
+      credit: "Ann, CC BY 4.0, via Wikimedia Commons",
+    },
+    ...over,
+  }) as never;
+const URLS = (id: string) =>
+  id === PHOTO_ID ? "blob:http://localhost:5173/1234-abcd" : undefined;
+
+test("a photo with a picture and a url renders an image figure with caption and credit", () => {
+  const figure = photoFigure(photo(), URLS);
+  assert.ok(figure);
+  assert.doesNotThrow(() => assertSafeTree(figure));
+  assert.equal(figure.attrs?.class, "lesson-figure lesson-photo");
+  const img = figure.children?.[0]?.children?.[0];
+  assert.equal(img?.tag, "img");
+  assert.equal(img?.attrs?.src, "blob:http://localhost:5173/1234-abcd");
+  assert.equal(img?.attrs?.alt, 'A rack of servers, it\'s "loud"');
+  assert.equal(img?.attrs?.decoding, "async");
+  const texts = JSON.stringify(figure);
+  assert.match(texts, /A server rack/);
+  assert.match(texts, /Photo: Ann, CC BY 4\.0, via Wikimedia Commons/);
+});
+
+test("a photo with no picture, no url or an unknown id draws nothing", () => {
+  assert.equal(photoFigure(photo({ picture: undefined }), URLS), undefined);
+  assert.equal(photoFigure(photo(), undefined), undefined);
+  assert.equal(
+    photoFigure(photo(), () => undefined),
+    undefined,
+  );
+});
+
+test("a photo's source must be an object url the app made", () => {
+  const figure = photoFigure(photo(), () => "https://evil.example/x.png");
+  assert.ok(figure);
+  assert.throws(() => assertSafeTree(figure));
+});
+
+test("a photo without a caption or credit has only the image", () => {
+  const block = photo({ caption: undefined });
+  (block as { picture: { credit?: string } }).picture.credit = undefined;
+  const figure = photoFigure(block, URLS);
+  assert.equal(figure?.children?.length, 1);
 });

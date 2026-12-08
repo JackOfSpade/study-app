@@ -22,13 +22,30 @@ import type {
   ClassroomDeck,
   TeacherReply,
 } from "../scripts/lib/classroom-schema.mjs";
+import { pictureRequest } from "./bridge-client";
 import type { bridgeRequest } from "./bridge-client";
 import { createPlayer } from "./classroom-player";
+import { summariseFinish, verdictWords } from "./classroom-finish";
+import {
+  figureCount,
+  figurePayload,
+  makeFigures,
+  pictureIdsOf,
+} from "./classroom-figures";
+import {
+  followStream,
+  heardLine,
+  prepSteps,
+  startStream,
+} from "./classroom-progress";
+import type { FigureProgress, StreamState } from "./classroom-progress";
+import { formatElapsed } from "./dom";
 import type { Player, TurnRequest } from "./classroom-player";
 import type { ClassroomStore } from "./classroom-store";
 import { classResultOf, learnerWords } from "./classroom-intake";
 import type { IntakeController } from "./classroom-intake";
 import { topicKey } from "./classroom-types";
+import { topicQuestion } from "./topic-questions";
 import type {
   CheckVerdict,
   ClassroomTopic,
@@ -37,7 +54,9 @@ import type {
   Rating,
   TopicProfile,
 } from "./classroom-types";
-import { createRecorder, createVoiceClient } from "./classroom-voice";
+import { createMic } from "./classroom-mic";
+import type { MicFactory } from "./classroom-mic";
+import { createVoiceClient } from "./classroom-voice";
 import type { VoiceClient } from "./classroom-voice";
 import { mountClassroomView } from "./classroom-view";
 import type { ClassroomView } from "./classroom-view";
@@ -54,7 +73,9 @@ export interface ClassroomHost {
   /** The learner's notes and what the tutor made of them. */
   intake: IntakeController;
   voice?: VoiceClient;
-  recorder?: () => ReturnType<typeof createRecorder>;
+  /** Finds a photo for a slide; the app's own route unless a test gives one. */
+  picture?: typeof pictureRequest;
+  mic?: MicFactory;
   reducedMotion(): boolean;
   log(type: string, data?: unknown): void;
   onClose(): void;
@@ -74,7 +95,7 @@ export interface ClassroomHost {
 export const NO_CAPABILITY = "Connect Claude to take a class.";
 export const PREPARING = "Preparing your class…";
 export const READING_NOTE = "Reading your note…";
-export const VOICE_OFF = "Voice off: captions only";
+export const VOICE_OFF = "Voice off";
 const SAVE_DELAY_MS = 400;
 
 /** The validator the host gives the store. */
@@ -223,6 +244,7 @@ export function acceptTeacherReply(
       text: reply.text,
       resume: reply.resume,
       ...(reply.verdict !== undefined ? { verdict: reply.verdict } : {}),
+      ...(reply.resolved !== undefined ? { resolved: reply.resolved } : {}),
     },
     kind,
   );
@@ -254,6 +276,33 @@ function make<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+const TRACK_NAMES: Record<string, string> = {
+  PY: "Python",
+  TS: "TypeScript",
+  PE: "Product engineering",
+};
+
+/** Where a topic sits for the learner: "Python · Topic 3 of 12 · Loops" on
+ * the learner's path, "Python · Loops" off it. */
+export function classLocation(
+  topic: ClassroomTopic,
+  pathTopics: { key: string; name: string }[] | undefined,
+): string {
+  const track = TRACK_NAMES[topic.track] ?? topic.track;
+  const list = pathTopics ?? [];
+  const at = list.findIndex((p) => p.key === topicKey(topic));
+  return at >= 0
+    ? `${track} · Topic ${at + 1} of ${list.length} · ${topic.name}`
+    : `${track} · ${topic.name}`;
+}
+
+/** True under the Vite dev server; node tests have no import.meta.env. */
+function isDevServer(): boolean {
+  return (
+    (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV === true
+  );
+}
+
 function button(label: string, className: string, run: () => void) {
   const b = make("button", className, label);
   b.type = "button";
@@ -275,6 +324,12 @@ export function createClassroom(host: ClassroomHost) {
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let ownedVoice: VoiceClient | undefined;
   let available: boolean | undefined;
+  /** The clock on the preparing screen, while a class is being written. */
+  let prepClock: ReturnType<typeof setInterval> | undefined;
+  /** Stops the figure pass of the class being prepared. */
+  let figuresAbort: AbortController | undefined;
+  /** The object URLs of the running class's photos, by picture id. */
+  let pictureUrls = new Map<string, string>();
 
   const shell = make("div", "classroom-shell");
   const tools = make("div", "classroom-tools");
@@ -308,11 +363,46 @@ export function createClassroom(host: ClassroomHost) {
 
   /** Ends the running class: saves its place, stops audio and recording. */
   function stopClass() {
+    // Leaving the preparing screen ends the figure pass with it.
+    figuresAbort?.abort();
+    figuresAbort = undefined;
+    if (prepClock !== undefined) clearInterval(prepClock);
+    prepClock = undefined;
     flushSave();
     player?.destroy();
     player = undefined;
     view?.destroy();
     view = undefined;
+    // The photos of the class that ended are let go with it.
+    for (const url of pictureUrls.values()) URL.revokeObjectURL(url);
+    pictureUrls = new Map();
+  }
+
+  /** Object URLs for the photos a class holds, from the picture store. A
+   * photo whose bytes are missing is simply left out. */
+  async function loadPictureUrls(deck: ClassroomDeck) {
+    const ids = pictureIdsOf(deck);
+    const urls = new Map<string, string>();
+    if (!ids.length) return urls;
+    try {
+      const blobs = await host.store.loadPictures(ids);
+      for (const [id, blob] of blobs) urls.set(id, URL.createObjectURL(blob));
+    } catch (error) {
+      host.log("classroom-pictures-read-failed", String(error));
+    }
+    return urls;
+  }
+
+  /** Swaps the screen. When the learner's focus was in the screen being
+   * replaced (the class they were using), it moves to the new one, so the
+   * keyboard and screen readers follow instead of landing on the page. */
+  function showScreen(box: HTMLElement, focus: HTMLElement = box) {
+    const active = document.activeElement;
+    const had = active === document.body || body.contains(active);
+    body.replaceChildren(box);
+    if (!had) return;
+    focus.tabIndex = -1;
+    focus.focus?.({ preventScroll: true });
   }
 
   function message(
@@ -323,6 +413,14 @@ export function createClassroom(host: ClassroomHost) {
     stopClass();
     tools.hidden = true;
     const box = make("div", "classroom-message");
+    if (topic)
+      box.appendChild(
+        make(
+          "p",
+          "classroom-location",
+          classLocation(topic, host.pathTopics?.()),
+        ),
+      );
     if (lead) box.appendChild(make("p", "classroom-summary", lead));
     const p = make("p", "classroom-message-text", text);
     p.setAttribute("role", "status");
@@ -330,7 +428,108 @@ export function createClassroom(host: ClassroomHost) {
     for (const a of actions)
       row.appendChild(button(a.label, "classroom-action", a.run));
     box.append(p, row);
-    body.replaceChildren(box);
+    showScreen(box);
+    return { box, text: p };
+  }
+
+  /** The preparing screen: the steps so far, the slide being written and an
+   * elapsed clock, so a class that takes minutes never looks stuck. */
+  function showPreparing(lead?: string) {
+    const { box, text: headline } = message(PREPARING, [], lead);
+    // The step being worked on is announced here, not on the headline.
+    headline.removeAttribute?.("role");
+    const status = make("p", "visually-hidden");
+    status.setAttribute("role", "status");
+    const bar = make("div", "generation-bar");
+    bar.setAttribute("aria-hidden", "true");
+    bar.appendChild(make("span"));
+    const list = make("ol", "generation-steps");
+    const clock = make("strong");
+    const elapsed = make("p", "generation-elapsed");
+    elapsed.setAttribute("aria-hidden", "true");
+    const hint = make("span");
+    elapsed.append("Elapsed ", clock, hint);
+    // Time since Claude last sent anything; amber with a note when it is long.
+    const heard = make("p", "generation-heard");
+    heard.hidden = true;
+    const quietNote = make("p", "generation-heard-note");
+    quietNote.hidden = true;
+    const quietStatus = make("p", "visually-hidden");
+    quietStatus.setAttribute("role", "status");
+    const wrap = make("div", "generation-progress classroom-preparing");
+    wrap.append(status, bar, list, elapsed, heard, quietNote, quietStatus);
+    box.appendChild(wrap);
+    const started = Date.now();
+    let stream: StreamState = startStream();
+    let lastText: number | undefined;
+    let quietSaid = false;
+    let figures: FigureProgress | undefined;
+    let said = "";
+    const draw = () => {
+      const steps = prepSteps(stream.stage, stream.progress, figures);
+      list.replaceChildren(
+        ...steps.map((step) => make("li", step.state, step.label)),
+      );
+      // The live line changes only when the step does, never with the clock.
+      const active = steps.find((step) => step.state === "active")?.label;
+      if (active && active !== said) {
+        said = active;
+        status.textContent = `${PREPARING} ${active}.`;
+      }
+    };
+    const tick = () => {
+      const ms = Date.now() - started;
+      clock.textContent = formatElapsed(ms);
+      hint.textContent =
+        ms >= 45_000
+          ? " · Still working: a full class can take a few minutes to write."
+          : "";
+      const line = heardLine(
+        lastText === undefined ? undefined : Date.now() - lastText,
+        stream.stage,
+      );
+      heard.hidden = !line;
+      heard.textContent = line?.text ?? "";
+      heard.className = line?.quiet
+        ? "generation-heard is-quiet"
+        : "generation-heard";
+      quietNote.hidden = !line?.quiet;
+      quietNote.textContent = line?.note ?? "";
+      // Said once, when the silence begins, not on every tick.
+      if (line?.quiet && !quietSaid) {
+        quietSaid = true;
+        quietStatus.textContent = "No word from Claude for 2 minutes.";
+      } else if (!line?.quiet && quietSaid) {
+        quietSaid = false;
+        quietStatus.textContent = "";
+      }
+    };
+    draw();
+    tick();
+    prepClock = setInterval(tick, 1000);
+    return {
+      text(sofar: string) {
+        if (sofar || stream.sawText) lastText = Date.now();
+        const next = followStream(stream, sofar);
+        const same =
+          next.stage === stream.stage &&
+          next.progress.title === stream.progress.title &&
+          next.progress.slides.length === stream.progress.slides.length;
+        stream = next;
+        if (!same) draw();
+        tick();
+      },
+      /** The figure pass began (`total` figures) or one more was drawn. */
+      drawing(total: number, drawn: number) {
+        figures = { total, drawn };
+        stream = { ...stream, stage: "drawing" };
+        draw();
+      },
+      checking() {
+        stream = { ...stream, stage: "checking" };
+        draw();
+      },
+    };
   }
 
   function close() {
@@ -352,18 +551,42 @@ export function createClassroom(host: ClassroomHost) {
   ) {
     stopClass();
     tools.hidden = true;
-    const tally = checkTally(deck, checks);
+    const sum = summariseFinish(deck, checks, questions);
     const box = make("div", "classroom-message classroom-finished");
-    box.appendChild(make("h2", "classroom-title", "Class finished"));
     box.appendChild(
-      make(
-        "p",
-        "classroom-tally",
-        tally.total === 0
-          ? "This class had no check questions."
-          : `Checks: ${tally.right} right, ${tally.partly} partly right, ${tally["not-yet"]} not yet, ${tally.skipped} skipped, of ${tally.total}.`,
-      ),
+      make("p", "classroom-location", classLocation(t, host.pathTopics?.())),
     );
+    const heading = make("h2", "classroom-title", "Class finished");
+    box.appendChild(heading);
+    box.appendChild(make("p", "classroom-finish-headline", sum.headline));
+    if (sum.total > 0) box.appendChild(make("p", "classroom-tally", sum.tally));
+    if (sum.workOnFirst.length) {
+      const work = make("section", "classroom-finish-work");
+      work.setAttribute("aria-label", "Work on first");
+      work.appendChild(make("h3", "classroom-finish-heading", "Work on first"));
+      const list = make("ul", "classroom-finish-list");
+      for (const item of sum.workOnFirst) {
+        const li = make("li");
+        li.append(
+          make("strong", undefined, `${item.slideTitle}: `),
+          `${item.prompt} (${verdictWords(item.verdict)})`,
+        );
+        list.appendChild(li);
+      }
+      work.appendChild(list);
+      box.appendChild(work);
+    }
+    if (sum.questions.length) {
+      const asked = make("section", "classroom-finish-questions");
+      asked.setAttribute("aria-label", "Your questions");
+      asked.appendChild(
+        make("h3", "classroom-finish-heading", "Questions you asked"),
+      );
+      const list = make("ul", "classroom-finish-list");
+      for (const q of sum.questions) list.appendChild(make("li", undefined, q));
+      asked.appendChild(list);
+      box.appendChild(asked);
+    }
     const reason = make("p", "classroom-error");
     reason.setAttribute("role", "status");
     const row = make("div", "classroom-row");
@@ -376,9 +599,20 @@ export function createClassroom(host: ClassroomHost) {
           else close();
         }),
       );
+    const again = record;
+    if (again?.deck)
+      row.appendChild(
+        button("Replay the class", "classroom-action", () => {
+          const fresh: DeckRecord = { ...again, slide: 0, checks: {} };
+          delete fresh.finishedAt;
+          const m = ++seq;
+          void save(fresh);
+          void launch(fresh, 0, {}, false, m);
+        }),
+      );
     row.appendChild(button("Close", "classroom-action", close));
     box.append(reason, row);
-    body.replaceChildren(box);
+    showScreen(box, heading);
   }
 
   function finishClass(
@@ -427,6 +661,11 @@ export function createClassroom(host: ClassroomHost) {
     const deck = rec.deck;
     const t = topic;
     if (!deck || !t) return;
+    const urls = await loadPictureUrls(deck);
+    const drop = () => {
+      for (const url of urls.values()) URL.revokeObjectURL(url);
+    };
+    if (mine !== seq) return drop();
     const voice = host.voice ?? (ownedVoice ??= createVoiceClient());
     if (available === undefined) {
       try {
@@ -435,13 +674,15 @@ export function createClassroom(host: ClassroomHost) {
         available = false;
       }
     }
-    if (mine !== seq) return;
+    if (mine !== seq) return drop();
     stopClass();
+    pictureUrls = urls;
     record = rec;
     questions = [];
     const voiceOn = available === true;
-    const makeRecorder = voiceOn
-      ? (host.recorder ?? (() => createRecorder()))
+    const makeMic = voiceOn
+      ? (host.mic ??
+        ((events) => createMic(events, { monitorWhileMuted: true })))
       : undefined;
 
     tools.hidden = false;
@@ -462,6 +703,13 @@ export function createClassroom(host: ClassroomHost) {
         void generate(t, rating, deck.title, m);
       }),
     );
+    if (isDevServer())
+      tools.appendChild(
+        button("Regenerate (dev)", "classroom-action", () => {
+          const m = ++seq;
+          void generate(t, rating, undefined, m);
+        }),
+      );
 
     const viewHost = make("div", "classroom-view");
     body.replaceChildren(viewHost);
@@ -470,23 +718,25 @@ export function createClassroom(host: ClassroomHost) {
       container: viewHost,
       deck,
       reducedMotion: host.reducedMotion,
-      ...(makeRecorder
+      ...(makeMic
         ? {
-            recorder: makeRecorder,
+            mic: makeMic,
             transcribe: (blob: Blob) => voice.transcribe(blob),
           }
         : {}),
       onClose: close,
+      location: classLocation(t, host.pathTopics?.()),
+      tools,
+      pictureUrl: (id) => pictureUrls.get(id),
       ...(voiceOn ? {} : { voiceNote: VOICE_OFF }),
     });
     view = mounted;
     const made = createPlayer({
       deck,
       speaker: mounted.speaker,
+      hasPicture: (id) => pictureUrls.has(id),
       voice: voiceOn ? { speak: (text) => voice.speak(text) } : undefined,
       teacher: async (request) => {
-        if (request.kind === "question" && request.learner.trim())
-          questions.push(request.learner.trim());
         const note = host.intake.note(topicKey(t));
         const reply = await host.request(
           "classroom-turn",
@@ -497,7 +747,17 @@ export function createClassroom(host: ClassroomHost) {
             host.learnerStyle?.(),
           ),
         );
-        return acceptTeacherReply(reply, request.kind);
+        const accepted = acceptTeacherReply(reply, request.kind);
+        // Only the message that opens a question is listed, and only once its
+        // reply is accepted: a failed send that is retried is not listed twice,
+        // and the follow-ups of a thread ("got it", "why?") belong to it.
+        if (
+          request.kind === "question" &&
+          !request.thread?.length &&
+          request.learner.trim()
+        )
+          questions.push(request.learner.trim());
+        return accepted;
       },
       now: () => Date.now(),
       setTimer: (fn, ms) => globalThis.setTimeout(fn, ms) as unknown as number,
@@ -520,6 +780,68 @@ export function createClassroom(host: ClassroomHost) {
     void made.start();
   }
 
+  /** Draws the figures the new class asks for, before it opens, and returns
+   * the class with the drawn ones filled in and the rest removed. A class
+   * whose figures are already drawn is returned as it is. */
+  async function drawFigures(
+    deck: ClassroomDeck,
+    prep: { drawing(total: number, drawn: number): void; checking(): void },
+    mine: number,
+    deckKey: string,
+  ): Promise<ClassroomDeck> {
+    const total = figureCount(deck);
+    if (!total) return deck;
+    let drawn = 0;
+    prep.drawing(total, drawn);
+    const abort = new AbortController();
+    figuresAbort = abort;
+    const next = await makeFigures({
+      deck,
+      signal: abort.signal,
+      request: (job, signal) =>
+        host.request("classroom-figure", figurePayload(job), { signal }),
+      requestPhoto: (job, signal) =>
+        (host.picture ?? pictureRequest)(
+          {
+            requestId: job.requestId,
+            search: job.search,
+            shows: job.shows,
+            alt: job.alt,
+            slide: job.slide,
+          },
+          signal,
+        ),
+      storePicture: (id, photo) =>
+        host.store.savePicture(
+          id,
+          deckKey,
+          photo.mediaType,
+          new Blob([photo.bytes as BlobPart], { type: photo.mediaType }),
+        ),
+      discardPicture: (id) => host.store.deletePicture?.(id),
+      onEvent: (event) => {
+        if (event.outcome === "drawn") drawn++;
+        if (mine === seq) prep.drawing(total, drawn);
+        if (event.outcome !== "drawn")
+          host.log(
+            event.kind === "photo" ? "classroom-photo" : "classroom-figure",
+            `${event.outcome} (slide ${event.slide + 1}, ${event.ms} ms)`,
+          );
+      },
+    });
+    if (figuresAbort === abort) figuresAbort = undefined;
+    if (mine === seq) prep.checking();
+    return next;
+  }
+
+  /** Lets go of the stored photos of a class that will not be saved. */
+  function releasePictures(deck: ClassroomDeck) {
+    for (const id of pictureIdsOf(deck))
+      void Promise.resolve(host.store.deletePicture?.(id)).catch(
+        () => undefined,
+      );
+  }
+
   async function generate(
     t: ClassroomTopic,
     rate: Rating | undefined,
@@ -527,7 +849,7 @@ export function createClassroom(host: ClassroomHost) {
     mine: number,
     lead?: string,
   ) {
-    message(PREPARING, [], lead);
+    const prep = showPreparing(lead);
     const requestId = crypto.randomUUID();
     const learner = learnerFor(t);
     const base: DeckRecord = {
@@ -575,9 +897,21 @@ export function createClassroom(host: ClassroomHost) {
             pathTopics: host.pathTopics?.(),
           },
         ),
+        {
+          onText: (sofar) => {
+            if (mine === seq) prep.text(sofar);
+          },
+        },
       );
       if (mine !== seq) return;
+      prep.checking();
       deck = acceptDeck(reply, requestId);
+      deck = await drawFigures(deck, prep, mine, base.key);
+      if (mine !== seq) {
+        // This class is never saved: the photos it stored go with it.
+        releasePictures(deck);
+        return;
+      }
     } catch (error) {
       if (mine !== seq) return;
       const text =
@@ -585,6 +919,13 @@ export function createClassroom(host: ClassroomHost) {
           ? error.message.slice(0, 300)
           : "Something went wrong.";
       void save(replaced ?? { ...base, state: "failed", error: text });
+      // Photos kept for the class that did not open are let go.
+      void host.store
+        .deletePicturesFor(
+          base.key,
+          replaced?.deck ? pictureIdsOf(replaced.deck) : [],
+        )
+        .catch(() => undefined);
       message(`The class could not be prepared. ${text}`, [
         {
           label: "Retry",
@@ -599,14 +940,23 @@ export function createClassroom(host: ClassroomHost) {
     }
     const methods = deck.methods ?? [];
     const ready: DeckRecord = { ...base, state: "ready", deck, methods };
+    // A newer run owns the topic now: this class is never saved, and only
+    // the photos this run stored are let go.
+    const superseded = () => {
+      if (mine === seq) return false;
+      releasePictures(deck);
+      return true;
+    };
     const detours = classDetours(deck, topicKey(t), host.pathTopics?.());
     if (detours.length)
       try {
         await host.store.addDetours?.(topicKey(t), detours);
+        if (superseded()) return;
         host.onDetours?.(topicKey(t), detours);
       } catch (error) {
         host.log("classroom-detours-save-failed", String(error));
       }
+    if (superseded()) return;
     try {
       // A follow-up class records only the methods aimed at the stuck
       // points; a first class records every method it used.
@@ -617,13 +967,23 @@ export function createClassroom(host: ClassroomHost) {
     } catch (error) {
       host.log("classroom-methods-save-failed", String(error));
     }
+    if (superseded()) return;
     await save(ready);
+    // Saved: this class may be what reopens (a newer run that fails restores
+    // it), so its photos stay; a newer run that saves lets them go by key.
+    if (mine !== seq) return;
+    // The photos of the class this one replaces are let go.
+    void host.store
+      .deletePicturesFor(base.key, pictureIdsOf(deck))
+      .catch((error: unknown) =>
+        host.log("classroom-pictures-clean-failed", String(error)),
+      );
     if (mine !== seq) return;
     await launch(ready, 0, {}, false, mine);
   }
 
   /** A labelled text box with the intake's own limit. */
-  function field(id: string, label: string, placeholder?: string) {
+  function field(id: string, label: string, detail?: string) {
     const wrap = make("div", "classroom-intake-field");
     const name = make("label", "classroom-intake-label", label);
     name.htmlFor = id;
@@ -631,8 +991,9 @@ export function createClassroom(host: ClassroomHost) {
     area.id = id;
     area.rows = 4;
     area.maxLength = 2000;
-    if (placeholder) area.placeholder = placeholder;
-    wrap.append(name, area);
+    if (detail) wrap.append(name, make("p", "classroom-intake-detail", detail));
+    else wrap.append(name);
+    wrap.append(area);
     return { wrap, area };
   }
 
@@ -646,10 +1007,11 @@ export function createClassroom(host: ClassroomHost) {
 
   /** The first step of a class on a topic without a note. */
   function showIntakeStep(t: ClassroomTopic, mine: number) {
+    const question = topicQuestion(topicKey(t), t.name);
     const { wrap, area } = field(
       "classroom-intake-note",
-      `Before we start: what do you already know about ${t.name}? What's unclear?`,
-      "e.g. I know what a binary tree is, but not how to sort one.",
+      question.ask,
+      question.detail,
     );
     const status = make("p", "classroom-error");
     status.setAttribute("role", "status");
@@ -664,7 +1026,7 @@ export function createClassroom(host: ClassroomHost) {
         }
         void readNote(t, mine, () => host.intake.submit(t, words));
       }),
-      button("Skip: teach from the basics", "classroom-action", () => {
+      button("This is all new to me", "classroom-action", () => {
         void generate(t, rating, undefined, mine);
       }),
     );

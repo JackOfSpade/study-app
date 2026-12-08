@@ -6,6 +6,7 @@ import {
   createClassroomStore,
   validDeckRecord,
   validDetourRecord,
+  validPictureRow,
   validRatingRecord,
 } from "../src/classroom-store";
 import {
@@ -100,6 +101,7 @@ test("ratings round trip and clear", async () => {
     `${CLASSROOM_DB}/learner`,
     `${CLASSROOM_DB}/methods`,
     `${CLASSROOM_DB}/notes`,
+    `${CLASSROOM_DB}/pictures`,
     `${CLASSROOM_DB}/ratings`,
     `${CLASSROOM_DB}/sheets`,
   ]);
@@ -293,8 +295,9 @@ test("a version-1 database upgrades to add notes and keeps decks and ratings", a
     `${CLASSROOM_DB}/sheets`,
     `${CLASSROOM_DB}/learner`,
     `${CLASSROOM_DB}/detours`,
+    `${CLASSROOM_DB}/pictures`,
   ]);
-  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@5`));
+  assert.ok(fake.log.opened.includes(`${CLASSROOM_DB}@6`));
 });
 
 test("a version-2 database upgrades to add methods and sheets and keeps decks, ratings and notes", async () => {
@@ -321,6 +324,7 @@ test("a version-2 database upgrades to add methods and sheets and keeps decks, r
     `${CLASSROOM_DB}/sheets`,
     `${CLASSROOM_DB}/learner`,
     `${CLASSROOM_DB}/detours`,
+    `${CLASSROOM_DB}/pictures`,
   ]);
   assert.deepEqual(await store.methodsTried("PY:windows"), []);
   assert.deepEqual(await store.addMethodsTried("PY:windows", ["parsons"]), [
@@ -438,4 +442,90 @@ test("detours are appended, read back oldest first, and an invalid row reads as 
   );
   assert.equal(validDetourRecord({ ...rows[0], to: "nope" }), undefined);
   assert.equal(validDetourRecord({ ...rows[0], skill: "" }), undefined);
+});
+
+const PIC_A = `pic-${"a".repeat(32)}`;
+const PIC_B = `pic-${"b".repeat(32)}`;
+const PNG = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]);
+const blobOf = (type = "image/png") => new Blob([PNG], { type });
+
+test("pictures are saved, read back by id and deleted with their class", async () => {
+  const h = setup();
+  await h.store.savePicture(PIC_A, "PY:a", "image/png", blobOf());
+  await h.store.savePicture(PIC_B, "PY:b", "image/png", blobOf());
+  const got = await h.store.loadPictures([PIC_A, PIC_B, "pic-nope"]);
+  assert.deepEqual([...got.keys()].sort(), [PIC_A, PIC_B]);
+  assert.equal(got.get(PIC_A)?.size, PNG.length);
+  assert.equal(got.get(PIC_A)?.type, "image/png");
+  await h.store.deletePicturesFor("PY:a");
+  assert.deepEqual(
+    [...(await h.store.loadPictures([PIC_A, PIC_B])).keys()],
+    [PIC_B],
+  );
+});
+
+test("deletePicturesFor keeps the ids it is told to keep", async () => {
+  const h = setup();
+  await h.store.savePicture(PIC_A, "PY:a", "image/png", blobOf());
+  await h.store.savePicture(PIC_B, "PY:a", "image/png", blobOf());
+  await h.store.deletePicturesFor("PY:a", [PIC_B]);
+  assert.deepEqual(
+    [...(await h.store.loadPictures([PIC_A, PIC_B])).keys()],
+    [PIC_B],
+  );
+});
+
+test("removing a class removes its pictures", async () => {
+  const h = setup();
+  await h.store.putDeck(record());
+  await h.store.savePicture(PIC_A, "PY:windows", "image/png", blobOf());
+  await h.store.removeDeck("PY:windows");
+  assert.equal((await h.store.loadPictures([PIC_A])).size, 0);
+});
+
+test("an unsound picture row reads as missing and a bad save is refused", async () => {
+  const fake = fakeLessonIdb();
+  const store = createClassroomStore({ factory: () => fake.factory });
+  await store.savePicture(PIC_A, "PY:a", "image/png", blobOf());
+  assert.equal(
+    validPictureRow({ key: PIC_A, deckKey: "PY:a", mediaType: "image/png" }),
+    undefined,
+  );
+  assert.equal(
+    validPictureRow({
+      key: "pic-1",
+      deckKey: "PY:a",
+      mediaType: "image/png",
+      blob: blobOf(),
+      bytes: PNG.length,
+      createdAt: "now",
+    }),
+    undefined,
+  );
+  await assert.rejects(
+    store.savePicture(
+      PIC_B,
+      "PY:a",
+      "image/png",
+      new Blob([], { type: "image/png" }),
+    ),
+  );
+  await assert.rejects(
+    store.savePicture(PIC_B, "PY:a", "image/png", blobOf("image/gif")),
+  );
+  assert.equal((await store.loadPictures([PIC_B])).size, 0);
+});
+
+test("an older database upgrades to add pictures and keeps its classes", async () => {
+  const fake = fakeLessonIdb();
+  const deck = record();
+  fake.seed(CLASSROOM_DB, { decks: { [deck.key]: deck } });
+  const store = createClassroomStore({
+    factory: () => fake.factory,
+    validateDeck: (d) => d as ClassroomDeck,
+  });
+  assert.equal((await store.deck(deck.key))?.key, deck.key);
+  await store.savePicture(PIC_A, deck.key, "image/png", blobOf());
+  assert.equal((await store.loadPictures([PIC_A])).size, 1);
+  assert.ok(fake.log.created.includes(`${CLASSROOM_DB}/pictures`));
 });

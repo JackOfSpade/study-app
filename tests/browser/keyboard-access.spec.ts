@@ -56,7 +56,7 @@ test("settings has keyboard focus and explicit close preserves the open Claude q
   await toggle.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#settings")).toBeVisible();
-  await expect(page.locator("#settings-career-focus")).toBeFocused();
+  await expect(page.locator("#display-scale")).toBeFocused();
   await page.locator("#settings-close").click();
   await expect(page.locator("#settings")).toBeHidden();
   await expect(page.locator("#menu-home")).toBeVisible();

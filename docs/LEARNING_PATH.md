@@ -31,7 +31,7 @@ place of Start next.
 ```
 Start next
   ├─ A review, a recheck or a milestone ─► Test
-  └─ A topic ─► Topic note: "Tell the tutor what you know about <topic>" (required; one-click "Or say you're new to it")
+  └─ A topic ─► Topic question: a plain question about <topic> (required; "Continue", or one-click "This is all new to me")
                  └─ The tutor reads the note (nothing else can start meanwhile; the note also re-plans the route, §9)
                       ├─ The note says they know it well, or the route marks it "test first" ─► Test (test out)
                       └─ Otherwise ──► Tailored lesson ──────► Test
@@ -41,10 +41,13 @@ Start next
 ```
 
 **Topic notes.** The learner discloses what they know one topic at a time, as each topic comes up: the free-text
-`topic-intake` note and its profile. It decides test out or lesson, shapes the lesson, and feeds the planner; it is
+`topic-intake` note and its profile. The dialog asks a natural, per-topic question written in `src/topic-questions.ts`
+(its heading is the short question, a paragraph under it says what the topic covers and asks what they have done and
+what feels new; it never repeats the curriculum title). The buttons are "Continue" and, on the same row, "This is all
+new to me". The note decides test out or lesson, shapes the lesson, and feeds the planner; it is
 never evidence. The dialog Start next opens cannot be closed or skipped (no Close, Escape does nothing, and the home
-behind it is hidden) until the note is saved and read; it then goes on by itself. The home's "Tell the tutor what you
-know about it" still lets the learner update a note, and that dialog can be closed. Since 2026-12-07 there is no
+behind it is hidden) until the note is saved and read; it then goes on by itself. The home's "Update what you know
+about this topic" still lets the learner update a note, and that dialog can be closed. Since 2026-12-07 there is no
 whole-background note: an earlier saved one is still sent to the planner, but it is no longer asked for.
 
 **Rechecks.** Start next serves a due recheck only for a topic finished on the path. Reviews recorded before the

@@ -78,7 +78,8 @@ export async function createAppServer({
         proxy.destroy();
       };
       // An AI task legitimately outlasts this; the gateway enforces its own limit.
-      if (req.url !== "/api/bridge")
+      // A photo request searches, downloads and then asks Claude, so it does too.
+      if (req.url !== "/api/bridge" && req.url !== "/api/classroom/picture")
         proxy.setTimeout(65_000, () => end("timeout"));
       proxy.on("error", () => {
         if (ended === "client") return;

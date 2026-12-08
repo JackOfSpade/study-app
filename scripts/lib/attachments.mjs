@@ -82,20 +82,25 @@ export function validateAttachments(operation, payload, attachments) {
   return { images };
 }
 
+/** The text label that precedes one picture: a learner drawing is tied to its
+ * message; any other picture (a photo candidate) carries its own label. */
+function imageLabel(image) {
+  return typeof image.label === "string"
+    ? image.label
+    : `Picture of the learner drawing in message ${image.messageId}: the board as they saw it, with their own marks on top.`;
+}
+
 /** The one stream-json user message written to the Claude CLI's stdin. */
 export function userMessageLine(user, images = []) {
   const content = [{ type: "text", text: user }];
   for (const image of images) {
     content.push(
-      {
-        type: "text",
-        text: `Picture of the learner drawing in message ${image.messageId}: the board as they saw it, with their own marks on top.`,
-      },
+      { type: "text", text: imageLabel(image) },
       {
         type: "image",
         source: {
           type: "base64",
-          media_type: "image/png",
+          media_type: image.mediaType ?? "image/png",
           data: image.data,
         },
       },

@@ -9,6 +9,7 @@
  * The contract for callers is scripts/lib/lesson-schema.d.mts.
  */
 
+import { safeSvg, svgText } from "./svg-safe.mjs";
 import { BOARD_FORMAT, applyChange, normalizeChange } from "./board-schema.mjs";
 
 export const LESSON_LIMITS = Object.freeze({
@@ -32,6 +33,7 @@ export const LESSON_BLOCK_KINDS = Object.freeze([
   "code",
   "diagram",
   "board",
+  "svg",
   "table",
   "steps",
   "predict",
@@ -413,12 +415,32 @@ function recall(block) {
     exemplar: text(own(block, "exemplar"), "recall exemplar", 1, 1000, "block"),
   };
 }
+/** A free-form figure. `shows` is what the deck author wants drawn; `svg` is
+ * added later by a separate drawing pass and is absent while the figure is
+ * pending. An svg that is not safe makes the whole block invalid. */
+function svgBlock(block) {
+  const out = {
+    kind: "svg",
+    alt: text(own(block, "alt"), "svg alt", 1, 240),
+  };
+  const caption = optionalText(own(block, "caption"), "svg caption", 160);
+  if (caption !== undefined) out.caption = caption;
+  out.shows = text(own(block, "shows"), "svg shows", 1, 400);
+  const raw = own(block, "svg");
+  if (raw !== undefined && raw !== null) {
+    const safe = safeSvg(raw);
+    if (safe === null) throw bad("svg figure is not plain, self-contained SVG");
+    out.svg = safe;
+  }
+  return out;
+}
 const BLOCKS = {
   prose,
   callout,
   code,
   diagram,
   board,
+  svg: svgBlock,
   table,
   steps,
   predict,
@@ -575,6 +597,14 @@ function blockText(block) {
         .filter(Boolean)
         .join("\n");
     }
+    case "svg":
+      return [
+        `Figure: ${block.alt}`,
+        block.caption ? `Caption: ${block.caption}` : "",
+        block.svg ? svgText(block.svg) : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
     case "table":
       return [
         block.caption ? `Table: ${block.caption}` : "Table:",

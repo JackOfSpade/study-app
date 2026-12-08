@@ -47,7 +47,7 @@ interface StudySessionHost {
   onQuizTopic?(key: string): void;
   /** "Read the cheat sheet" on a done topic; absent until cheat sheets exist. */
   onCheatSheet?(key: string): void;
-  /** "Tell the tutor what you know about it" on the current topic. */
+  /** "Update what you know about this topic" on the current topic. */
   onKnowTopic?(key: string): void;
   /** What the route planner is doing, for the home's status line. */
   planStatus?(): PlanStatus;

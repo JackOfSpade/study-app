@@ -232,3 +232,23 @@ export function expandSequence(
 export function expandBoxes(
   op: Extract<BoardOp, { op: "boxes" }>,
 ): BoardNewElement[];
+
+/** One soft layout problem in an authored figure. `drop` names the free text
+ * elements whose removal fixes it (never a shape). */
+export interface BoardLintProblem {
+  rule: "text-overlap" | "off-canvas" | "label-overflow";
+  message: string;
+  ids: string[];
+  drop: string[];
+}
+/** A soft layout check: text crossing text or a shape's label, anything
+ * outside the canvas, a label longer than its shape holds. */
+export function lintBoard(
+  elements: readonly BoardElement[],
+): BoardLintProblem[];
+/** The change without the free text elements `ids`; unchanged when that would
+ * empty the figure. */
+export function changeWithout(
+  change: BoardChange,
+  ids: readonly string[],
+): BoardChange;

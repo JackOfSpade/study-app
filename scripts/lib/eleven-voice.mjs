@@ -7,6 +7,12 @@ export const KEYCHAIN_SERVICE = "infinite-canvas-elevenlabs-api-key";
 export const TTS_MODEL = "eleven_v4_turbo";
 export const SCRIBE_MODEL = "scribe_v2";
 export const MS_PER_WORD = 390;
+// A calm teaching voice. ElevenLabs defaults to stability 0.5 when nothing is
+// sent; a little steadier keeps long narration even. Interview Helper uses 0.3
+// for expressive calls, which is wrong for a lesson.
+export const DEFAULT_STABILITY = 0.55;
+export const DEFAULT_SIMILARITY = 0.75;
+export const DEFAULT_SPEED = 0.95;
 
 const API = "https://api.elevenlabs.io";
 const KEY_RETRY_MS = 60_000;
@@ -173,6 +179,11 @@ function mapAlignment(body) {
   return { chars: [...chars], starts: [...starts], ends: [...ends] };
 }
 
+function clampEnv(raw, low, high, fallback) {
+  const n = typeof raw === "string" && raw.trim() ? Number(raw) : NaN;
+  return Number.isFinite(n) ? Math.min(high, Math.max(low, n)) : fallback;
+}
+
 export function createElevenVoice({
   fetch: fetchImpl = globalThis.fetch,
   readKey = readElevenLabsKey,
@@ -184,6 +195,16 @@ export function createElevenVoice({
   let keyFailure;
   let voiceId;
   const cache = new Map();
+  const settings = {
+    stability: clampEnv(
+      env?.STUDY_ELEVENLABS_STABILITY,
+      0,
+      1,
+      DEFAULT_STABILITY,
+    ),
+    similarity_boost: DEFAULT_SIMILARITY,
+    speed: clampEnv(env?.STUDY_ELEVENLABS_SPEED, 0.7, 1.2, DEFAULT_SPEED),
+  };
 
   async function getKey() {
     if (key !== undefined) return key;
@@ -267,7 +288,7 @@ export function createElevenVoice({
       const apiKey = await getKey();
       const id = await getVoiceId();
       const cacheKey = createHash("sha256")
-        .update(`${id}\n${TTS_MODEL}\n${spoken}`)
+        .update(`${id}\n${TTS_MODEL}\n${JSON.stringify(settings)}\n${spoken}`)
         .digest("hex");
       const hit = cache.get(cacheKey);
       if (hit) {
@@ -284,7 +305,11 @@ export function createElevenVoice({
             "xi-api-key": apiKey,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify({ text: spoken, model_id: TTS_MODEL }),
+          body: JSON.stringify({
+            text: spoken,
+            model_id: TTS_MODEL,
+            voice_settings: settings,
+          }),
           ...(signal ? { signal } : {}),
         },
       );
@@ -319,6 +344,10 @@ export function createElevenVoice({
       const apiKey = await getKey();
       const form = new FormData();
       form.append("model_id", SCRIBE_MODEL);
+      // A learner question goes to the teacher as clean text: no "(coughs)"
+      // style audio-event tags, and no filler words.
+      form.append("tag_audio_events", "false");
+      form.append("no_verbatim", "true");
       form.append(
         "file",
         new Blob([audio], { type: mediaType }),

@@ -189,6 +189,7 @@ test("speak builds the request, maps the alignment and caches", async () => {
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     text: "hi",
     model_id: TTS_MODEL,
+    voice_settings: { stability: 0.55, similarity_boost: 0.75, speed: 0.95 },
   });
   assert.deepEqual(await voice.speak("hi"), result);
   assert.equal(calls.length, 1);
@@ -299,6 +300,8 @@ test("transcribe sends multipart form data and trims the text", async () => {
   const form = calls[0].init.body;
   assert.ok(form instanceof FormData);
   assert.equal(form.get("model_id"), SCRIBE_MODEL);
+  assert.equal(form.get("tag_audio_events"), "false");
+  assert.equal(form.get("no_verbatim"), "true");
   const file = form.get("file");
   assert.equal(file.type, "audio/webm");
   assert.equal(file.name, "recording.webm");
@@ -324,4 +327,36 @@ test("transcribe rejects bad media types, empty and oversized audio", async () =
     }),
     { text: "ok" },
   );
+});
+
+test("voice settings come from the environment, are clamped, and are cached with the clip", async () => {
+  const { fetch, calls } = recorder(() =>
+    json({ audio_base64: "QUJD", alignment: timing }),
+  );
+  const steady = voiceWith(fetch, {
+    env: {
+      STUDY_ELEVENLABS_VOICE_ID: "voice1",
+      STUDY_ELEVENLABS_STABILITY: "0.9",
+      STUDY_ELEVENLABS_SPEED: "9",
+    },
+  });
+  await steady.speak("hi");
+  // Out-of-range values are clamped, not forwarded.
+  assert.deepEqual(JSON.parse(calls[0].init.body).voice_settings, {
+    stability: 0.9,
+    similarity_boost: 0.75,
+    speed: 1.2,
+  });
+  await steady.speak("hi");
+  assert.equal(calls.length, 1);
+  // Unparseable values fall back to the calm defaults.
+  const loose = voiceWith(fetch, {
+    env: {
+      STUDY_ELEVENLABS_VOICE_ID: "voice1",
+      STUDY_ELEVENLABS_STABILITY: "x",
+    },
+  });
+  await loose.speak("hi");
+  assert.equal(calls.length, 2);
+  assert.equal(JSON.parse(calls[1].init.body).voice_settings.stability, 0.55);
 });

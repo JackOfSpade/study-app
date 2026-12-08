@@ -2,6 +2,9 @@ export const KEYCHAIN_SERVICE: "infinite-canvas-elevenlabs-api-key";
 export const TTS_MODEL: "eleven_v4_turbo";
 export const SCRIBE_MODEL: "scribe_v2";
 export const MS_PER_WORD: 390;
+export const DEFAULT_STABILITY: 0.55;
+export const DEFAULT_SIMILARITY: 0.75;
+export const DEFAULT_SPEED: 0.95;
 
 export type VoiceErrorCode =
   "voice-unavailable" | "voice-quota" | "bad-input" | "voice-failed";

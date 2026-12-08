@@ -307,11 +307,20 @@ export async function mockClaudeStudy(
               verdict: "right",
               requestId: body.payload.requestId,
             }
-          : {
-              text: "Good question: the line moves one person at a time.",
-              resume: "continue",
-              requestId: body.payload.requestId,
-            },
+          : body.payload.learner.includes("explain more")
+            ? {
+                // The teacher asks whether that helped and holds the class.
+                text: "The line moves one person at a time. Does that clear it up?",
+                resume: "continue",
+                resolved: false,
+                requestId: body.payload.requestId,
+              }
+            : {
+                text: "Good question: the line moves one person at a time.",
+                resume: "continue",
+                resolved: true,
+                requestId: body.payload.requestId,
+              },
       );
     if (body.operation === "generate") {
       const c = forced.shift() ?? body.payload.contract;

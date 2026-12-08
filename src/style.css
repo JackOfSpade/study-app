@@ -580,14 +580,6 @@ pre {
   }
 }
 
-.career-focus-label {
-  display: block;
-  margin: 16px 0 6px;
-}
-#career-focus {
-  max-width: 100%;
-  padding: 8px;
-}
 /* The embedded terminal lives in the study view as an ordinary block. */
 #study-terminal-slot {
   min-width: 0;
@@ -870,4 +862,16 @@ pre {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+.generation-heard,
+.generation-heard-note {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+/* Amber that reads on the dark and the light theme alike. */
+.generation-heard.is-quiet {
+  color: #e09a2c;
+  font-weight: 600;
 }

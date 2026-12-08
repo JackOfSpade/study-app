@@ -30,7 +30,7 @@ export interface WorkspaceViewHost {
   onQuizTopic?(key: string): void;
   /** "Read the cheat sheet" on a done topic's key. */
   onCheatSheet?(key: string): void;
-  /** "Tell the tutor what you know about it" on the current topic's key. */
+  /** "Update what you know about this topic" on the current topic's key. */
   onKnowTopic?(key: string): void;
   /** What the route planner is doing. */
   planStatus?(): PlanStatus;

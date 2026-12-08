@@ -63,6 +63,8 @@ export async function checkBridge() {
 }
 /** How long one request waits for the bridge to answer. */
 const REQUEST_TIMEOUT_MS = 30 * 60_000;
+/** A photo search and pick must finish inside the figure pass budget. */
+const PICTURE_TIMEOUT_MS = 115_000;
 const INTERRUPTED_MESSAGE =
   "The connection to the study relay was lost before the reply arrived. The saved request is sent again automatically once the relay is reachable.";
 const ENDED_EARLY_MESSAGE =
@@ -190,6 +192,8 @@ interface BridgeRequestOptions {
   onText?: (text: string) => void;
   /** Pictures sent beside the payload as a top-level field (never inside it). */
   attachments?: { sha256: string; mediaType: "image/png"; data: string }[];
+  /** Cancels the request: the relay sees the caller go away and stops the work. */
+  signal?: AbortSignal;
 }
 /** T describes the operation reply; domain callers still validate its contents. */
 export async function bridgeRequest<T extends object = Record<string, unknown>>(
@@ -217,7 +221,9 @@ export async function bridgeRequest<T extends object = Record<string, unknown>>(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body,
-      signal: timeout,
+      signal: options?.signal
+        ? AbortSignal.any([timeout, options.signal])
+        : timeout,
     });
   } catch (error) {
     // The wait budget running out is a decision, not a cut line.
@@ -245,4 +251,55 @@ export async function bridgeRequest<T extends object = Record<string, unknown>>(
     throw Error(message);
   }
   return data as T;
+}
+
+/** One photo the picture route found for a class slide. */
+export interface PictureReply {
+  mediaType: string;
+  data: string;
+  width: number;
+  height: number;
+  description: string;
+  credit?: string;
+  source?: string;
+}
+
+/** Asks the app server for a photo for one slide (POST /api/classroom/picture).
+ * Resolves to the photo, or null when the search found none that fits; throws
+ * when the request fails. Only words from the class go out. */
+export async function pictureRequest(
+  body: {
+    requestId: string;
+    search: string;
+    shows: string;
+    alt: string;
+    slide: {
+      title: string;
+      script: string;
+      blocks: { index: number; text: string }[];
+    };
+  },
+  signal?: AbortSignal,
+): Promise<PictureReply | null> {
+  const timeout = AbortSignal.timeout(PICTURE_TIMEOUT_MS);
+  const r = await fetch("/api/classroom/picture", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+  });
+  let data: { picture?: PictureReply | null; error?: unknown } = {};
+  try {
+    data = (await r.json()) as typeof data;
+  } catch {
+    // An unreadable reply is a failure below.
+  }
+  if (!r.ok)
+    throw Error(
+      typeof data.error === "string" ? data.error : "The photo search failed",
+    );
+  if (data.picture === null) return null;
+  if (!data.picture || typeof data.picture !== "object")
+    throw Error("The photo search gave an unusable reply");
+  return data.picture;
 }

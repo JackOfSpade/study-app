@@ -21,6 +21,7 @@ export function createStudyBridgeServer({
   control,
   reports,
   voice,
+  pictures,
 } = {}) {
   return createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -40,6 +41,7 @@ export function createStudyBridgeServer({
       if (control?.route(req, res)) return;
       if (reports && (await reports.route(req, res))) return;
       if (voice && (await voice.route(req, res))) return;
+      if (pictures && (await pictures.route(req, res))) return;
       if (req.url === "/api/execute") {
         await executionRoute(req, res);
         return;
@@ -82,6 +84,12 @@ export function createStudyBridgeServer({
         const parsed = await readJsonBody(req);
         if (!isRecord(parsed) || !AI_OPERATIONS.includes(parsed.operation))
           throw new HttpInputError(400, "Unknown operation");
+        // Photo candidates are found and attached by the picture route alone.
+        if (parsed.operation === "classroom-picture")
+          throw new HttpInputError(
+            400,
+            "This operation is only available through the picture route",
+          );
         if (!isRecord(parsed.payload))
           throw new HttpInputError(400, "Invalid payload");
         // A saved request belongs to the provider that captured it.
