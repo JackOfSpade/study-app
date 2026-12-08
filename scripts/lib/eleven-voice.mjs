@@ -352,7 +352,7 @@ export function createElevenVoice({
       if (!drawn) throw new VoiceError("voice-library-unavailable");
       // The first line of an unsaved library voice is slow (about 7 s on
       // 2026-12-08) and later ones are not, so one discarded "Hi." is spoken
-      // now, while the class is still opening.
+      // now: the classroom draws the voice when it starts writing the class.
       if (warmUp)
         void synthesize(apiKey, drawn.voiceId, "Hi.").catch(() => undefined);
       return { voiceId: drawn.voiceId, gender: drawn.gender };

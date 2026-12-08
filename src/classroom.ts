@@ -728,6 +728,47 @@ export function createClassroom(host: ClassroomHost) {
     };
   }
 
+  /** The voice client, and whether the voice service is on (asked once each
+   * time the classroom opens). */
+  async function voiceService() {
+    const voice = host.voice ?? (ownedVoice ??= createVoiceClient());
+    if (available === undefined) {
+      try {
+        available = (await voice.status()).available;
+      } catch {
+        available = false;
+      }
+    }
+    return { voice, on: available === true };
+  }
+
+  /** Draws a voice for a class, of the gender chosen in Settings and none of
+   * `avoid` or the voice of the class opened last. Undefined, never a
+   * failure, when the voice is off or no voice could be drawn: the class is
+   * then spoken in the default voice. */
+  async function drawVoice(
+    avoid: (string | undefined)[],
+    signal?: AbortSignal,
+  ): Promise<Pick<DeckRecord, "voiceId" | "voiceGender"> | undefined> {
+    const { voice, on } = await voiceService();
+    if (!on || signal?.aborted) return undefined;
+    const skip = [...avoid, recentVoice()].filter(
+      (id, at, all): id is string => !!id && all.indexOf(id) === at,
+    );
+    try {
+      const drawn = await voice.draw(
+        host.voiceChoice?.() ?? "any",
+        skip,
+        signal,
+      );
+      return { voiceId: drawn.voiceId, voiceGender: drawn.gender };
+    } catch (error) {
+      if (!signal?.aborted)
+        host.log("classroom-voice-draw-failed", String(error));
+      return undefined;
+    }
+  }
+
   async function launch(
     rec: DeckRecord,
     startSlide: number,
@@ -745,35 +786,21 @@ export function createClassroom(host: ClassroomHost) {
       for (const url of urls.values()) URL.revokeObjectURL(url);
     };
     if (mine !== seq) return drop();
-    const voice = host.voice ?? (ownedVoice ??= createVoiceClient());
-    if (available === undefined) {
-      try {
-        available = (await voice.status()).available;
-      } catch {
-        available = false;
-      }
-    }
+    const { voice, on: voiceOn } = await voiceService();
     if (mine !== seq) return drop();
-    const voiceOn = available === true;
-    // A class keeps its voice for as long as Settings allows it. A newly
-    // written class has none yet and one is drawn for it, never the voice of
-    // the class before. A draw that fails leaves the class to the default
-    // voice, and the next opening draws again.
-    const choice = host.voiceChoice?.() ?? "any";
-    if (voiceOn && !keepsVoice(rec, choice)) {
-      const avoid = [avoidVoice, rec.voiceId, recentVoice()].filter(
-        (id, at, all): id is string => !!id && all.indexOf(id) === at,
-      );
-      try {
-        const drawn = await voice.draw(choice, avoid);
-        if (mine !== seq) return drop();
-        if (drawn.voiceId !== rec.voiceId || drawn.gender !== rec.voiceGender) {
-          rec = { ...rec, voiceId: drawn.voiceId, voiceGender: drawn.gender };
-          void save(rec);
-        }
-      } catch (error) {
-        if (mine !== seq) return drop();
-        host.log("classroom-voice-draw-failed", String(error));
+    // A class keeps its voice for as long as Settings allows it. A class
+    // written now already has the voice drawn while it was written; one
+    // without a voice (saved before voices were drawn, or whose draw failed),
+    // or whose voice no longer fits the Settings choice, draws one here.
+    if (voiceOn && !keepsVoice(rec, host.voiceChoice?.() ?? "any")) {
+      const drawn = await drawVoice([avoidVoice, rec.voiceId]);
+      if (mine !== seq) return drop();
+      if (
+        drawn &&
+        (drawn.voiceId !== rec.voiceId || drawn.voiceGender !== rec.voiceGender)
+      ) {
+        rec = { ...rec, ...drawn };
+        void save(rec);
       }
     }
     stopClass();
@@ -1020,6 +1047,11 @@ export function createClassroom(host: ClassroomHost) {
       host.log("classroom-read-failed", String(error));
     }
     if (mine !== seq) return;
+    // The class's voice is drawn now, while the class is written: the first
+    // line of a newly drawn voice is slow, and the relay's warm-up of it is
+    // long over by the time the class opens. Never the voice of the class
+    // this one replaces.
+    const drawing = drawVoice([replaced?.voiceId], writing.signal);
     await save(base);
     if (mine !== seq) return void abandon();
     let methodsTried: string[] = [];
@@ -1089,7 +1121,14 @@ export function createClassroom(host: ClassroomHost) {
       return;
     }
     const methods = deck.methods ?? [];
-    const ready: DeckRecord = { ...base, state: "ready", deck, methods };
+    const voiced = await drawing;
+    const ready: DeckRecord = {
+      ...base,
+      state: "ready",
+      deck,
+      methods,
+      ...(voiced ?? {}),
+    };
     // A newer run owns the topic now: this class is never saved, and only
     // the photos this run stored are let go.
     const superseded = () => {

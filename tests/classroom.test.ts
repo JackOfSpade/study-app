@@ -671,6 +671,148 @@ test("closing the classroom while a class is written stops the request", async (
   }
 });
 
+test("a class's voice is drawn while the class is written, not when it opens", async () => {
+  const rows = new Map<string, any>();
+  const old = {
+    key: "dsa:queues",
+    topic,
+    requestId: "old",
+    state: "ready",
+    deck: validateDeck(deck()),
+    createdAt: "2026-12-01T09:00:00.000Z",
+    finishedAt: "2026-12-02T09:00:00.000Z",
+    slide: 0,
+    checks: {},
+    voiceId: "oldvoice",
+    voiceGender: "male",
+  };
+  rows.set(old.key, old);
+  const requests: any[] = [];
+  const draws: { choice: string; avoid: string[]; signal?: AbortSignal }[] = [];
+  let answer: (value: unknown) => void = () => {};
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  const classroom = createClassroom({
+    container: new FakeEl() as any,
+    request: ((op: string, payload: any) => {
+      requests.push({ op, payload });
+      return new Promise((resolve) => {
+        answer = resolve;
+      });
+    }) as any,
+    capabilities: () => ["classroom"],
+    curriculum: () => "CURRICULUM",
+    store: {
+      deck: async (key: string) => rows.get(key),
+      putDeck: async (record: any) => void rows.set(record.key, record),
+      methodsTried: async () => [],
+      deletePicturesFor: async () => undefined,
+      loadPictures: async () => new Map(),
+    } as any,
+    intake: { note: () => undefined } as any,
+    voice: {
+      status: async () => ({ available: true }),
+      draw: async (choice: string, avoid: string[], signal?: AbortSignal) => {
+        draws.push({ choice, avoid, signal });
+        return { voiceId: `drawn${draws.length}`, gender: "female" };
+      },
+    } as any,
+    voiceChoice: () => "female",
+    reducedMotion: () => true,
+    log: () => {},
+    onClose: () => {},
+    attemptRecord: () =>
+      attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+  } as any);
+  try {
+    // The class opens on fake elements and cannot be shown: only what was
+    // drawn and saved before that is looked at.
+    const opened = classroom.open(topic).catch(() => {});
+    for (let i = 0; i < 50 && !(requests.length && draws.length); i++)
+      await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requests.length, 1, "Claude is still writing the class");
+    assert.equal(draws.length, 1, "and its voice is already drawn");
+    assert.equal(draws[0].choice, "female");
+    assert.deepEqual(draws[0].avoid, ["oldvoice"]);
+    assert.equal(rows.get(old.key).state, "pending");
+    answer({ requestId: requests[0].payload.requestId, deck: deck() });
+    await opened;
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    const saved = rows.get(old.key);
+    assert.equal(saved.state, "ready");
+    assert.equal(saved.voiceId, "drawn1");
+    assert.equal(saved.voiceGender, "female");
+    assert.equal(draws.length, 1, "opening the class draws nothing more");
+  } finally {
+    classroom.close();
+    (globalThis as any).document = previous;
+  }
+});
+
+test("Cancel ends the voice draw of the class it gives up", async () => {
+  const requests: any[] = [];
+  const signals: AbortSignal[] = [];
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  const classroom = createClassroom({
+    container: container as any,
+    request: ((op: string, _payload: any, options?: any) => {
+      requests.push(op);
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The request was aborted", "AbortError")),
+        );
+      });
+    }) as any,
+    capabilities: () => ["classroom"],
+    curriculum: () => "CURRICULUM",
+    store: {
+      deck: async () => undefined,
+      putDeck: async () => undefined,
+      methodsTried: async () => [],
+      deletePicturesFor: async () => undefined,
+    } as any,
+    intake: {
+      note: () => ({ state: "failed", conversation: [] }),
+      canRead: () => false,
+    } as any,
+    voice: {
+      status: async () => ({ available: true }),
+      // A draw that never answers by itself.
+      draw: (_choice: string, _avoid: string[], signal: AbortSignal) => {
+        signals.push(signal);
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener("abort", () =>
+            reject(new DOMException("The request was aborted", "AbortError")),
+          );
+        });
+      },
+    } as any,
+    reducedMotion: () => true,
+    log: () => {},
+    onClose: () => {},
+  } as any);
+  try {
+    const opened = classroom.open(topic);
+    for (let i = 0; i < 50 && !(requests.length && signals.length); i++)
+      await new Promise((r) => setTimeout(r, 0));
+    assert.equal(signals.length, 1);
+    assert.equal(signals[0].aborted, false);
+    const cancel = walk(container.children[0] as FakeEl).find(
+      (e) => e.textContent === "Cancel" && e.listeners.click,
+    );
+    assert.ok(cancel);
+    cancel.listeners.click();
+    assert.equal(signals[0].aborted, true);
+    await opened;
+    assert.equal(classroom.isOpen(), false);
+  } finally {
+    classroom.close();
+    (globalThis as any).document = previous;
+  }
+});
+
 test("the classroom sends only the 4 most recent methods tried", async () => {
   const run = await failingGeneration(["a", "b", "c", "d", "e", "f"]);
   assert.deepEqual(run.requests[0].payload.methodsTried, ["c", "d", "e", "f"]);

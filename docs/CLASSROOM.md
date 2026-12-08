@@ -267,9 +267,13 @@ like the one it replaces. The voice is drawn the way Interview Helper draws an i
 
 The drawn voice is used unsaved (checked live on 2026-12-08: an unsaved library id works with the
 `with-timestamps` route) and nothing is ever written to the ElevenLabs account. Its first line is slow (about 7 s that
-day), so the relay speaks one discarded "Hi." as soon as it draws a voice, while the class is still opening. The class
-record keeps `voiceId` and `voiceGender`, so a reopened class keeps its voice. A class without a voice (saved before
-this, or whose draw failed), or whose voice no longer fits the Settings choice, draws one the next time it opens.
+day), so the relay speaks one discarded "Hi." as soon as it draws a voice, and the classroom draws the voice when it
+starts writing the class, not when the class opens: the warm-up is over long before the first slide is spoken, and
+the draw is ended with the request if the learner cancels. Measured that day through the running app, a line in a
+warmed voice took 0.3 to 0.4 s: right after the warm-up, 4 minutes later, 6 minutes after that, and (a second voice) after 9 minutes of silence. The class record keeps
+`voiceId` and `voiceGender`, so a reopened class keeps its voice. A class without a voice (saved before this, or
+whose draw failed), or whose voice no longer fits the Settings choice, draws one the next time it opens, and its
+first line then waits for the voice.
 
 Two things differ from Interview Helper, which ends the call when no voice can be drawn: a class whose draw fails is
 still spoken, in the default voice (the first account voice labelled for narration, conversation or education, else
