@@ -23,7 +23,7 @@ import type { LiveVerdict } from "./live-types";
 import { isRecord } from "./records";
 
 export const INTAKE_LIMITS = {
-  turns: 8,
+  turns: 40,
   text: 2000,
   summary: 400,
   list: 6,
@@ -158,8 +158,9 @@ function withoutFollowUp(profile: TopicProfile): TopicProfile {
   return rest;
 }
 
-/** The `topic-intake` request. The conversation is the newest eight turns,
- * oldest first, and always ends with the learner's own words. */
+/** The `topic-intake` request. The conversation is the learner's first note
+ * and the newest turns, at most INTAKE_LIMITS.turns, oldest first, and always
+ * ends with the learner's own words. */
 export function intakePayload(
   topic: ClassroomTopic,
   conversation: readonly NoteTurn[],
@@ -170,6 +171,10 @@ export function intakePayload(
   while (turns.length && turns[turns.length - 1].role !== "learner")
     turns.pop();
   if (!turns.length) throw new Error("There is no note to read yet.");
+  const sent =
+    turns.length > INTAKE_LIMITS.turns
+      ? [turns[0], ...turns.slice(-(INTAKE_LIMITS.turns - 1))]
+      : turns;
   const { classResult, previous } = extra;
   return {
     requestId,
@@ -183,7 +188,7 @@ export function intakePayload(
         description: o.description,
       })),
     },
-    conversation: turns.slice(-INTAKE_LIMITS.turns).map((t) => ({
+    conversation: sent.map((t) => ({
       role: t.role,
       text: t.text.slice(0, INTAKE_LIMITS.text),
     })),
@@ -271,12 +276,6 @@ export function createIntake(host: IntakeHost) {
     return token;
   }
 
-  /** The profile without a follow-up the learner has already been asked. */
-  function settle(note: NoteRecord, profile: TopicProfile): TopicProfile {
-    if (!note.conversation.some((t) => t.role === "tutor")) return profile;
-    return withoutFollowUp(profile);
-  }
-
   /** Reads the note's conversation. Never throws; the note says how it went. */
   function read(key: string): Promise<NoteRecord | undefined> {
     const note = notes[key];
@@ -300,7 +299,7 @@ export function createIntake(host: IntakeHost) {
           }),
         );
         if (tokens.get(key) !== token) return notes[key];
-        const profile = settle(note, acceptProfile(reply, requestId));
+        const profile = acceptProfile(reply, requestId);
         const done: NoteRecord = {
           ...note,
           profile,
@@ -372,15 +371,24 @@ export function createIntake(host: IntakeHost) {
       put(record);
       return read(record.key);
     },
-    /** Answers the tutor's follow-up (or skips it with no text). */
+    /** Answers the tutor's follow-up, which re-reads the note and may bring
+     * another question; with no text it records the skip and goes on. */
     async answer(topic: ClassroomTopic, words: string | undefined) {
       const key = topicKey(topic);
       const note = notes[key];
       const question = note?.profile?.followUp;
       if (!note?.profile || !question) return note;
       if (!words?.trim()) {
-        const { followUp: _skipped, ...profile } = note.profile;
-        put({ ...note, profile, state: "ready" });
+        // Record the skipped question so the tutor never asks it again.
+        const skipped = append(topic, [
+          { role: "tutor", text: question },
+          { role: "learner", text: "I'd rather skip this question." },
+        ]);
+        put({
+          ...(skipped ?? note),
+          profile: withoutFollowUp(note.profile),
+          state: "ready",
+        });
         return notes[key];
       }
       const record = append(topic, [
@@ -421,7 +429,8 @@ export function createIntake(host: IntakeHost) {
         );
         const current = notes[key];
         if (!current || (tokens.get(key) ?? 0) !== token) return;
-        const profile = settle(current, acceptProfile(reply, requestId));
+        // No question is asked after a class.
+        const profile = withoutFollowUp(acceptProfile(reply, requestId));
         put({ ...current, profile, profileAt: now(), state: "ready" });
       } catch (error) {
         host.log("topic-intake-after-class-failed", String(error));

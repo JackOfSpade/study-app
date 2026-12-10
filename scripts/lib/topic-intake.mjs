@@ -16,7 +16,7 @@ export const INTAKE_LIMITS = Object.freeze({
   misconceptions: Object.freeze({ items: 4, text: Object.freeze([1, 200]) }),
   focus: Object.freeze([1, 600]),
   followUp: Object.freeze([1, 300]),
-  conversation: Object.freeze([1, 8]),
+  conversation: Object.freeze([1, 40]),
   conversationText: Object.freeze([1, 2000]),
   checks: 5,
   questions: 6,
@@ -70,20 +70,9 @@ function list(value, label, { items, text: range }) {
   return value.map((entry, index) => text(entry, `${label}[${index}]`, range));
 }
 
-/** True when the request already holds a tutor follow-up question. */
-function askedFollowUp(payload) {
-  const conversation = plain(payload)
-    ? own(payload, "conversation")
-    : undefined;
-  return (
-    Array.isArray(conversation) &&
-    conversation.some((entry) => plain(entry) && entry.role === "tutor")
-  );
-}
-
 /** Rebuilds a topic profile field by field. `payload` is the request the
- * profile answers: a follow-up question is allowed only on a first note, that
- * is when no class result is present and the tutor has not yet asked one.
+ * profile answers: a follow-up question is allowed whenever no class result is
+ * present, however many the tutor has asked before.
  * Throws with a reason the model can act on. */
 export function normalizeTopicProfile(value, payload) {
   if (!plain(value)) throw bad("The profile must be a JSON object");
@@ -116,10 +105,6 @@ export function normalizeTopicProfile(value, payload) {
     if (request.classResult !== undefined)
       throw bad(
         "Remove followUp: once a class result is present, update the profile from it and ask nothing more",
-      );
-    if (askedFollowUp(request))
-      throw bad(
-        "Remove followUp: the tutor already asked a follow-up question about this note, so plan from what the learner has said",
       );
     profile.followUp = text(followUp, "followUp", INTAKE_LIMITS.followUp);
   }

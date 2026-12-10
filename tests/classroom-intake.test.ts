@@ -4,7 +4,9 @@ import {
   INTAKE_LIMITS,
   acceptProfile,
   classResultOf,
+  createIntake,
   intakePayload,
+  type IntakeHost,
   learnerWords,
   liveClassResultOf,
 } from "../src/classroom-intake";
@@ -121,6 +123,113 @@ test("intakePayload keeps order, caps and ends on the learner", () => {
   assert.deepEqual(p.previous, profile);
   assert.equal("classResult" in p, false);
   assert.equal(p.requestId, "r1");
+});
+
+test("intakePayload sends the first turn and the newest turns, at most 40", () => {
+  assert.equal(INTAKE_LIMITS.turns, 40);
+  const convo = Array.from({ length: 50 }, (_, i) =>
+    turn(i % 2 === 0 ? "learner" : "tutor", `turn ${i}`),
+  );
+  convo.push(turn("learner", "turn 50"));
+  const p = intakePayload(topic, convo, "r1");
+  assert.equal(p.conversation.length, 40);
+  assert.equal(p.conversation[0].text, "turn 0");
+  assert.deepEqual(
+    p.conversation.slice(1).map((c) => c.text),
+    Array.from({ length: 39 }, (_, i) => `turn ${12 + i}`),
+  );
+  assert.equal(p.conversation[39].role, "learner");
+  // Within the limit, every turn is sent.
+  const few = intakePayload(topic, convo.slice(0, 3), "r1");
+  assert.deepEqual(
+    few.conversation.map((c) => c.text),
+    ["turn 0", "turn 1", "turn 2"],
+  );
+});
+
+function controller(
+  replies: (TopicProfile | Error)[],
+  capabilities = ["topic-intake"],
+) {
+  const requests: { operation: string; payload: unknown }[] = [];
+  const saved: NoteRecord[] = [];
+  const host = {
+    request: async (operation: string, payload: unknown) => {
+      requests.push({ operation, payload });
+      const next = replies.shift();
+      if (!next || next instanceof Error)
+        throw next ?? new Error("no reply queued");
+      return {
+        requestId: (payload as { requestId: string }).requestId,
+        profile: next,
+      };
+    },
+    capabilities: () => capabilities,
+    store: {
+      notes: async () => ({}),
+      putNote: async (record: NoteRecord) => {
+        saved.push(record);
+      },
+    },
+    log: () => undefined,
+    onChange: () => undefined,
+  } as unknown as IntakeHost;
+  return { intake: createIntake(host), requests, saved };
+}
+
+const KEY = "PY:t1";
+
+test("answer keeps a new followUp the reading brings after tutor turns", async () => {
+  const { intake, requests } = controller([
+    { ...profile, followUp: "First question?" },
+    { ...profile, followUp: "Second question?" },
+  ]);
+  await intake.submit(topic, "I kind of know it");
+  assert.equal(intake.note(KEY)?.profile?.followUp, "First question?");
+  const after = await intake.answer(topic, "Mostly the basics");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(
+    after?.conversation.map((t) => t.role),
+    ["learner", "tutor", "learner"],
+  );
+  assert.equal(after?.profile?.followUp, "Second question?");
+  assert.equal(intake.note(KEY)?.profile?.followUp, "Second question?");
+});
+
+test("skipping records the question and a skip turn and asks nothing more", async () => {
+  const { intake, requests } = controller([
+    { ...profile, followUp: "First question?" },
+  ]);
+  await intake.submit(topic, "I kind of know it");
+  const after = await intake.answer(topic, "   ");
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    after?.conversation.map((t) => [t.role, t.text]),
+    [
+      ["learner", "I kind of know it"],
+      ["tutor", "First question?"],
+      ["learner", "I'd rather skip this question."],
+    ],
+  );
+  assert.equal(after?.state, "ready");
+  assert.equal("followUp" in (after?.profile ?? {}), false);
+  assert.equal(after?.profile?.summary, profile.summary);
+});
+
+test("afterClass still drops a followUp", async () => {
+  const { intake } = controller([
+    profile,
+    { ...profile, followUp: "Ask after class?" },
+  ]);
+  await intake.submit(topic, "I know trees");
+  await intake.afterClass(topic, {
+    title: "T",
+    checks: [{ prompt: "p", verdict: "right" }],
+    questions: [],
+  });
+  const got = intake.note(KEY)?.profile;
+  assert.equal(got?.summary, profile.summary);
+  assert.equal("followUp" in (got ?? {}), false);
 });
 
 test("intakePayload drops the answered follow-up from previous", () => {

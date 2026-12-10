@@ -43,8 +43,9 @@ Self-assessment is free text, as with a real tutor, instead of a four-level rati
   - what they `knows`, their `gaps` and any `misconceptions`;
   - a `focus`: how to teach this learner.
 
-  When the note is too vague to plan a class, the tutor asks one `followUp` question. Answering it re-runs the
-  intake, and the tutor never asks a second one.
+  While something it needs to tailor the class is unclear, the tutor asks a `followUp` question, one at a time.
+  Answering re-runs the intake, which may ask another; there is no limit, and it stops as soon as it can plan.
+  Skipping is recorded in the conversation so the tutor never asks that question again, and the class goes on.
 
 - **The class is tailored to it.** `class-plan` receives the learner's own words (`learnerWords`) and the profile
   (`learnerProfile`): the plan bridges from what the learner already knows instead of re-teaching it, spends its
@@ -951,8 +952,8 @@ sent only when there is no profile.
 
 `topic-intake` payload: `{ requestId, topic, conversation: [{ role: "learner" | "tutor", text }], classResult?: {
 title, checks: [{ prompt, verdict }], questions }, previous?, intakePolicy }` → `{ requestId, profile: { summary,
-level, knows, gaps, misconceptions, focus, followUp? } }`. `followUp` is allowed only on a first note: never after
-a tutor turn, and never with `classResult`.
+level, knows, gaps, misconceptions, focus, followUp? } }`. `followUp` is allowed any time except with `classResult`; the
+conversation sent is the first note plus the newest turns, at most 40.
 
 `classroom-figure` payload: `{ requestId, figurePolicy, slide: { title, script, blocks: [{ index, text }], figure },
 shows, alt }` → `{ requestId, svg, description }`. `script` keeps its `[[show N]]` marks, `blocks` are the slide's other

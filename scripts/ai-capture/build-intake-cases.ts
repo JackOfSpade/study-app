@@ -244,7 +244,8 @@ export async function buildIntakeCases() {
   });
 
   // The follow-up answer to the terse note: the second request `answer` sends,
-  // whose conversation holds the tutor's question, so no new followUp is allowed.
+  // whose conversation holds the tutor's question; a further followUp is allowed
+  // only if the answer still leaves the plan unclear.
   {
     const key = "PY:T03";
     let turn = 0;
@@ -265,10 +266,10 @@ export async function buildIntakeCases() {
     );
     keep("intake-7", h.calls.at(-1)?.payload, {
       stress:
-        "answer to the tutor's follow-up: conversation already holds a tutor question, so followUp is forbidden (the validator rejects it)",
+        "answer to the tutor's follow-up: conversation already holds a tutor question; a further followUp is allowed only if the answer still leaves the plan unclear",
       question: questionOf(key),
       expect: [
-        "no followUp (a followUp fails validation here)",
+        "followUp only if the answer still leaves the plan unclear, and it must not repeat the earlier question about Counter (this answer is clear enough to plan from, so none is expected)",
         "level 1",
         "knows: counting with dict / Counter",
         "gaps: prefix sums and prefix-state tricks (for example subarray sum equals k)",

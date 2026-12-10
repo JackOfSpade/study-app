@@ -123,23 +123,27 @@ test("the answer must carry the request's requestId", () => {
   );
 });
 
-test("followUp is allowed only on a first note", () => {
+test("followUp is allowed unless a class result is present", () => {
   const ask = profile({ followUp: "Which part of a tree do you know?" });
   assert.equal(
     normalizeTopicProfile(ask, first()).followUp,
     "Which part of a tree do you know?",
   );
-  refuse(
-    ask,
-    first({
-      conversation: [
-        { role: "learner", text: "I kind of know it." },
-        { role: "tutor", text: "What do you know about it?" },
-        { role: "learner", text: "Not much." },
-      ],
-    }),
-    /tutor already asked/,
+  // A further question after earlier tutor turns is accepted.
+  assert.equal(
+    normalizeTopicProfile(
+      ask,
+      first({
+        conversation: [
+          { role: "learner", text: "I kind of know it." },
+          { role: "tutor", text: "What do you know about it?" },
+          { role: "learner", text: "Not much." },
+        ],
+      }),
+    ).followUp,
+    "Which part of a tree do you know?",
   );
+  assert.deepEqual(INTAKE_LIMITS.conversation, [1, 40]);
   refuse(
     ask,
     first({

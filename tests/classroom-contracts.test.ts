@@ -272,15 +272,29 @@ test("a topic-intake answer is judged against its request", () => {
     { requestId: "i1", profile: intakeProfile({ level: 4 }) },
     /level must be one of/,
   );
+  // A further follow-up after an earlier tutor turn is accepted.
+  assert.doesNotThrow(() =>
+    validateAnswer(
+      intakeJob({
+        conversation: [
+          { role: "learner", text: "Kind of." },
+          { role: "tutor", text: "Which part?" },
+          { role: "learner", text: "Not sure." },
+        ],
+      }),
+      { requestId: "i1", profile: intakeProfile({ followUp: "More?" }) },
+    ),
+  );
+  // It is still refused once a class result is present.
   refuse(
     { requestId: "i1", profile: intakeProfile({ followUp: "More?" }) },
     /Remove followUp/,
     {
-      conversation: [
-        { role: "learner", text: "Kind of." },
-        { role: "tutor", text: "Which part?" },
-        { role: "learner", text: "Not sure." },
-      ],
+      classResult: {
+        title: "Trees",
+        checks: [{ prompt: "Why?", verdict: "right" }],
+        questions: [],
+      },
     },
   );
   refuse({ profile: intakeProfile() }, /Return requestId and profile/);
