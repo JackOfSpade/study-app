@@ -1956,6 +1956,8 @@ test("placing a note in the slowest scenes stays quick", () => {
           content: scene.page,
           obstacles: drawn.map((one) => one.label!),
           others: drawn.map(otherMark),
+          // Timed for real: the search's deadline is what keeps it quick.
+          clock: () => performance.now(),
         },
       );
       const took = performance.now() - began;

@@ -27,12 +27,28 @@ const manager = new URL("../scripts/bridge-service.mjs", import.meta.url).href;
 const serverModule = new URL("../scripts/bridge-server.mjs", import.meta.url)
   .href;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A free port below the ranges the system hands out for port 0 (Linux
+ * 32768-60999, macOS 49152-65535): other tests in the run take those for
+ * their own servers, and one could take this port between our check and
+ * the relay binding it, which the relay rightly refuses as an unverified
+ * listener. */
+async function quietPort() {
+  for (;;) {
+    const port = 20000 + Math.floor(Math.random() * 12000);
+    const server = createServer();
+    const free = await new Promise((resolve) => {
+      server.once("error", () => resolve(false));
+      server.listen(port, "127.0.0.1", () => resolve(true));
+    });
+    if (free) {
+      await new Promise((resolve) => server.close(resolve));
+      return port;
+    }
+  }
+}
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "bridge-life-"));
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
+  const port = await quietPort();
   const entry = join(root, "relay.mjs");
   writeFileSync(
     entry,
