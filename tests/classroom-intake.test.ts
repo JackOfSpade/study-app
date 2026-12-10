@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  INTAKE_LIMITS,
   acceptProfile,
   classResultOf,
   intakePayload,
   learnerWords,
+  liveClassResultOf,
 } from "../src/classroom-intake";
 import { validNoteRecord } from "../src/classroom-store";
 import { classroomPayload } from "../src/classroom";
@@ -211,4 +213,109 @@ test("validNoteRecord keeps sound rows and drops malformed ones", () => {
   );
   assert.equal(validNoteRecord({ ...good, topic: 3 }), undefined);
   assert.equal(validNoteRecord(null), undefined);
+});
+
+test("a lecture's result says which lecture it was, whether more follow, and what it did not reach", () => {
+  const plan = {
+    title: "Lists, part two",
+    part: 2,
+    lastPart: false,
+    checks: [
+      { id: "c1", prompt: "What does a[-1] return?" },
+      { id: "c2", prompt: "What does a[1:] return?" },
+    ],
+    points: [
+      { id: "p1", goal: "Negative indexes count from the end" },
+      { id: "p2", goal: "Slices copy" },
+      { id: "p3", goal: "x".repeat(400) },
+    ],
+  };
+  const out = liveClassResultOf(
+    plan,
+    { c1: { verdict: "wrong" } },
+    [" why? "],
+    { covered: ["p1"] },
+  );
+  assert.deepEqual(out, {
+    title: "Lists, part two",
+    checks: [
+      { prompt: "What does a[-1] return?", verdict: "not-yet" },
+      { prompt: "What does a[1:] return?", verdict: "skipped" },
+    ],
+    questions: ["why?"],
+    part: 2,
+    lastPart: false,
+    notReached: ["Slices copy", "x".repeat(300)],
+  });
+  // The key's lecture number wins over the plan's; the last lecture says so.
+  const last = liveClassResultOf({ ...plan, lastPart: true }, {}, [], {
+    n: 3,
+    covered: ["p1", "p2", "p3"],
+  });
+  assert.equal(last.part, 3);
+  assert.equal(last.lastPart, true);
+  assert.equal("notReached" in last, false);
+  // A class taught in one lecture (or stored before lectures) reads as before.
+  const single = liveClassResultOf(
+    { title: "Lists", checks: plan.checks },
+    {},
+    [],
+  );
+  assert.deepEqual(Object.keys(single), ["title", "checks", "questions"]);
+  // Lecture 1 of several says more follow.
+  const first = liveClassResultOf({ ...plan, part: undefined }, {}, []);
+  assert.equal(first.part, 1);
+  assert.equal(first.lastPart, false);
+  // At most six points not reached.
+  const many = liveClassResultOf(
+    {
+      ...plan,
+      points: Array.from({ length: 9 }, (_, i) => ({
+        id: `q${i}`,
+        goal: `g${i}`,
+      })),
+    },
+    {},
+    [],
+    { covered: [] },
+  );
+  assert.equal(many.notReached?.length, INTAKE_LIMITS.notReached);
+});
+
+test("intakePayload sends a lecture's number and what it did not reach, within the limits", () => {
+  const base = {
+    title: "T",
+    checks: [{ prompt: "p", verdict: "right" as const }],
+    questions: [],
+  };
+  const sent = (
+    classResult: NonNullable<
+      Parameters<typeof intakePayload>[3]
+    >["classResult"],
+  ) =>
+    intakePayload(topic, [turn("learner", "hi")], "r1", { classResult })
+      .classResult;
+  assert.deepEqual(
+    sent({
+      ...base,
+      part: 2,
+      lastPart: false,
+      notReached: Array.from({ length: 8 }, () => "n".repeat(400)),
+    }),
+    {
+      ...base,
+      part: 2,
+      lastPart: false,
+      notReached: Array.from({ length: 6 }, () => "n".repeat(300)),
+    },
+  );
+  // A one-lecture class: today's shape, byte for byte.
+  assert.deepEqual(Object.keys(sent(base)!), ["title", "checks", "questions"]);
+  assert.deepEqual(Object.keys(sent({ ...base, part: 0, notReached: [] })!), [
+    "title",
+    "checks",
+    "questions",
+  ]);
+  // A part with no lastPart is its topic's last.
+  assert.equal(sent({ ...base, part: 3 })?.lastPart, true);
 });

@@ -97,6 +97,9 @@ export interface PlayerState {
   waiting?: boolean;
   checks: Record<string, CheckVerdict>;
   error?: string;
+  /** The class's own voice is sounding now: the narration, or the teacher in
+   * an answer, a check or a review (false while paused or being fetched). */
+  speaking?: boolean;
 }
 
 /** The classroom-turn payload without requestId and classroomPolicy. */
@@ -154,7 +157,14 @@ export interface Player {
    * a speaking teacher stops at the end of the sentence first. Resolves false
    * when the message was not taken (the caller keeps the text). */
   ask(text: string): Promise<boolean>;
-  cancelHand(): void;
+  /** Lowers the hand and resumes from the start of the sentence. With
+   * `from: "stop"` (a hand nothing came of, lowered for the learner) it
+   * resumes where the voice stopped, so nothing is said twice. `by` names
+   * who lowered it, for the log. */
+  cancelHand(opts?: { from?: "stop"; by?: string }): void;
+  /** Lets the teacher finish an answer that a hand cut short while a question
+   * is still open, when nothing came of the hand. The question stays open. */
+  resumeInterrupted(by?: string): void;
   answerCheck(answer: string | { choice: string }): Promise<void>;
   skipCheck(): void;
   continueAfterCheck(): void;
@@ -166,6 +176,8 @@ export const VOICE_NOTICE =
   "The voice is unavailable; the class continues without it.";
 export const TEACHER_ERROR = "The teacher could not answer. Try again.";
 export const TICK_MS = 100;
+/** A resume point this close to the end of a clip has nothing left to say. */
+const END_SLACK = 0.05;
 /** Most look-ahead narration requests allowed in flight at once. */
 const MAX_WARMING = 3;
 /** The pause after a slide before the next one starts, at speed 1: a short
@@ -256,12 +268,23 @@ function buildClip(
   };
 }
 
+/** Where a clip has nothing left to say: the end of its last word, or just
+ * short of its end. Resuming from here on would only play out the silence
+ * after the words (or, on a clip that has ended, start it again). */
+function spokenEnd(clip: Clip): number {
+  const last = clip.words[clip.words.length - 1];
+  const end = clip.duration - END_SLACK;
+  return last ? Math.min(end, last.end - 1e-6) : end;
+}
+
 interface Hand {
   source: "slide" | "teacher";
   stopT: number;
   resume: number;
   heard: string;
   unheard: string;
+  /** The clip ran out before the stop time: nothing is left to play. */
+  ended?: boolean;
 }
 
 /** question: a resolved answer, then the class resumes. hold: an answer the
@@ -324,6 +347,8 @@ export function createPlayer(deps: PlayerDeps): Player {
   /** A raised hand asked for while a slide was loading. */
   let handWanted = false;
   let hand: Hand | undefined;
+  /** The speaker's time when a raised hand last waited for its word to end. */
+  let handSeen: number | undefined;
   let slideResume: number | undefined;
   let pausedAt = 0;
   let pausedPhase: "playing" | "teacher" = "playing";
@@ -356,6 +381,9 @@ export function createPlayer(deps: PlayerDeps): Player {
       captionWords: st.captionWords.map((w) => ({ ...w })),
       history: st.history.map((h) => ({ ...h })),
       checks: { ...st.checks },
+      speaking:
+        active !== undefined &&
+        ["playing", "teacher", "hand", "check", "review"].includes(st.phase),
     };
     if (st.teacherWords)
       out.teacherWords = st.teacherWords.map((w) => ({ ...w }));
@@ -495,8 +523,23 @@ export function createPlayer(deps: PlayerDeps): Player {
     }
   }
 
+  /** A resume point at or past the end of the narration: the slide is over,
+   * so its check or the move to the next slide starts with nothing replayed
+   * (playing an ended clip would start it again from the top). */
+  function slideOver(t: number): boolean {
+    if (destroyed || !slideClip || t < spokenEnd(slideClip)) return false;
+    speaker.pause();
+    hand = undefined;
+    delete st.teacherText;
+    delete st.teacherWords;
+    st.phase = "playing";
+    slideEnded();
+    return true;
+  }
+
   function startSlidePlay(t: number) {
     if (destroyed || !slideClip) return;
+    if (slideOver(t)) return;
     active = "slide";
     loaded = "slide";
     hand = undefined;
@@ -530,6 +573,7 @@ export function createPlayer(deps: PlayerDeps): Player {
    * something else or the slide must now be silent. */
   function resumeSlide(t: number) {
     if (!slideClip) return;
+    if (slideOver(t)) return;
     const my = gen;
     const toSilent = muted && slideClip.url !== undefined;
     if (!toSilent && loaded === "slide") {
@@ -565,6 +609,12 @@ export function createPlayer(deps: PlayerDeps): Player {
   function resumeTeacher(t: number) {
     active = "teacher";
     st.phase = "teacher";
+    if (teacherClip && t >= spokenEnd(teacherClip)) {
+      // Nothing is left of the answer: it ends without being started again.
+      speaker.pause();
+      teacherEnded();
+      return;
+    }
     speaker.play(t);
     update(t);
     startTick();
@@ -675,7 +725,8 @@ export function createPlayer(deps: PlayerDeps): Player {
 
   speaker.onEnded(() => {
     if (destroyed) return;
-    if (st.phase === "hand") pauseForHand();
+    // The clip is over: a hand waiting for its word to end waits no longer.
+    if (st.phase === "hand") pauseForHand(true);
     else if (active === "slide" && st.phase === "playing") slideEnded();
     else if (active === "teacher") teacherEnded();
   });
@@ -856,35 +907,54 @@ export function createPlayer(deps: PlayerDeps): Player {
   // -------------------------------------------------------------------------
 
   /** Records what was heard up to `t` and opens the question box. */
-  function openAsking(source: "slide" | "teacher", clip: Clip, t: number) {
+  function openAsking(
+    source: "slide" | "teacher",
+    clip: Clip,
+    t: number,
+    ended = false,
+  ) {
     const { heard, unheard } = heardSplit(clip.text, clip.words, t);
     const resume = resumeTime(clip.text, clip.words, clip.times, t);
     hand = { source, stopT: t, resume, heard, unheard };
+    if (ended) hand.ended = true;
     if (source === "slide") slideResume = resume;
     delete st.error;
     st.phase = "asking";
-    emit();
-    log("hand", { source, stopT: t, resume });
+    // The voice was turned back on while the hand was going up: the real clip
+    // comes back now that nothing is playing, and the hand's times with it.
+    if (source !== "slide" || muted || !restoreVoice()) emit();
+    log("hand", { source, stopT: hand.stopT, resume: hand.resume });
     for (const done of stopWaiters.splice(0)) done(true);
   }
 
-  function pauseForHand() {
-    stopId = undefined;
+  function pauseForHand(ended = false) {
+    clearStop();
     if (st.phase !== "hand" || !hand) return;
     // Playing slower than 1x, the timer (set in media seconds) fires before
     // the audio has reached the word end: wait out what is left, so what the
     // learner "heard" is what was actually played.
-    const behind = hand.stopT - speaker.time();
-    if (behind > 0.05) {
-      stopId = deps.setTimer(pauseForHand, Math.ceil(behind * 1000));
-      return;
+    const now = speaker.time();
+    const behind = hand.stopT - now;
+    if (ended) hand.ended = true;
+    if (behind > END_SLACK) {
+      // A clip that has ended, or a clock that did not move since the last
+      // wait (a stalled or blocked clip), will never reach the word end: the
+      // hand stops where the voice actually is.
+      const stalled = handSeen !== undefined && now <= handSeen + 1e-6;
+      if (!ended && !stalled) {
+        handSeen = now;
+        stopId = deps.setTimer(() => pauseForHand(), Math.ceil(behind * 1000));
+        return;
+      }
+      hand.stopT = now;
     }
+    handSeen = undefined;
     clearStop();
     clearTick();
     speaker.pause();
     active = undefined;
     const clip = hand.source === "slide" ? slideClip : teacherClip;
-    if (clip) openAsking(hand.source, clip, hand.stopT);
+    if (clip) openAsking(hand.source, clip, hand.stopT, hand.ended);
   }
 
   /** Stops the teacher's speech now (a check prompt, a review or an answer
@@ -945,36 +1015,83 @@ export function createPlayer(deps: PlayerDeps): Player {
     const t = speaker.time();
     const stopT = stopTime(clip.words, t);
     hand = { source, stopT, resume: 0, heard: "", unheard: "" };
+    handSeen = undefined;
     st.phase = "hand";
     emit();
     if (stopT - t <= 1e-6) pauseForHand();
     else
       stopId = deps.setTimer(
-        pauseForHand,
+        () => pauseForHand(),
         Math.max(1, Math.ceil((stopT - t) * 1000)),
       );
   }
 
+  /** A hand lowered before its word ended: the voice just carries on. */
+  function keepPlaying(by: string) {
+    const source = (hand as Hand).source;
+    clearStop();
+    dropStopWaiters();
+    handSeen = undefined;
+    st.phase = source === "slide" ? "playing" : "teacher";
+    hand = undefined;
+    log("hand-lowered", { by, source });
+    // The voice was turned back on while the hand was going up.
+    if (source !== "slide" || muted || !restoreVoice()) emit();
+  }
+
   /** Lowers the hand and resumes. Not while a question is open: the class
    * waits for the teacher to confirm the learner understood. */
-  function cancelHand() {
-    if (st.thread) return;
+  function cancelHand(opts?: { from?: "stop"; by?: string }) {
+    if (destroyed || st.thread) return;
+    const by = opts?.by ?? "learner";
+    if (st.phase === "loading") {
+      // Asked for while the slide was loading: it is simply withdrawn.
+      if (handWanted) log("hand-lowered", { by, source: "loading" });
+      handWanted = false;
+      return;
+    }
     if (st.phase === "hand" && hand) {
-      clearStop();
-      dropStopWaiters();
-      st.phase = hand.source === "slide" ? "playing" : "teacher";
-      hand = undefined;
-      emit();
+      keepPlaying(by);
       return;
     }
     if (st.phase !== "asking" || !hand) return;
     const h = hand;
+    const clip = h.source === "slide" ? slideClip : teacherClip;
+    // The learner lowering their own hand hears the sentence again; a hand
+    // nothing came of goes on from where the voice stopped (the end of the
+    // clip when it had run out).
+    const t =
+      opts?.from === "stop"
+        ? h.ended
+          ? (clip?.duration ?? h.stopT)
+          : h.stopT
+        : h.resume;
     hand = undefined;
     delete st.error;
+    log("hand-lowered", { by, source: h.source, resume: t });
     if (h.source === "slide") {
       st.phase = "playing";
-      resumeSlide(h.resume);
-    } else resumeTeacher(h.resume);
+      resumeSlide(t);
+    } else resumeTeacher(t);
+  }
+
+  function resumeInterrupted(by = "learner") {
+    if (destroyed || !hand || hand.source !== "teacher" || !teacherClip) return;
+    if (st.phase === "hand") {
+      keepPlaying(by);
+      return;
+    }
+    if (
+      st.phase !== "asking" ||
+      hand.ended ||
+      hand.stopT >= spokenEnd(teacherClip)
+    )
+      return;
+    const t = hand.stopT;
+    hand = undefined;
+    delete st.error;
+    log("hand-lowered", { by, source: "teacher", resume: t });
+    resumeTeacher(t);
   }
 
   function request(
@@ -1276,12 +1393,18 @@ export function createPlayer(deps: PlayerDeps): Player {
       real.slide !== st.slide ||
       !silent ||
       silent.url !== undefined ||
-      destroyed
+      destroyed ||
+      // A hand is waiting for the silent clip to reach its word end: the swap
+      // waits until the hand has landed (or is lowered).
+      (st.phase === "hand" && hand?.source === "slide")
     )
       return false;
     mutedReal = undefined;
     const map = (t: number) => mapTime(silent.words, real.clip.words, t);
     if (slideResume !== undefined) slideResume = map(slideResume);
+    // A raised hand's times were taken on the silent clip too.
+    if (hand?.source === "slide")
+      hand = { ...hand, stopT: map(hand.stopT), resume: map(hand.resume) };
     slideClip = real.clip;
     durations[st.slide] = real.clip.duration;
     loaded = undefined;
@@ -1352,6 +1475,7 @@ export function createPlayer(deps: PlayerDeps): Player {
     raiseHand,
     ask,
     cancelHand,
+    resumeInterrupted,
     answerCheck,
     skipCheck,
     continueAfterCheck,

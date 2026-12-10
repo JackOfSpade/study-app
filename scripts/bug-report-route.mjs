@@ -26,29 +26,38 @@ export const REPORT_LIMITS = {
   /** Bytes read from the end of each service log. */
   logTail: 48_000,
   logLines: 120,
+  /** Service-log lines older than this are left out of a report. */
+  logMaxAgeMs: 7 * 24 * 60 * 60 * 1000,
   usageRows: 60,
 };
 // Only files of this shape are ever pruned from the report folder.
 const REPORT_FILE = /^bug-report-[\dTZ-]+(?:-\d+)?\.md$/;
 
-/** The end of a text file, without reading a multi-megabyte log whole. */
-function tail(path, bytes) {
+/** The end of a text file, without reading a multi-megabyte log whole, and
+ * when the file last changed (absent for a missing or unreadable file). */
+function tailWithAge(path, bytes) {
   let descriptor;
   try {
     descriptor = openSync(path, "r");
-    const size = fstatSync(descriptor).size;
+    const { size, mtimeMs } = fstatSync(descriptor);
     const length = Math.min(size, bytes);
     const buffer = Buffer.alloc(length);
     readSync(descriptor, buffer, 0, length, size - length);
     const text = buffer.toString("utf8");
     // A read that began mid-file starts on a partial line.
-    return size > length ? text.slice(text.indexOf("\n") + 1) : text;
+    return {
+      text: size > length ? text.slice(text.indexOf("\n") + 1) : text,
+      mtimeMs,
+    };
   } catch (error) {
-    return error.code === "ENOENT" ? "" : `(unreadable: ${error.code})`;
+    return {
+      text: error.code === "ENOENT" ? "" : `(unreadable: ${error.code})`,
+    };
   } finally {
     if (descriptor !== undefined) closeSync(descriptor);
   }
 }
+const tail = (path, bytes) => tailWithAge(path, bytes).text;
 
 /** A crash loop writes the same stack hundreds of times; keep one copy and a
  * count, whether the repeat is a single line or a whole block. */
@@ -80,13 +89,80 @@ const fence = (text) =>
   // A log line can itself hold a code fence; a longer fence always closes it.
   `\`\`\`\`text\n${text.replace(/`{4,}/g, "```")}\n\`\`\`\``;
 
-function logSection(title, path, limits) {
-  const lines = collapseRepeats(
-    tail(path, limits.logTail)
-      .split("\n")
-      .filter((line) => line.trim()),
-  ).slice(-limits.logLines);
-  return `## ${title}\n\n${lines.length ? fence(lines.join("\n")) : "_Empty or missing._"}`;
+// The stamp stampConsole puts before every console line.
+const LOG_STAMP = /^(\d{4}-\d\d-\d\dT[\d:.]+Z)(?:\s|$)/;
+
+/** The lines of a service log young enough for a report. A stamped line is
+ * kept when its time is inside the window, and the unstamped lines under it
+ * (a stack, a multi-line message) go with it. A stamp that cannot be read
+ * counts as no stamp. Crash output is written without a stamp, so the
+ * unstamped lines after the last stamped one are kept, whatever that line's
+ * age, when the file itself changed inside the window: a crash happening now
+ * is never hidden behind an old line. Unstamped lines between an old stamped
+ * line and a recent one go with the old line: an old crash loop would
+ * otherwise come back into every report. Lines before the first stamp have no
+ * known age and are left out unless they are that last run.
+ * @param {string[]} lines
+ * @param {number} now
+ * @param {number} maxAgeMs
+ * @param {number} [mtimeMs] when the log file last changed
+ * @returns {{kept: string[], omitted: number, undated: number}} `undated`
+ *   counts the trailing unstamped lines kept only because the file is recent.
+ */
+export function recentLogLines(lines, now, maxAgeMs, mtimeMs) {
+  const cutoff = now - maxAgeMs;
+  const kept = [];
+  let fresh = false;
+  let lastStamped = -1;
+  let lastStampedFresh = false;
+  lines.forEach((line, at) => {
+    const stamp = Date.parse(LOG_STAMP.exec(line)?.[1] ?? "");
+    if (Number.isFinite(stamp)) {
+      fresh = stamp >= cutoff;
+      lastStamped = at;
+      lastStampedFresh = fresh;
+    }
+    if (fresh) kept.push(line);
+  });
+  let undated = 0;
+  if (!lastStampedFresh && Number.isFinite(mtimeMs) && mtimeMs >= cutoff) {
+    const trailing = lines.slice(lastStamped + 1);
+    undated = trailing.length;
+    kept.push(...trailing);
+  }
+  return { kept, omitted: lines.length - kept.length, undated };
+}
+
+function logSection(title, path, limits, now) {
+  const { text, mtimeMs } = tailWithAge(path, limits.logTail);
+  const all = text.split("\n").filter((line) => line.trim());
+  // A log that could not be read says so in one line, which is always shown.
+  const { kept, omitted, undated } =
+    mtimeMs === undefined
+      ? { kept: all, omitted: 0, undated: 0 }
+      : recentLogLines(all, now, limits.logMaxAgeMs, mtimeMs);
+  // Age first, then repeats, then the line limit: an old crash loop folded
+  // to a few lines would otherwise sit inside the newest lines for ever.
+  const lines = collapseRepeats(kept).slice(-limits.logLines);
+  const days = Math.round(limits.logMaxAgeMs / 86_400_000);
+  const window = `${days} day${days === 1 ? "" : "s"}`;
+  const older = `${omitted} older line${omitted === 1 ? "" : "s"} omitted`;
+  const body = lines.length ? [fence(lines.join("\n"))] : [];
+  // Nothing omitted: the section reads exactly as it did before the window.
+  if (!omitted) {
+    if (!body.length) body.push("_Empty or missing._");
+  } else if (!lines.length)
+    body.push(`_Nothing logged in the last ${window}; ${older}._`);
+  else
+    body.unshift(
+      `_${older} (more than ${window} old, or undated lines that sit with them).${
+        undated
+          ? ` The file changed in the last ${window}, so the ${undated} undated line${undated === 1 ? "" : "s"} at its end ${undated === 1 ? "is" : "are"} kept, whatever their own age.`
+          : ""
+      }_`,
+      "",
+    );
+  return `## ${title}\n\n${body.join("\n")}`;
 }
 
 /** AI calls as counts, timings and outcomes: the usage log never holds a
@@ -219,7 +295,8 @@ export function createBugReports({
 }) {
   const limits = { ...REPORT_LIMITS, ...overrides };
   async function render(description, client) {
-    const at = new Date(now()).toISOString();
+    const generated = now();
+    const at = new Date(generated).toISOString();
     let connection = "unknown";
     try {
       connection = String((await status?.()) ?? "unknown");
@@ -241,7 +318,7 @@ export function createBugReports({
       "",
       ...(usageLog ? [usageSection(usageLog, limits), ""] : []),
       ...logs.flatMap(({ title, path }) => [
-        logSection(title, path, limits),
+        logSection(title, path, limits, generated),
         "",
       ]),
     ].join("\n");

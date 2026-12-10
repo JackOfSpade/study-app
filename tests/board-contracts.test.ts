@@ -248,7 +248,7 @@ test("an assessment credits no facet of a question whose every drawing part went
   assert.doesNotThrow(() => validateAnswer(undrawn, answer("unknown")));
   // On the last attempt the app reads those findings as unknown and keeps
   // the rest of the assessment.
-  const given = { ...answer("assisted"), findings: [{ ...finding("assisted"), assistance: "given" }, finding("contradicted")] }; // prettier-ignore
+  const given = { ...answer("assisted"), findings: [{ ...finding("assisted"), assistance: "given" }, { ...finding("contradicted"), facet: "edge" }] }; // prettier-ignore
   assert.doesNotThrow(() => validateAnswer(undrawn, given, { final: true }));
   const read = withoutUndrawnAssessment(undrawn.payload, given);
   assert.equal(read.findings[0].outcome, "unknown");

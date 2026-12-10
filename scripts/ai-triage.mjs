@@ -109,7 +109,14 @@ export const CALL_FILES = Object.freeze({
     "src/classroom.ts",
     "src/classroom-player.ts",
   ],
-  "classroom-figure": [...BASE, ...CLASSROOM_LIBS, "src/classroom-figures.ts"],
+  // src/classroom-figures.ts also builds the request for a figure of a live
+  // class's lesson plan (planFigurePayload), which reads the plan's shape.
+  "classroom-figure": [
+    ...BASE,
+    ...CLASSROOM_LIBS,
+    "scripts/lib/class-plan-schema.mjs",
+    "src/classroom-figures.ts",
+  ],
   "classroom-picture": [
     ...BASE,
     ...CLASSROOM_LIBS,
@@ -117,6 +124,31 @@ export const CALL_FILES = Object.freeze({
     "scripts/lib/attachments.mjs",
     "scripts/picture-route.mjs",
     "src/classroom-figures.ts",
+  ],
+  // The lesson plan of a live class: its policy (ai-contracts.mjs) quotes the
+  // class policy, its format and validator are the plan schema, and its
+  // request is the scripted class's own (classroomPayload in
+  // src/classroom.ts) as src/live-prepare.ts sends it, with the earlier
+  // classes of the topic built by src/live-series.ts.
+  "class-plan": [
+    ...BASE,
+    ...CLASSROOM_LIBS,
+    "scripts/lib/class-plan-schema.mjs",
+    "src/classroom.ts",
+    "src/live-prepare.ts",
+    "src/live-series.ts",
+  ],
+  // A slide made during a live class on the tutor's request: its policy
+  // (ai-contracts.mjs) quotes the class policy, its format and validator are
+  // the plan schema's (normalizeExhibit, lintExhibit), its request is built
+  // and its figure or photo made by src/live-exhibit.ts through the plan
+  // figure pass of src/classroom-figures.ts.
+  "class-exhibit": [
+    ...BASE,
+    ...CLASSROOM_LIBS,
+    "scripts/lib/class-plan-schema.mjs",
+    "src/classroom-figures.ts",
+    "src/live-exhibit.ts",
   ],
   "topic-intake": [
     ...BASE,
@@ -147,16 +179,24 @@ export const HOST_ONLY = Object.freeze({
     "locates the relay's own code folder for the bridge server",
   "scripts/lib/digest.mjs":
     "SHA-256 helper for runners, serving and the curriculum import",
+  "scripts/lib/eleven-listen.mjs":
+    "streams the learner's speech to ElevenLabs' realtime recognition for a class (scripts/listen-route.mjs); no model prompt",
   "scripts/lib/eleven-voice.mjs":
     "text-to-speech route for the classroom voice; no model prompt",
+  "scripts/lib/live-tutor.mjs":
+    "the live tutor's and its opener's instructions and turn notes (live-tutor, live-opener). They are model prompts, but those two calls run in the warm session (scripts/live-route.mjs), not through the gateway, so they are not in AI_OPERATIONS and this guard, which is keyed by operation, cannot hold a record for them; until they join it (docs/LIVE_TUTOR_PLAN.md, stage 5) a change to this file is triaged by hand against their rows in docs/AI_MODEL_SELECTION.md",
   "scripts/lib/measure.mjs":
     "numeric helpers for usage logs and measurement scripts",
   "scripts/lib/private-fs.mjs":
     "private file and folder writes for logs and stores",
+  "scripts/lib/reply-stream.mjs":
+    "splits the live tutor's streamed reply into sentences and tags; no model prompt",
   "scripts/lib/safe-equal.mjs": "constant-time token comparison for the bridge",
   "scripts/lib/stamp-console.mjs": "timestamps service log lines",
   "scripts/lib/voice-library.mjs":
     "draws the classroom's tutor voice from the ElevenLabs library; no model prompt",
+  "scripts/lib/warm-session.mjs":
+    "the live tutor's warm Claude process (scripts/live-route.mjs), which runs outside the gateway's operations; it holds that session's system prompt, so it moves to the live-tutor and live-opener calls when they join AI_OPERATIONS (docs/LIVE_TUTOR_PLAN.md, stage 5)",
 });
 
 /** Hex SHA-256 of a file's text with CRLF read as LF, so a checkout with

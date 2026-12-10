@@ -1,4 +1,5 @@
 import { HttpInputError, readJsonBody } from "./http-json.mjs";
+import { PICTURE_MARKS } from "./lib/ai-contracts.mjs";
 import { CLASSROOM_PICTURE_POLICY } from "./lib/classroom-policy.mjs";
 import { PHOTO_BLOCK_TEXT_MAX } from "./lib/classroom-schema.mjs";
 import { isRecord } from "./lib/is-record.mjs";
@@ -163,7 +164,16 @@ export function createPictureRoute({
           choice > candidates.length
         )
           throw new Error("The picture choice was not valid");
-        if (choice === 0) {
+        // The pick's own screen of the chosen candidate must clear it: a
+        // missing entry, or a watermark, person or product mark, is no photo.
+        const screened = Array.isArray(answer.screen)
+          ? answer.screen[choice - 1]
+          : undefined;
+        const cleared =
+          isRecord(screened) &&
+          screened.number === choice &&
+          PICTURE_MARKS.every((mark) => screened[mark] === false);
+        if (choice === 0 || !cleared) {
           send(res, 200, { picture: null, outcome: "none" });
           return true;
         }

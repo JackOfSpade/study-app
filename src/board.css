@@ -205,6 +205,95 @@
 .board-el.is-highlight .board-text {
   fill: var(--accent);
 }
+/* A board drawn by the tutor's hand (the live class's scratch board,
+   src/board-ink.ts): every line is a filled pen outline, every word
+   handwritten. A colour given as a hex value comes as the fill attribute,
+   which these rules leave alone. */
+.board-ink {
+  stroke: none;
+}
+.board-ink:not([fill]),
+.board-ink-char:not([fill]) {
+  fill: var(--ink);
+}
+.board-ink-muted:not([fill]) {
+  fill: var(--muted);
+}
+.board-ink-cross:not([fill]) {
+  fill: var(--danger);
+}
+.board-ink-gray:not([fill]) {
+  fill: #a0adbf;
+}
+.board-ink-purple:not([fill]) {
+  fill: #a78bfa;
+}
+.board-ink-teal:not([fill]) {
+  fill: #2dd4bf;
+}
+.board-ink-coral:not([fill]) {
+  fill: #fb9270;
+}
+.board-ink-pink:not([fill]) {
+  fill: #f472b6;
+}
+.board-ink-blue:not([fill]) {
+  fill: #60a5fa;
+}
+.board-ink-green:not([fill]) {
+  fill: #4ade80;
+}
+.board-ink-amber:not([fill]) {
+  fill: #fbbf24;
+}
+.board-ink-red:not([fill]) {
+  fill: #f87171;
+}
+.board-ink-ink:not([fill]) {
+  fill: var(--ink);
+}
+.board-ink-on-light:not([fill]) {
+  fill: #0b0f17;
+}
+/* Words keep a halo of the board's colour so they read over lines: under
+   the whole word, so no stroke's rim covers another's ink. A character set
+   as text has a rim of its own. */
+.board-ink-words {
+  filter: drop-shadow(0 0 1px var(--board-bg))
+    drop-shadow(0 0 1px var(--board-bg)) drop-shadow(0 0 0.5px var(--board-bg));
+}
+.board-ink-char {
+  paint-order: stroke;
+  stroke: var(--board-bg);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.board-ink-char {
+  font-family: inherit;
+  font-weight: 600;
+}
+.board-ink-words.is-on-light {
+  filter: none;
+}
+.board-ink-char.board-ink-on-light {
+  stroke: none;
+}
+.board-ink-extent {
+  pointer-events: none;
+}
+/* The words of the writing as text no one sees: what a mark quoting them
+   finds and measures. */
+.board-ink-quote {
+  fill: transparent;
+  stroke: none;
+  font-family: inherit;
+  pointer-events: none;
+  user-select: none;
+}
+.board-el.is-highlight .board-ink-shape,
+.board-el.is-highlight .board-ink-text {
+  fill: var(--accent);
+}
 .board-el.is-dim {
   opacity: 0.3;
 }

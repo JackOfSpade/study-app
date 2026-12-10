@@ -117,6 +117,14 @@ async function call(route, method, url, value) {
   const handled = await route.route(request(method, url, value), res);
   return { handled, res, status: res.status, body: res.body };
 }
+/** The pick's screen with every candidate cleared. */
+const clear = (p) =>
+  p.candidates.map(({ number }) => ({
+    number,
+    watermark: false,
+    person: false,
+    product: false,
+  }));
 const link = (n) => ({
   title: `Web ${n}`,
   imageUrl: `https://img${n}.example.com/a.jpg`,
@@ -142,6 +150,7 @@ test("web candidates reach the gateway as labelled images and the chosen photo c
       requestId: p.requestId,
       choice: 2,
       description: "A row of server racks.",
+      screen: clear(p),
     }),
   });
   const { status, body: out } = await call(route, "POST", URL_PATH, body());
@@ -201,6 +210,7 @@ test("Commons fills in when the web gives too few, and its credit is returned", 
       requestId: p.requestId,
       choice: 2,
       description: "A rack.",
+      screen: clear(p),
     }),
   });
   const { status, body: out } = await call(route, "POST", URL_PATH, body());
@@ -225,6 +235,57 @@ test("no candidates means no photo and no gateway call", async () => {
     [200, { picture: null, outcome: "no-candidates" }],
   );
   assert.equal(calls.length, 0);
+});
+
+test("a chosen candidate its own screen does not clear is no photo", async () => {
+  const marks = [
+    { watermark: true, person: false, product: false },
+    { watermark: false, person: true, product: false },
+    { watermark: false, person: false, product: true },
+    { watermark: false, person: false },
+  ];
+  for (const mark of marks) {
+    const { route } = setup({
+      web: [link(1), link(2)],
+      answer: (p) => ({
+        requestId: p.requestId,
+        choice: 2,
+        description: "A rack.",
+        screen: [clear(p)[0], { number: 2, ...mark }],
+      }),
+    });
+    const got = await call(route, "POST", URL_PATH, body());
+    assert.deepEqual(
+      [got.status, got.body],
+      [200, { picture: null, outcome: "none" }],
+      JSON.stringify(mark),
+    );
+  }
+  for (const screen of [undefined, [], "none"]) {
+    const { route } = setup({
+      web: [link(1)],
+      answer: (p) => ({
+        requestId: p.requestId,
+        choice: 1,
+        description: "A rack.",
+        screen,
+      }),
+    });
+    const got = await call(route, "POST", URL_PATH, body());
+    assert.deepEqual(got.body, { picture: null, outcome: "none" });
+  }
+  // The entry must be the chosen candidate's own.
+  const { route } = setup({
+    web: [link(1), link(2)],
+    answer: (p) => ({
+      requestId: p.requestId,
+      choice: 2,
+      description: "A rack.",
+      screen: [clear(p)[1], clear(p)[0]],
+    }),
+  });
+  const got = await call(route, "POST", URL_PATH, body());
+  assert.deepEqual(got.body, { picture: null, outcome: "none" });
 });
 
 test("choice 0 means no photo", async () => {
@@ -435,7 +496,12 @@ test("what is sent to the gateway stays within the total byte cap", async () => 
       enabled: () => true,
       run: async (_op, _payload, options) => {
         sent.push(options.attachments);
-        return { requestId: "pic-1", choice: 1, description: "A rack." };
+        return {
+          requestId: "pic-1",
+          choice: 1,
+          description: "A rack.",
+          screen: clear(_payload),
+        };
       },
     },
     fetch: async () => reply(big, { type: "image/jpeg" }),
@@ -471,4 +537,27 @@ test("a block text of exactly 2500 characters is accepted and 2501 is not", asyn
     body({ slide: { title: "t", script: "s", blocks: blocks(2501) } }),
   );
   assert.equal(no.status, 400);
+});
+
+test("a shop listing never reaches the pick and is never downloaded", async () => {
+  const shop = {
+    ...link(9),
+    title: "Amazon.com : 2-Pack Expandable Wooden Fence Panels",
+    imageUrl: "https://m.media-amazon.com/images/I/a.jpg",
+    pageUrl: "https://www.amazon.com/dp/B0ABCDEFGH",
+  };
+  const titled = { ...link(8), title: "Garden fence 2Pack, free shipping" };
+  const { route, calls, fetched } = setup({
+    web: [shop, titled, link(1), link(2)],
+    answer: (p) => ({ requestId: p.requestId, choice: 0, description: "" }),
+  });
+  await call(route, "POST", URL_PATH, body());
+  assert.deepEqual(
+    calls[0].payload.candidates.map((c) => c.title),
+    ["Web 1", "Web 2"],
+  );
+  assert.equal(
+    fetched.some((u) => u.includes("amazon") || u.includes("img8.")),
+    false,
+  );
 });

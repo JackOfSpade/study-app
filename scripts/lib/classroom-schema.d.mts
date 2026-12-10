@@ -260,3 +260,22 @@ export declare function slidePlainText(
   spoken: string;
   shown: string;
 };
+
+/** The format lines of every block kind a slide may show (the lesson format's
+ * own lines, then the svg and photo lines), one entry per line. */
+export declare function slideBlockFormatLines(): string[];
+/** One check (short or choice) rebuilt field by field. `where` opens every
+ * error message ("slide intro", "check c2"). Throws on any broken rule. */
+export declare function normalizeCheck(raw: unknown, where: string): SlideCheck;
+/** The numbers a board figure writes that the words around it must also say
+ * (canonical strings, see numbersIn); a bars figure's own scale is left out. */
+export declare function boardFigureNumbers(block: BoardBlock): Set<string>;
+/** 1 to `most` (default 6) distinct teaching methods; `name` opens the error. */
+export declare function normalizeMethods(
+  value: unknown,
+  name?: string,
+  most?: number,
+): ClassroomMethod[];
+/** A photo block rebuilt field by field (the brief, and the found picture's
+ * metadata when present). Throws on any broken rule. */
+export declare function normalizePhotoBlock(raw: unknown): PhotoBlock;

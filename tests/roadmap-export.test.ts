@@ -13,7 +13,10 @@ import {
 import type { Assessment, Encounter, Roadmap } from "../src/model";
 import { sha256 } from "../src/digest";
 import { parseRoadmapDocument } from "../src/roadmap-document";
-import { prepareRoadmapExport } from "../src/roadmap-export";
+import {
+  prepareRoadmapExport,
+  roadmapSemanticFingerprint,
+} from "../src/roadmap-export";
 import { reviewRoadmap } from "../src/roadmap-review";
 import { createRecord } from "./helpers/record";
 const r: Roadmap = JSON.parse(readFileSync("public/curriculum.json", "utf8"));
@@ -148,6 +151,73 @@ test("roadmap export: adding untouched final requirements to a legacy save canno
   assert.equal(after.content, before.content);
   assert.equal(after.revision, before.revision);
   assert.equal(after.fingerprint, before.fingerprint);
+});
+
+test("roadmap export: re-planning the route, or any other path scheduling, does not allocate a revision", async () => {
+  const f = fixture();
+  f.assess(f.issue());
+  const before = await prepareRoadmapExport(r, f.l, undefined, at);
+  assert.equal(before.revision, 10);
+  const later = "2026-10-20T16:00:00.000Z";
+  // The planner rewrites the route with a fresh time and leaves the ledger
+  // version alone; the other overlay fields are scheduling only as well.
+  const overlays: NonNullable<typeof f.l.learningPath>[] = [
+    { startedAt: at, completed: {} },
+    {
+      startedAt: at,
+      completed: {},
+      route: { at: later, order: ["PY:T01.1"] } as never,
+    },
+    {
+      startedAt: at,
+      completed: { "PY:T01.1": later },
+      rechecks: { "PY:T01.1": { at: later } as never },
+      freshStartAt: later,
+      freshStart: 2,
+    },
+  ];
+  for (const overlay of overlays) {
+    const version = f.l.version;
+    f.l.learningPath = overlay;
+    assert.equal(f.l.version, version);
+    assert.deepEqual(
+      await prepareRoadmapExport(r, f.l, before, later),
+      before,
+      JSON.stringify(Object.keys(overlay)),
+    );
+  }
+});
+
+test("roadmap export: a saved export fingerprinted with the route by an earlier build is still reused", async () => {
+  const f = fixture();
+  f.assess(f.issue());
+  f.l.learningPath = {
+    startedAt: at,
+    completed: {},
+    route: { at, order: ["PY:T01.1"] } as never,
+  };
+  const current = await prepareRoadmapExport(r, f.l, undefined, at);
+  // What the earlier build stored for this exact state.
+  const earlier = {
+    ...current,
+    fingerprint: await roadmapSemanticFingerprint(f.l, r, true),
+  };
+  assert.notEqual(earlier.fingerprint, current.fingerprint);
+  const later = "2026-10-20T16:00:00.000Z";
+  const reused = await prepareRoadmapExport(r, f.l, earlier, later);
+  assert.equal(reused.content, current.content);
+  assert.equal(reused.revision, current.revision);
+  assert.equal(reused.hash, current.hash);
+  // Handed back with today's fingerprint, so a later re-plan still reuses it.
+  assert.equal(reused.fingerprint, current.fingerprint);
+  f.l.learningPath.route = { at: later, order: [] } as never;
+  assert.deepEqual(await prepareRoadmapExport(r, f.l, reused, later), reused);
+  // A real learning change after an earlier build's export is a new revision.
+  f.assess(f.issue());
+  assert.equal(
+    (await prepareRoadmapExport(r, f.l, earlier, later)).revision,
+    current.revision + 1,
+  );
 });
 
 test("roadmap export: complete source-preserving partial save, stable redownload, genuine parent hashes and unique shared IDs", async () => {

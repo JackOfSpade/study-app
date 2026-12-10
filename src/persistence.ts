@@ -48,6 +48,60 @@ export function decode(text: string): StudyRecord {
   return g;
 }
 let serial = 0;
+/**
+ * The serial of the newest save any tab of this browser has started, kept in
+ * its own few bytes of localStorage, outside the save and its envelope. A tab
+ * left open while another one saved holds an older record; saving it would
+ * replace the newer one in both stores, so `save()` refuses while this marker
+ * is ahead of what this tab last loaded or wrote. Being separate and tiny it
+ * still works once the save itself no longer fits localStorage.
+ */
+export const SAVE_SERIAL_KEY = "study-save-serial";
+/** The newest serial this tab has loaded or written. Unset until a load
+ * settles or a save runs, and while unset nothing is refused. */
+let baseline: number | undefined;
+/**
+ * The encoded record this tab last loaded from, or handed to, storage, and
+ * whether a full save (not only a background one) has been tried with it. A
+ * save of exactly that record again writes nothing and leaves the marker
+ * alone: the page saves on every blur, hide and load, changed or not, and a
+ * marker moved by those would lock out the other tab, the one holding the
+ * real new work. Unset whenever storage may not hold it.
+ */
+let lastData: string | undefined,
+  lastFull = false;
+/** The newest serial known to be in IndexedDB under the current name: only a
+ * record that is safely there lets the earlier build's database go. */
+let durableSerial: number | undefined;
+/** Zero whenever the marker is absent, unreadable or not a serial: a storage
+ * fault must never stop a save. */
+function markedSerial() {
+  try {
+    const marked = Number(localStorage.getItem(SAVE_SERIAL_KEY));
+    return Number.isSafeInteger(marked) && marked > 0 ? marked : 0;
+  } catch {
+    return 0;
+  }
+}
+function markSerial(value: number) {
+  try {
+    localStorage.setItem(SAVE_SERIAL_KEY, String(value));
+  } catch {}
+}
+/** Whether another tab has saved since this one last loaded or saved, so this
+ * tab's record is the older one and its next save will be refused. */
+export function savedElsewhere() {
+  return baseline !== undefined && markedSerial() > baseline;
+}
+export const SAVED_ELSEWHERE =
+  "This record was saved more recently in another tab. Reload this tab to continue from the newer record; saving from here would replace it.";
+/** What the learner is told when a save fails. Saving again cannot help a
+ * tab whose record is the older one, so that case says only what will. */
+export function saveFailureNotice(error: unknown) {
+  return String(error).includes(SAVED_ELSEWHERE)
+    ? `Save failed: ${SAVED_ELSEWHERE}`
+    : `Save failed: ${String(error)}. Your result is still in this tab. Retry saving before leaving.`;
+}
 const checkpoints = createCheckpointQueue<{
   payload: string;
   checkpoint: boolean;
@@ -78,6 +132,7 @@ const checkpoints = createCheckpointQueue<{
   // The strict transaction completed: this checkpoint is on disk under the new
   // name, so older legacy copies are redundant. Removing the localStorage one
   // also frees quota for the next synchronous mirror.
+  durableSerial = Math.max(durableSerial ?? 0, checkpointSerial);
   retireLegacyLocal(checkpointSerial);
   retireLegacyStore(checkpointSerial);
 });
@@ -158,23 +213,99 @@ function unpack(raw: string) {
     typeof stored.data !== "string"
   )
     throw Error("Invalid saved checkpoint");
-  return { serial: stored.serial, record: decode(stored.data) };
+  return {
+    serial: stored.serial,
+    record: decode(stored.data),
+    data: stored.data,
+  };
 }
 /** Whether the last full save reached the localStorage fallback copy. */
 let mirrorCurrent = true;
+const jsonChars = (value: unknown) => JSON.stringify(value)?.length ?? 0;
+/** The big parts of a saved question, measured apart in the breakdown below. */
+const MEASURED_QUESTION_FIELDS = [
+  "tutor",
+  "history",
+  "tutorRequests",
+  "problem",
+  "submissions",
+] as const;
+/**
+ * Where a save's size sits, for the diagnostic sent when it no longer fits
+ * the fallback copy: the raw JSON length of each top-level key, of each study
+ * key, and of the big parts of current and archived questions. Field names
+ * and numbers only, never content. The stored save escapes its text three
+ * times over, so these lengths are smaller than the event's `chars` and do
+ * not sum to it.
+ */
+export function saveSizeBreakdown(g: StudyRecord): Record<string, number> {
+  const sizes: Record<string, number> = {};
+  try {
+    for (const [key, value] of Object.entries(g))
+      sizes[`record.${key}`] = jsonChars(value);
+    for (const [key, value] of Object.entries(g.study))
+      sizes[`study.${key}`] = jsonChars(value);
+    for (const [group, list] of [
+      ["encounters", Object.values(g.encounters)],
+      ["archives", g.study.archives ?? []],
+    ] as const) {
+      sizes[`${group}.count`] = list.length;
+      for (const field of MEASURED_QUESTION_FIELDS)
+        sizes[`${group}.${field}`] = list.reduce(
+          (sum, e) => sum + jsonChars(e[field]),
+          0,
+        );
+    }
+  } catch {
+    // A partial breakdown still goes out; measuring must never fail a save.
+  }
+  return sizes;
+}
 /** A background checkpoint skips the synchronous localStorage mirror: copying a
  * megabyte there on every autosave hitches the page. IndexedDB still receives
  * it, and the queue above falls back to localStorage if that write fails. */
-export function save(g: StudyRecord, options: { background?: boolean } = {}) {
+export function save(
+  g: StudyRecord,
+  options: {
+    background?: boolean;
+    /** A deliberate replacement of whatever is stored (an imported backup):
+     * written even when another tab saved more recently. */
+    replace?: boolean;
+  } = {},
+) {
+  if (!options.replace && savedElsewhere())
+    return Promise.reject(Error(SAVED_ELSEWHERE));
+  const data = encode(g);
+  // Nothing changed since this tab's last load or save: nothing to write, and
+  // no claim to hold newer work than another tab. An earlier write of the
+  // same record still under way settles this call too.
+  if (
+    !options.replace &&
+    data === lastData &&
+    (options.background || lastFull)
+  ) {
+    // The earlier build's copies are still retired from here: a cleanup that
+    // failed is retried by a later save, changed or not.
+    if (durableSerial !== undefined) retireLegacyStore(durableSerial);
+    return checkpoints.flush();
+  }
   const payload = JSON.stringify({
     format: 2,
     serial: (serial = Math.max(serial + 1, Date.now() * 1000)),
-    data: encode(g),
+    data,
   } satisfies StoredSave);
+  lastFull = !options.background;
+  lastData = data;
+  // Marked before either copy is written, and on background saves too, so a
+  // tab holding an older record sees this one however it is stored.
+  markSerial((baseline = serial));
   let checkpoint = false;
   // Capture the whole snapshot before yielding to IndexedDB, including large
-  // drafts/archives when they still fit the browser's actual storage quota.
-  // A fixed size cutoff silently left those edits without crash recovery.
+  // drafts/archives, for as long as the save fits the browser's actual
+  // storage quota (a fixed size cutoff silently left those edits without
+  // crash recovery). The localStorage copy exists only while the save fits:
+  // past the quota every attempt below is refused, and once the legacy copy
+  // is retired the IndexedDB copy is the only one.
   if (!options.background) {
     try {
       localStorage.setItem(KEY, payload);
@@ -182,18 +313,26 @@ export function save(g: StudyRecord, options: { background?: boolean } = {}) {
       retireLegacyLocal(serial);
     } catch (error) {
       // IndexedDB still takes this save, so nothing is shown to the learner;
-      // the fallback copy, though, now stays at an older checkpoint.
+      // the fallback copy, though, now stays at an older checkpoint, or is
+      // absent if this save never fitted. Reported once per page load, so
+      // the size breakdown costs one extra pass then and none otherwise.
       if (mirrorCurrent)
         studyEvent("save-fallback-copy-failed", {
           chars: payload.length,
           error: briefError(error),
+          sizes: saveSizeBreakdown(g),
         });
     }
     if (checkpoint && !mirrorCurrent)
       studyEvent("save-fallback-copy-restored", { chars: payload.length });
     mirrorCurrent = checkpoint;
   }
-  return checkpoints.enqueue({ payload, checkpoint, serial });
+  const written = checkpoints.enqueue({ payload, checkpoint, serial });
+  // A write that failed left storage without this record: save it again.
+  written.catch(() => {
+    if (lastData === data) lastData = undefined;
+  });
+  return written;
 }
 async function attempt(read: () => string | null | Promise<string | null>) {
   try {
@@ -254,6 +393,12 @@ export function rejectedCopy() {
   return rejected;
 }
 export async function load() {
+  // Until this load settles the tab holds no record that could be older than
+  // the stored one. A failed load leaves it so: nothing is saved from the
+  // placeholder record, and an imported backup then replaces what is stored.
+  baseline = undefined;
+  lastData = undefined;
+  durableSerial = undefined;
   const copies = await storedCopies();
   // A fresh look at storage: the first save checks for the legacy database again.
   legacyStoreGone = false;
@@ -276,7 +421,12 @@ export async function load() {
         error: briefError(error),
       });
     }
-  const valid: { serial: number; record: StudyRecord }[] = [];
+  const valid: {
+    serial: number;
+    record: StudyRecord;
+    data: string;
+    store: string;
+  }[] = [];
   const refused: RejectedCopy[] = [];
   const stored = [
     ["durable", copies.durable],
@@ -287,7 +437,7 @@ export async function load() {
   for (const [store, raw] of stored)
     if (raw !== null)
       try {
-        valid.push(unpack(raw));
+        valid.push({ ...unpack(raw), store });
       } catch (error) {
         refused.push({ store, raw, reason: String(error) });
       }
@@ -303,10 +453,32 @@ export async function load() {
       throw Error(
         "Saved checkpoints failed integrity checks. Export a recovery backup before starting over.",
       );
+    markSerial((baseline = 0));
     return null;
   }
   valid.sort((a, b) => b.serial - a.serial);
   serial = valid[0].serial;
+  // This tab now holds the newest readable record. The marker is set to it
+  // rather than compared with it: a marker left ahead of every readable copy
+  // (a save that never reached storage) would otherwise refuse saves for good.
+  markSerial((baseline = serial));
+  // Storage already holds this record when every copy found is the newest
+  // one under the current names. Anything else (a stale, refused or legacy
+  // copy, or no IndexedDB copy) is put right by the first save, which
+  // therefore still writes.
+  if (
+    !refused.length &&
+    valid.some((copy) => copy.store === "durable") &&
+    valid.every(
+      (copy) =>
+        (copy.store === "durable" || copy.store === "local") &&
+        copy.data === valid[0].data,
+    )
+  ) {
+    lastData = valid[0].data;
+    lastFull = true;
+    durableSerial = serial;
+  }
   return valid[0].record;
 }
 export function flushSaves() {

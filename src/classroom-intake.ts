@@ -18,6 +18,8 @@ import type {
   TopicProfile,
 } from "./classroom-types";
 import { INTAKE_POLICY } from "../scripts/lib/classroom-policy.mjs";
+import { isLastLecture } from "./live-series";
+import type { LiveVerdict } from "./live-types";
 import { isRecord } from "./records";
 
 export const INTAKE_LIMITS = {
@@ -35,6 +37,7 @@ export const INTAKE_LIMITS = {
   title: 200,
   prompt: 400,
   words: 4000,
+  notReached: 6,
 };
 
 export const NO_INTAKE_CAPABILITY =
@@ -44,6 +47,14 @@ export interface ClassResult {
   title: string;
   checks: { prompt: string; verdict: CheckVerdict }[];
   questions: string[];
+  /** Only for a live class taught in more than one lecture
+   * (src/live-series.ts): this lecture's number... */
+  part?: number;
+  /** ...and false when more lectures of the topic follow. */
+  lastPart?: boolean;
+  /** The goals of the points this class planned and did not reach (at most
+   * `INTAKE_LIMITS.notReached`, each at most `INTAKE_LIMITS.item`). */
+  notReached?: string[];
 }
 
 const text = (v: unknown, max: number, min = 0): v is string =>
@@ -189,6 +200,24 @@ export function intakePayload(
             questions: classResult.questions
               .slice(0, INTAKE_LIMITS.questions)
               .map((q) => q.slice(0, INTAKE_LIMITS.question)),
+            // A lecture of a class taught in several: which one, and whether
+            // more follow, so a gap the later lectures will teach is read as
+            // not taught yet rather than not understood.
+            ...(classResult.part !== undefined &&
+            Number.isInteger(classResult.part) &&
+            classResult.part >= 1
+              ? {
+                  part: classResult.part,
+                  lastPart: classResult.lastPart !== false,
+                }
+              : {}),
+            ...(classResult.notReached?.length
+              ? {
+                  notReached: classResult.notReached
+                    .slice(0, INTAKE_LIMITS.notReached)
+                    .map((g) => g.slice(0, INTAKE_LIMITS.item)),
+                }
+              : {}),
           },
         }
       : {}),
@@ -398,5 +427,58 @@ export function createIntake(host: IntakeHost) {
         host.log("topic-intake-after-class-failed", String(error));
       }
     },
+  };
+}
+
+/** The same result for a live class (docs/LIVE_TUTOR_PLAN.md): the plan's
+ * title, each check in plan order with how it went (a check never asked is
+ * "skipped"; the live class's "wrong" is the profile's "not-yet"), and what
+ * the learner asked. A class taught in lectures (src/live-series.ts) also
+ * says which lecture this was and whether more follow (only when there is
+ * more than one: lecture n >= 2, or a plan whose `lastPart` is false), and,
+ * when `lecture.covered` is given, the goals of the plan's points it did not
+ * reach, so the profile update after each lecture reads that lecture. */
+export function liveClassResultOf(
+  plan: {
+    title: string;
+    checks: readonly { id: string; prompt: string }[];
+    part?: number;
+    lastPart?: boolean;
+    points?: readonly { id: string; goal: string }[];
+  },
+  checks: Readonly<Record<string, { verdict: LiveVerdict } | undefined>>,
+  questions: readonly string[],
+  lecture: {
+    /** The lecture's number (its key's, from `lectureOfKey`); the plan's
+     * `part`, or 1, when left out. */
+    n?: number;
+    /** Ids of the points the class taught (the record's `covered`). */
+    covered?: readonly string[];
+  } = {},
+): ClassResult {
+  const n = lecture.n ?? plan.part ?? 1;
+  const last = isLastLecture(plan);
+  const covered = lecture.covered ? new Set(lecture.covered) : undefined;
+  const notReached = covered
+    ? (plan.points ?? [])
+        .filter((p) => !covered.has(p.id) && p.goal.trim())
+        .slice(0, INTAKE_LIMITS.notReached)
+        .map((p) => p.goal.trim().slice(0, INTAKE_LIMITS.item))
+    : [];
+  return {
+    title: plan.title.slice(0, INTAKE_LIMITS.title),
+    checks: plan.checks.slice(0, INTAKE_LIMITS.checks).map((check) => {
+      const verdict = checks[check.id]?.verdict ?? "skipped";
+      return {
+        prompt: check.prompt.slice(0, INTAKE_LIMITS.prompt),
+        verdict: verdict === "wrong" ? "not-yet" : verdict,
+      };
+    }),
+    questions: questions
+      .map((q) => q.trim().slice(0, INTAKE_LIMITS.question))
+      .filter(Boolean)
+      .slice(0, INTAKE_LIMITS.questions),
+    ...(n >= 2 || !last ? { part: n, lastPart: last } : {}),
+    ...(notReached.length ? { notReached } : {}),
   };
 }

@@ -352,3 +352,70 @@ test("a resumed request saved before help policies ignores malformed help and st
     globalThis.fetch = original;
   }
 });
+
+test("the retry of a tutor reply the app refused tells the relay to ask again; a cut-off resend does not", async () => {
+  const original = globalThis.fetch;
+  const calls: any[] = [];
+  let connected = true;
+  let respond: () => Promise<Response> = async () =>
+    // Accepted by the relay, refused by the app: a reply with no words.
+    Response.json({ text: " ", complete: false });
+  globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+    if (String(url) === "/api/status")
+      return Response.json({
+        mode: connected ? "claude-cli" : "development",
+        label: "Synthetic",
+        detail: "No real AI",
+        capabilities: connected ? ["tutor"] : [],
+      });
+    calls.push(JSON.parse(String(init?.body)));
+    return respond();
+  }) as typeof fetch;
+  const counts = () => calls.map((c) => c.payload.refusedReplies ?? null);
+  try {
+    await checkBridge();
+    const g = createRecord(r);
+    preparePracticeRooms(g, r);
+    const e = g.encounters["question-0"];
+    e.mode = "solo";
+    e.owner = "human";
+    await send(g, e, "My answer", r);
+    const job = e.tutorRequests![0],
+      frozen = job.payloadJson,
+      id = job.id;
+    assert.equal(job.state, "interrupted");
+    assert.match(job.error!, /Invalid tutor reply/);
+    assert.equal(job.resume, false);
+    assert.deepEqual(counts(), [null]);
+    // The learner's retry is marked, and the mark survives a save and reload.
+    const loaded = decode(encode(g)),
+      saved = loaded.encounters[e.id];
+    await retryTutorRequest(loaded, saved, id, r);
+    assert.deepEqual(counts(), [null, 1]);
+    // Refused again: the next retry is told apart from that one too. One cut
+    // off before any reply keeps its count, so it rejoins the same call.
+    respond = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await retryTutorRequest(loaded, saved, id, r);
+    assert.equal(saved.tutorRequests![0].resume, true);
+    await retryTutorRequest(loaded, saved, id, r);
+    assert.deepEqual(counts(), [null, 1, 2, 2]);
+    // The frozen request never changes: same id, same payload otherwise.
+    assert.equal(saved.tutorRequests![0].id, id);
+    assert.equal(saved.tutorRequests![0].payloadJson, frozen);
+    for (const call of calls) {
+      const { refusedReplies: _count, ...payload } = call.payload;
+      assert.deepEqual(payload, JSON.parse(frozen));
+    }
+    respond = async () =>
+      Response.json({ text: "What changes?", complete: false });
+    await retryTutorRequest(loaded, saved, id, r);
+    assert.deepEqual(counts(), [null, 1, 2, 2, 2]);
+    assert.equal(saved.tutorRequests![0].state, "applied");
+  } finally {
+    connected = false;
+    await checkBridge();
+    globalThis.fetch = original;
+  }
+});

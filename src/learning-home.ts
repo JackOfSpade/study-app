@@ -67,6 +67,14 @@ const stepName = (r: Roadmap, step: PathOverviewStep) => {
 const badges = (step: PathOverviewStep) =>
   `${step.reviewDue ? `<span class="learning-badge is-review">Recheck due</span>` : ""}${step.gap ? `<span class="learning-badge is-gap">Gap reopened</span>` : ""}`;
 
+/** A later class of a topic that is due (its live class is taught in
+ * several classes): the topic key and the class's number, 2 or more. main.ts
+ * passes the current topic's `liveSeriesStatus(...).nextLecture`. */
+export interface LectureDue {
+  key: string;
+  n: number;
+}
+
 /** What the route planner is doing, for the home's status line. */
 export type PlanStatus = "idle" | "planning" | "failed";
 
@@ -75,6 +83,7 @@ function homeHtml(
   l: LearnerLedger | undefined,
   today: string,
   plan: PlanStatus = "idle",
+  lectureDue?: LectureDue,
 ) {
   if (!l)
     return `<section class="learning-home">${START_NEXT_BUTTON}</section>`;
@@ -83,8 +92,16 @@ function homeHtml(
   const route = l.learningPath?.route;
   const testFirst =
     current?.kind === "topic" && !!route?.testFirst.includes(current.key);
+  // A later class of the current topic is due: say which, in plain words.
+  const classDue =
+    current?.kind === "topic" &&
+    lectureDue?.key === current.key &&
+    Number.isInteger(lectureDue.n) &&
+    lectureDue.n >= 2
+      ? lectureDue.n
+      : undefined;
   const line = current
-    ? `Next: ${stepName(r, current)}${testFirst ? " · a quick test first, since you may already know it" : ""} · ${overview.remaining} of ${overview.total} steps left`
+    ? `Next: ${stepName(r, current)}${classDue ? ` · class ${classDue}` : testFirst ? " · a quick test first, since you may already know it" : ""} · ${overview.remaining} of ${overview.total} steps left`
     : "Path complete · keep practising";
   const change =
     plan === "planning"
@@ -101,6 +118,12 @@ function homeHtml(
   ).length;
   return `<section class="learning-home"><div class="learning-primary">${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p>${know}${change}</div><div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
 }
+
+/** Whether two roadmaps differ in having the TypeScript track. The home, the
+ * study session and the terminal panels are built once for a track set, so a
+ * change needs the page started over from the saved record. */
+export const tsTrackChanged = (before: Roadmap, after: Roadmap) =>
+  !!before.tracks.TS !== !!after.tracks.TS;
 
 function reviewHtml(r: Roadmap, l: LearnerLedger | undefined, today: string) {
   const done = l
@@ -191,12 +214,17 @@ export function learningHomeHtml(
   r: Roadmap,
   view: HomeView,
   today: string,
-  options: { offerTsTrack: boolean; plan?: PlanStatus },
+  options: {
+    offerTsTrack: boolean;
+    plan?: PlanStatus;
+    /** The current topic's next class, when a later one is due. */
+    lectureDue?: LectureDue;
+  },
 ) {
   if (!r.tracks.TS) return options.offerTsTrack ? ADD_TS_TRACK_CARD : "";
   const l = g.study.learner;
   if (!l) return homeHtml(r, undefined, today);
   if (view === "review") return reviewHtml(r, l, today);
   if (view === "curriculum") return curriculumHtml(g, r, l, today);
-  return homeHtml(r, l, today, options.plan);
+  return homeHtml(r, l, today, options.plan, options.lectureDue);
 }

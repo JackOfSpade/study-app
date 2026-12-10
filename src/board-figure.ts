@@ -440,6 +440,12 @@ export interface BoardSvgOptions {
   highlightIds?: readonly string[];
   title: string;
   desc?: string;
+  /** Opt-in: an element's nodes made by the caller instead of as plain SVG
+   * (the live class's scratch board, drawn by the tutor's hand:
+   * src/board-ink.ts). Undefined for an element leaves it as it would be.
+   * The element's group, its classes and its `data-board-index` stay as
+   * they are. */
+  ink?(item: ItemLayout): ElementNodes | undefined;
 }
 
 interface Paint {
@@ -569,7 +575,7 @@ function shapeStyle(el: BoardElement, closedShape: boolean) {
 /** An element's nodes in the two drawing passes: `shapes` go in the first
  * layer, `texts` (labels on lines, callouts, text elements) in the second, so
  * no later line is drawn over text. */
-interface ElementNodes {
+export interface ElementNodes {
   shapes: LessonNode[];
   texts: LessonNode[];
 }
@@ -785,7 +791,7 @@ export function boardSvg(
     if (hidden.has(el.id) || !TYPES.includes(el.type)) continue;
     let nodes: ElementNodes;
     try {
-      nodes = elementNodes(item, markerId);
+      nodes = opts.ink?.(item) ?? elementNodes(item, markerId);
     } catch {
       continue; // a malformed saved element is skipped, not fatal
     }

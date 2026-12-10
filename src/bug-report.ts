@@ -19,6 +19,45 @@ interface BugReportQuestion {
   requests: { state: string; error?: string }[];
   draft?: string;
 }
+/** The open class: ids, counts and states, plus its chat for the checkbox. */
+interface BugReportClass {
+  topic: string;
+  name?: string;
+  depth?: number;
+  stage: string;
+  slide?: number;
+  slideCount?: number;
+  phase?: string;
+  muted?: boolean;
+  thread?: boolean;
+  waiting?: boolean;
+  checksAnswered?: number;
+  voice?: boolean;
+  error?: string;
+  history?: { role: string; text: string }[];
+  /** A live class (src/live-class.ts): `stage` is then its phase, and these
+   * are its numbers. None of them is anything the tutor or learner said. */
+  live?: boolean;
+  replay?: boolean;
+  paused?: string;
+  sentencesQueued?: number;
+  turnInFlight?: boolean;
+  turns?: number;
+  restarts?: number;
+  lastErrorCode?: string;
+  sessionAgeMs?: number;
+  elapsedMs?: number;
+  covered?: number;
+  points?: number;
+  checks?: number;
+  exhibitsShown?: number;
+  logEntries?: number;
+  marks?: number;
+  scratch?: boolean;
+  listening?: string;
+  opener?: boolean;
+  micMuted?: boolean;
+}
 interface BugReportSnapshot {
   url: string;
   build?: string;
@@ -31,6 +70,8 @@ interface BugReportSnapshot {
   /** Short status lines currently on screen, by name. */
   status: Record<string, string>;
   question?: BugReportQuestion;
+  /** The open class; absent when none is open, and the report is unchanged. */
+  classroom?: BugReportClass;
   /** RunLogs.export(): the newest three runs' bounded diagnostics. */
   logs: string;
 }
@@ -47,9 +88,25 @@ const list = (rows: [string, string | undefined][]) =>
     .map(([name, value]) => `- ${name}: ${value.replace(/\s+/g, " ")}`)
     .join("\n");
 
+/** The route planner's entry is the one diagnostic that holds prose (its
+ * `change` and `rationale`, written by the model about the learner's work).
+ * A report made without the question text and conversation carries their
+ * lengths instead; every other entry passes through as it is. */
+function withoutPlannerProse(item: unknown) {
+  if (!isRecord(item) || item.type !== "plan-path" || !isRecord(item.data))
+    return item;
+  const data = { ...item.data };
+  for (const field of ["change", "rationale"]) {
+    const value = data[field];
+    if (typeof value === "string")
+      data[field] = `<${value.length} characters left out>`;
+  }
+  return { ...item, data };
+}
+
 /** One run as compact lines: its id and start, then its newest detail
  * entries. Unreadable diagnostics are reported, never thrown. */
-function diagnostics(logs: string, budget: number) {
+function diagnostics(logs: string, budget: number, includeProse: boolean) {
   let runs: unknown;
   try {
     runs = (JSON.parse(logs) as { runs?: unknown }).runs;
@@ -66,7 +123,9 @@ function diagnostics(logs: string, budget: number) {
     // it now, so a stray one is left out, not echoed.
     const { entries: rawEntries, audit: _audit, ...head } = run;
     const entries = Array.isArray(rawEntries) ? rawEntries : [];
-    let detail = entries.map((item) => JSON.stringify(item));
+    let detail = entries.map((item) =>
+      JSON.stringify(includeProse ? item : withoutPlannerProse(item)),
+    );
     const fixed = JSON.stringify(head).length;
     // Drop the oldest detail entries until this run fits what is left.
     let size = detail.reduce((sum, line) => sum + line.length + 1, 0);
@@ -175,8 +234,127 @@ export function buildClientReport(
         ...(q.draft ? ["", "### Unsent draft", "", fence(q.draft)] : []),
       );
   }
+  const c = snapshot.classroom;
+  if (c) {
+    const yesNo = (value: boolean | undefined) =>
+      value === undefined ? undefined : value ? "yes" : "no";
+    const turns = c.history ?? [];
+    const said = (role: string) => turns.filter((t) => t.role === role).length;
+    const n = (value: number | undefined) =>
+      value === undefined ? undefined : String(value);
+    const seconds = (ms: number | undefined) =>
+      ms === undefined ? undefined : `${Math.round(ms / 1000)} s`;
+    if (c.live)
+      parts.push(
+        "",
+        "## Current class",
+        "",
+        list([
+          ["Topic", [c.topic, c.name].filter(Boolean).join(" · ")],
+          ["Depth", n(c.depth)],
+          ["Kind", c.replay ? "live class, recording" : "live class"],
+          ["Phase", c.stage],
+          ["Paused by", c.paused],
+          ["Sentences queued", n(c.sentencesQueued)],
+          ["Turn in flight", yesNo(c.turnInFlight)],
+          ["Turns sent", n(c.turns)],
+          ["Session restarts", n(c.restarts)],
+          ["Last error code", c.lastErrorCode],
+          ["Tutor session age", seconds(c.sessionAgeMs)],
+          ["Class time", seconds(c.elapsedMs)],
+          [
+            "Points covered",
+            c.covered === undefined ? undefined : `${c.covered} of ${c.points}`,
+          ],
+          [
+            "Checks answered",
+            c.checksAnswered === undefined
+              ? undefined
+              : `${c.checksAnswered} of ${c.checks}`,
+          ],
+          ["Exhibits on screen", n(c.exhibitsShown)],
+          ["Record entries", n(c.logEntries)],
+          ["Marks on screen", n(c.marks)],
+          [
+            "Scratch board",
+            c.scratch === undefined ? undefined : c.scratch ? "Up" : "Not up",
+          ],
+          ["Voice", yesNo(c.voice)],
+          ["Mic muted", yesNo(c.micMuted)],
+          ["Listening", c.listening],
+          [
+            "Opener",
+            c.opener === undefined ? undefined : c.opener ? "on" : "off",
+          ],
+          ["Class chat", `${said("learner")} learner, ${said("tutor")} tutor`],
+          ...(includeQuestion || !turns.length
+            ? []
+            : ([["Class chat text", "left out at the learner's request"]] as [
+                string,
+                string,
+              ][])),
+        ]),
+      );
+    else
+      parts.push(
+        "",
+        "## Current class",
+        "",
+        list([
+          ["Topic", [c.topic, c.name].filter(Boolean).join(" · ")],
+          ["Depth", c.depth === undefined ? undefined : String(c.depth)],
+          ["Screen", c.stage],
+          [
+            "Slide",
+            c.slide === undefined || c.slideCount === undefined
+              ? undefined
+              : `${c.slide + 1} of ${c.slideCount}`,
+          ],
+          ["Player phase", c.phase],
+          ["Muted", yesNo(c.muted)],
+          [
+            "Hand",
+            c.phase === undefined
+              ? undefined
+              : c.thread
+                ? "raised; a question is open"
+                : c.phase === "hand" || c.phase === "asking"
+                  ? "raised"
+                  : "down",
+          ],
+          ["Teacher waits for a reply", yesNo(c.waiting)],
+          [
+            "Checks answered",
+            c.checksAnswered === undefined
+              ? undefined
+              : String(c.checksAnswered),
+          ],
+          ["Voice", yesNo(c.voice)],
+          ["Error", c.error],
+          [
+            "Class chat",
+            c.history
+              ? `${said("learner")} learner, ${said("teacher")} teacher`
+              : undefined,
+          ],
+          ...(includeQuestion || !turns.length
+            ? []
+            : ([["Class chat text", "left out at the learner's request"]] as [
+                string,
+                string,
+              ][])),
+        ]),
+      );
+    if (includeQuestion && turns.length)
+      parts.push(
+        "",
+        "### Class chat",
+        "",
+        turns.map((t) => `**${t.role}**\n\n${fence(t.text)}`).join("\n\n"),
+      );
+  }
   const head = parts.join("\n");
-  return `${head}\n\n## Browser diagnostics\n\n${diagnostics(snapshot.logs, Math.max(20_000, limit - head.length))}`;
+  return `${head}\n\n## Browser diagnostics\n\n${diagnostics(snapshot.logs, Math.max(20_000, limit - head.length), includeQuestion)}`;
 }
 
 type Mode = "clipboard" | "file";

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initialLearner } from "../src/learner";
-import { learningHomeHtml } from "../src/learning-home";
+import { learningHomeHtml, tsTrackChanged } from "../src/learning-home";
 import {
   enableLearningPath,
   pathObjectives,
+  pathOverview,
   pathSteps,
 } from "../src/learning-path";
 import type { Roadmap, StudyRecord } from "../src/model";
@@ -43,6 +44,16 @@ test("without the TS track only the add card shows", async () => {
   assert.match(html, /data-add-track\b/);
   assert.doesNotMatch(html, /id="study-next"/);
   assert.doesNotMatch(html, /data-home-view/);
+});
+
+test("gaining or losing the TypeScript track is a track change; any other roadmap change is not", async () => {
+  const { r } = await setup();
+  const { TS: _ts, ...rest } = r.tracks;
+  const without = { ...r, tracks: rest } as Roadmap;
+  assert.equal(tsTrackChanged(without, r), true);
+  assert.equal(tsTrackChanged(r, without), true);
+  assert.equal(tsTrackChanged(r, { ...r }), false);
+  assert.equal(tsTrackChanged(without, { ...without }), false);
 });
 
 test("home shows Start next, the counter and the two other actions", async () => {
@@ -146,4 +157,43 @@ test("with a route the home follows it, says what changed, and offers the option
     learningHomeHtml(record(l), r, "home", today, opts),
     /data-know-topic/,
   );
+});
+
+test("the Next line names the class due when a topic's later class is next", async () => {
+  const { r, l } = await setup();
+  markDone(r, l, "PY:T01");
+  const total = pathSteps(r, "full").length;
+  const home = (lectureDue?: { key: string; n: number }) =>
+    learningHomeHtml(record(l), r, "home", today, { ...opts, lectureDue });
+  const current = { key: pathOverview(r, l, today).current! };
+  assert.match(
+    home({ key: current.key, n: 2 }),
+    new RegExp(`Next: [^<]+ · class 2 · ${total - 1} of ${total} steps left`),
+  );
+  // Class 1, another topic's class, or nothing due: the usual line.
+  for (const due of [
+    undefined,
+    { key: current.key, n: 1 },
+    { key: "PY:T01", n: 3 },
+  ]) {
+    assert.doesNotMatch(home(due), /· class \d/);
+    assert.match(
+      home(due),
+      new RegExp(`Next: [^<·]+ · ${total - 1} of ${total} steps left`),
+    );
+  }
+  // The steps-left counter stays topic-based, and no jargon reaches the page.
+  assert.doesNotMatch(home({ key: current.key, n: 4 }), /series|lecture|part/i);
+  // A class due replaces the "quick test first" hint: the learner is in class.
+  l.learningPath!.route = {
+    order: pathSteps(r, "full")
+      .filter((s) => s.kind === "topic")
+      .map((s) => s.key),
+    testFirst: [current.key],
+    at,
+  };
+  assert.match(home(), /a quick test first/);
+  const due = home({ key: current.key, n: 2 });
+  assert.match(due, /· class 2 ·/);
+  assert.doesNotMatch(due, /a quick test first/);
 });

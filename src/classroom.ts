@@ -41,11 +41,17 @@ import {
 } from "./classroom-progress";
 import type { FigureProgress, StreamState } from "./classroom-progress";
 import { formatElapsed } from "./dom";
-import type { Player, TurnRequest } from "./classroom-player";
+import type {
+  HistoryTurn,
+  Player,
+  PlayerPhase,
+  TurnRequest,
+} from "./classroom-player";
 import type { ClassroomStore } from "./classroom-store";
 import { classResultOf, learnerWords } from "./classroom-intake";
 import type { IntakeController } from "./classroom-intake";
 import { topicKey } from "./classroom-types";
+import { failedAfterClass } from "./learning-flow";
 import { topicQuestion } from "./topic-questions";
 import type {
   CheckVerdict,
@@ -95,9 +101,51 @@ export interface ClassroomHost {
   pathTopics?: () => { key: string; name: string }[];
   /** A class recorded detours into earlier topics. */
   onDetours?: (from: string, detours: ClassDetour[]) => void;
+  /** Asked each time a class is about to be written. True means the host
+   * took it (the live class, docs/LIVE_TUTOR_PLAN.md): the scripted class
+   * steps aside without writing one. Stored classes still open here. */
+  newClass?: (
+    topic: ClassroomTopic,
+    ask: {
+      rating?: Rating;
+      /** The stored class the new one replaces. */
+      previous?: { title: string; outline: string[] };
+    },
+  ) => boolean;
+}
+
+/** What a bug report says about the open class: ids, counts and states. The
+ * class chat is included so the report can offer it behind its own checkbox. */
+export interface ClassroomReport {
+  /** The topic's key ("PY:T05") and its curriculum name. */
+  topic: string;
+  name: string;
+  depth: number;
+  /** Which classroom screen is up. */
+  stage: "opening" | "note" | "message" | "preparing" | "class" | "finished";
+  /** The running class, when one is playing. */
+  slide?: number;
+  slideCount?: number;
+  phase?: PlayerPhase;
+  muted?: boolean;
+  /** A raised-hand question is open and the class will not move on. */
+  thread?: boolean;
+  /** The teacher waits for the learner's reply. */
+  waiting?: boolean;
+  checksAnswered?: number;
+  voice?: boolean;
+  error?: string;
+  history?: HistoryTurn[];
 }
 
 export const NO_CAPABILITY = "Connect Claude to take a class.";
+/** A stored class that could not be read is never taken for "no class": a
+ * class written then would replace it. */
+export const CLASS_UNREAD =
+  "Your class on this topic could not be read just now. Nothing was changed. Try again.";
+/** An error's name only, never its message (it can hold any text). */
+const readCode = (error: unknown) =>
+  error instanceof Error && error.name ? error.name : "unknown";
 export const PREPARING = "Preparing your class…";
 export const CANCEL = "Cancel";
 export const READING_NOTE = "Reading your note…";
@@ -122,6 +170,9 @@ export const validateDeck = (value: unknown): ClassroomDeck | undefined => {
     return undefined;
   }
 };
+
+/** The class microphone the app uses: muting it lets the microphone go. */
+export const defaultMic: MicFactory = (events) => createMic(events);
 
 /** True when the learner failed on the topic after the stored class was
  * finished (or, if unfinished, created): the class did not work, so a new one
@@ -352,7 +403,7 @@ function button(label: string, className: string, run: () => void) {
  * call before). */
 const LAST_VOICE_KEY = "study:classroom-last-voice";
 
-function recentVoice(): string | undefined {
+export function recentVoice(): string | undefined {
   try {
     return globalThis.localStorage?.getItem(LAST_VOICE_KEY) || undefined;
   } catch {
@@ -360,7 +411,7 @@ function recentVoice(): string | undefined {
   }
 }
 
-function rememberVoice(voiceId: string) {
+export function rememberVoice(voiceId: string) {
   try {
     globalThis.localStorage?.setItem(LAST_VOICE_KEY, voiceId);
   } catch {
@@ -368,10 +419,22 @@ function rememberVoice(voiceId: string) {
   }
 }
 
-/** Where a stored class opens: its saved slide, or the start once finished. */
-function resumeSlide(rec: DeckRecord): number {
+/** Where a stored class opens: its saved slide, or the start once it was
+ * played to its end. A finished class that is being replayed keeps
+ * `finishedAt` (the topic's class has been taken, so its question stays
+ * reachable) and reopens where the replay was left. */
+export function resumeSlide(rec: DeckRecord): number {
   const last = (rec.deck?.slides.length ?? 1) - 1;
-  return rec.finishedAt ? 0 : Math.max(0, Math.min(last, rec.slide));
+  if (rec.finishedAt && rec.slide >= last) return 0;
+  return Math.max(0, Math.min(last, rec.slide));
+}
+
+/** The record of a class played again from its first slide ("Replay the
+ * class", "Start over"): its place and check verdicts are cleared. A finished
+ * class stays finished, so replaying it never takes the topic's question
+ * away (learning-flow.ts reads `finishedAt`); finishing the replay renews it. */
+export function replayRecord(rec: DeckRecord): DeckRecord {
+  return { ...rec, slide: 0, checks: {} };
 }
 
 export function createClassroom(host: ClassroomHost) {
@@ -381,6 +444,14 @@ export function createClassroom(host: ClassroomHost) {
   let view: ClassroomView | undefined;
   let player: Player | undefined;
   let record: DeckRecord | undefined;
+  /** Which screen is up, for bug reports. */
+  let stage: ClassroomReport["stage"] = "opening";
+  /** Whether the class on screen plays with a voice; a saved voice id alone
+   * does not say so, because the voice service can be off. */
+  let classVoice = false;
+  /** The player's log entries, named as the classroom's in diagnostics. */
+  const playerLog = (type: string, data?: unknown) =>
+    host.log(type.startsWith("classroom-") ? type : `classroom-${type}`, data);
   /** The learner's raised-hand questions in the class that is running. */
   let questions: string[] = [];
   let pending:
@@ -429,8 +500,10 @@ export function createClassroom(host: ClassroomHost) {
 
   /** Ends the running class: saves its place, stops audio and recording. */
   function stopClass() {
-    // Leaving the preparing screen ends the request that is writing the class
-    // (the relay stops Claude when the request closes) and the figure pass.
+    // Leaving the preparing screen (Cancel, Close, another run) ends the
+    // request that is writing the class and the figure pass. The relay stops
+    // the Claude call at once when the request closes: classroom operations
+    // get no abandoned-call grace in the gateway.
     prepAbort?.abort();
     prepAbort = undefined;
     figuresAbort?.abort();
@@ -480,6 +553,7 @@ export function createClassroom(host: ClassroomHost) {
     lead?: string,
   ) {
     stopClass();
+    stage = "message";
     tools.hidden = true;
     const box = make("div", "classroom-message");
     if (topic)
@@ -506,6 +580,7 @@ export function createClassroom(host: ClassroomHost) {
    * Cancel button that gives the class up. */
   function showPreparing(lead: string | undefined, onCancel: () => void) {
     const { box, text: headline } = message(PREPARING, [], lead);
+    stage = "preparing";
     // The step being worked on is announced here, not on the headline.
     headline.removeAttribute?.("role");
     const status = make("p", "visually-hidden");
@@ -612,6 +687,14 @@ export function createClassroom(host: ClassroomHost) {
   function close() {
     if (!topic) return;
     seq++;
+    const last = player?.state();
+    host.log("classroom-closed", {
+      topic: topicKey(topic),
+      stage,
+      ...(last
+        ? { slide: last.slide, slides: last.slideCount, phase: last.phase }
+        : {}),
+    });
     stopClass();
     ownedVoice?.dispose();
     ownedVoice = undefined;
@@ -621,12 +704,25 @@ export function createClassroom(host: ClassroomHost) {
     host.onClose();
   }
 
+  /** Lets the class go without telling the host: another class is taking
+   * the same place on the page. */
+  function release() {
+    if (!topic) return;
+    seq++;
+    stopClass();
+    ownedVoice?.dispose();
+    ownedVoice = undefined;
+    topic = undefined;
+    record = undefined;
+  }
+
   function showFinished(
     t: ClassroomTopic,
     deck: ClassroomDeck,
     checks: Record<string, CheckVerdict>,
   ) {
     stopClass();
+    stage = "finished";
     tools.hidden = true;
     const sum = summariseFinish(deck, checks, questions);
     const box = make("div", "classroom-message classroom-finished");
@@ -680,8 +776,7 @@ export function createClassroom(host: ClassroomHost) {
     if (again?.deck)
       row.appendChild(
         button("Replay the class", "classroom-action", () => {
-          const fresh: DeckRecord = { ...again, slide: 0, checks: {} };
-          delete fresh.finishedAt;
+          const fresh = replayRecord(again);
           const m = ++seq;
           void save(fresh);
           void launch(fresh, 0, {}, false, m);
@@ -806,21 +901,22 @@ export function createClassroom(host: ClassroomHost) {
     stopClass();
     const voiceId = voiceOn ? rec.voiceId : undefined;
     if (voiceId) rememberVoice(voiceId);
+    stage = "class";
+    classVoice = !!voiceId;
     pictureUrls = urls;
     record = rec;
     questions = [];
-    const makeMic = voiceOn
-      ? (host.mic ??
-        ((events) => createMic(events, { monitorWhileMuted: true })))
-      : undefined;
+    // Mute releases the microphone completely (classroom-mic.ts): the app
+    // never keeps it open while muted, so the browser's recording light goes
+    // off and nothing is heard until the learner unmutes.
+    const makeMic = voiceOn ? (host.mic ?? defaultMic) : undefined;
 
     tools.hidden = false;
     tools.replaceChildren();
     if (resumed)
       tools.appendChild(
         button("Start over", "classroom-action", () => {
-          const fresh: DeckRecord = { ...rec, slide: 0, checks: {} };
-          delete fresh.finishedAt;
+          const fresh = replayRecord(rec);
           const m = ++seq;
           void save(fresh);
           void launch(fresh, 0, {}, false, m);
@@ -843,6 +939,7 @@ export function createClassroom(host: ClassroomHost) {
     const viewHost = make("div", "classroom-view");
     body.replaceChildren(viewHost);
     let finished = false;
+    let shownSlide = startSlide;
     const mounted = mountClassroomView({
       container: viewHost,
       deck,
@@ -896,18 +993,32 @@ export function createClassroom(host: ClassroomHost) {
         globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
       onChange: (state) => {
         mounted.render(state);
+        if (state.slide !== shownSlide) {
+          shownSlide = state.slide;
+          host.log("classroom-slide", {
+            slide: state.slide,
+            slides: state.slideCount,
+          });
+        }
         if (state.phase === "finished" && !finished) {
           finished = true;
           finishClass(t, deck, state.checks);
         }
       },
-      log: host.log,
+      log: playerLog,
       startSlide,
       checks,
       onProgress: saveProgress,
     });
     player = made;
     mounted.attach(made);
+    host.log("classroom-ready", {
+      topic: topicKey(t),
+      slides: deck.slides.length,
+      slide: startSlide,
+      resumed,
+      voice: !!voiceId,
+    });
     void made.start();
   }
 
@@ -980,6 +1091,17 @@ export function createClassroom(host: ClassroomHost) {
     mine: number,
     lead?: string,
   ) {
+    if (
+      host.newClass?.(t, {
+        ...(rate !== undefined ? { rating: rate } : {}),
+        ...(previous
+          ? { previous: { title: previous.title, outline: previous.outline } }
+          : {}),
+      })
+    ) {
+      release();
+      return;
+    }
     const requestId = crypto.randomUUID();
     const learner = learnerFor(t);
     const base: DeckRecord = {
@@ -1006,7 +1128,7 @@ export function createClassroom(host: ClassroomHost) {
         if (stored?.state === "pending" && stored.requestId === requestId)
           await save(replaced);
       } catch (error) {
-        host.log("classroom-read-failed", String(error));
+        host.log("classroom-read-failed", readCode(error));
       }
     };
     // Cancel gives the run up and stops the request and the figure pass. A
@@ -1018,14 +1140,32 @@ export function createClassroom(host: ClassroomHost) {
       stopClass();
       host.log("classroom-cancelled");
       let back = replaced;
-      if (!back)
-        // Cancelled before this run had read the class it would replace.
-        try {
-          const stored = await host.store.deck(base.key);
-          if (stored?.state === "ready" && stored.deck) back = stored;
-        } catch (error) {
-          host.log("classroom-read-failed", String(error));
-        }
+      let stored: DeckRecord | undefined;
+      try {
+        stored = await host.store.deck(base.key);
+      } catch (error) {
+        host.log("classroom-read-failed", readCode(error));
+      }
+      if (
+        stored?.state === "ready" &&
+        stored.deck &&
+        stored.requestId === requestId
+      ) {
+        // Too late to cancel: this run's class is already saved, and the
+        // photos of the class it replaced are let go. Open the new class;
+        // going back would show the old one without its photos and then
+        // save it over the new one.
+        if (m !== seq) return;
+        void host.store
+          .deletePicturesFor(base.key, pictureIdsOf(stored.deck))
+          .catch((error: unknown) =>
+            host.log("classroom-pictures-clean-failed", String(error)),
+          );
+        await launch(stored, 0, {}, false, m, replaced?.voiceId);
+        return;
+      }
+      // Cancelled before this run had read the class it would replace.
+      if (!back && stored?.state === "ready" && stored.deck) back = stored;
       await abandon();
       if (m !== seq) return;
       if (!back?.deck) return close();
@@ -1044,7 +1184,20 @@ export function createClassroom(host: ClassroomHost) {
       const stored = await host.store.deck(base.key);
       if (stored?.state === "ready" && stored.deck) replaced = stored;
     } catch (error) {
-      host.log("classroom-read-failed", String(error));
+      host.log("classroom-read-failed", readCode(error));
+      if (mine !== seq) return;
+      writing.abort();
+      message(CLASS_UNREAD, [
+        {
+          label: "Try again",
+          run: () => {
+            const m = ++seq;
+            void generate(t, rate, previous, m, lead);
+          },
+        },
+        { label: "Close", run: close },
+      ]);
+      return;
     }
     if (mine !== seq) return;
     // The class's voice is drawn now, while the class is written: the first
@@ -1189,6 +1342,7 @@ export function createClassroom(host: ClassroomHost) {
 
   function showBox(parts: HTMLElement[]) {
     stopClass();
+    stage = "note";
     tools.hidden = true;
     const box = make("div", "classroom-message classroom-intake");
     box.append(...parts);
@@ -1293,13 +1447,24 @@ export function createClassroom(host: ClassroomHost) {
     area.focus({ preventScroll: true });
   }
 
-  async function open(t: ClassroomTopic, rate?: Rating): Promise<void> {
+  async function open(
+    t: ClassroomTopic,
+    rate?: Rating,
+    /** Why the class opens. `failedAt` is when the learning path last saw the
+     * learner fail the topic (`latestFailureAt` in learning-flow.ts), given
+     * only when the path itself sends the learner here to be taught again.
+     * `asStored` opens the stored class as it is, whatever has happened
+     * since: the learner cancelled the class that was to replace it. */
+    why?: { failedAt?: number; asStored?: boolean },
+  ): Promise<void> {
     const mine = ++seq;
     stopClass();
     topic = t;
     rating = rate;
     record = undefined;
     available = undefined;
+    stage = "opening";
+    host.log("classroom-opened", { topic: topicKey(t), depth: t.depth });
     host.container.replaceChildren(shell);
     if (!host.capabilities().includes("classroom")) {
       message(NO_CAPABILITY, [{ label: "Close", run: close }]);
@@ -1310,15 +1475,26 @@ export function createClassroom(host: ClassroomHost) {
     try {
       existing = await host.store.deck(topicKey(t));
     } catch (error) {
-      host.log("classroom-read-failed", String(error));
+      host.log("classroom-read-failed", readCode(error));
+      if (mine !== seq) return;
+      message(CLASS_UNREAD, [
+        { label: "Try again", run: () => void open(t, rate, why) },
+        { label: "Close", run: close },
+      ]);
+      return;
     }
     if (mine !== seq) return;
     // A failure newer than the stored class means it did not work: write a
     // new class (different from the stored one) instead of replaying it.
+    // The path's own failure (an attempt that did not pass, whatever its
+    // evidence) counts the same way, so the lesson it sends the learner to
+    // is never the class that came before the failure.
     if (
       existing?.state === "ready" &&
       existing.deck &&
-      failedSinceClass(host.attemptRecord?.(t), existing)
+      !why?.asStored &&
+      (failedSinceClass(host.attemptRecord?.(t), existing) ||
+        failedAfterClass(why?.failedAt, existing))
     ) {
       await generate(t, rating, previousClassOf(existing.deck), mine);
       return;
@@ -1349,7 +1525,33 @@ export function createClassroom(host: ClassroomHost) {
   return {
     open,
     close,
+    release,
     isOpen: () => topic !== undefined,
     current: () => topic,
+    /** The open class for a bug report; undefined when none is open. */
+    describe(): ClassroomReport | undefined {
+      if (!topic) return undefined;
+      const st = player?.state();
+      return {
+        topic: topicKey(topic),
+        name: topic.name,
+        depth: topic.depth,
+        stage,
+        ...(st
+          ? {
+              slide: st.slide,
+              slideCount: st.slideCount,
+              phase: st.phase,
+              muted: st.muted,
+              thread: st.thread,
+              waiting: !!st.waiting,
+              checksAnswered: Object.keys(st.checks).length,
+              voice: classVoice,
+              ...(st.error ? { error: st.error } : {}),
+              history: st.history.map(({ role, text }) => ({ role, text })),
+            }
+          : {}),
+      };
+    },
   };
 }

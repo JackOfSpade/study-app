@@ -115,6 +115,11 @@ export interface RoadmapReconciliationJob {
     "pending" | "ready" | "error" | "interrupted" | "applied" | "kept-local";
   payload: RoadmapReconciliationPayload;
   requestHash: string;
+  /** When the local export in `payload.local` was prepared. The export stamps
+   * its date, so the same learner state reproduces `payload.localHash` on a
+   * later day only at this time. Outside the hashed payload; absent on jobs
+   * saved by earlier builds. */
+  capturedAt?: string;
   proposal?: RoadmapReconciliation;
   proposalHash?: string;
   /** Set when the review recommends keeping the local roadmap unchanged. */

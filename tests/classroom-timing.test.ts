@@ -258,3 +258,15 @@ test("resumeTime restarts from the start of the cut sentence", () => {
   assert.equal(resumeTime(spoken, gap, times, beta.end + 0.1), 12);
   assert.equal(resumeTime(spoken, [], times, 3), 0);
 });
+
+test("resumeTime after the last word has been said is the end of that word", () => {
+  const spoken = "Alpha beta. Gamma delta.";
+  const alignment = unit(spoken);
+  const times = alignToSpoken(spoken, alignment);
+  const w = spokenWords(spoken, times, alignment);
+  const last = w[w.length - 1];
+  assert.equal(resumeTime(spoken, w, times, last.end), last.end);
+  assert.equal(resumeTime(spoken, w, times, last.end + 3), last.end);
+  // Still inside the last word: back to the start of its sentence.
+  assert.equal(resumeTime(spoken, w, times, last.end - 0.01), 12);
+});

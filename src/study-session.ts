@@ -14,7 +14,7 @@ import {
   workspaceQuestion,
   workspaceSelectedQuestion,
 } from "./study-workspace";
-import type { PlanStatus } from "./learning-home";
+import type { LectureDue, PlanStatus } from "./learning-home";
 import { createStudyWorkspaceView } from "./study-workspace-view";
 
 interface StudySessionHost {
@@ -33,6 +33,8 @@ interface StudySessionHost {
   rememberQuestion(e: Encounter): void;
   /** Open this question in the workspace's terminal. */
   openTerminal(e: Encounter): void;
+  /** A question was discarded for a new one: drop what was drawn for it. */
+  questionDiscarded?(e: Encounter): void;
   /** Ask for this question's problem, joining a request already under way. */
   prepareQuestion(e: Encounter): Promise<void>;
   /** Retry whatever the latest question was waiting for. */
@@ -51,6 +53,8 @@ interface StudySessionHost {
   onKnowTopic?(key: string): void;
   /** What the route planner is doing, for the home's status line. */
   planStatus?(): PlanStatus;
+  /** The current topic's class still to take, for the home's "class N". */
+  lectureDue?(): LectureDue | undefined;
 }
 
 export function installStudySession(host: StudySessionHost) {
@@ -84,6 +88,7 @@ export function installStudySession(host: StudySessionHost) {
       },
       onKnowTopic: (key) => host.onKnowTopic?.(key),
       planStatus: () => host.planStatus?.() ?? "idle",
+      lectureDue: () => host.lectureDue?.(),
     },
   );
 
@@ -278,6 +283,8 @@ export function installStudySession(host: StudySessionHost) {
     const title = e.problem?.title;
     if (!regenerateQuestion(studyRecord, e, roadmap)) return;
     host.log("question-regenerated", { encounter: e.id, title });
+    // An open drawing editor would write the old drawing back as the draft.
+    host.questionDiscarded?.(e);
     // The new question opens as it is written, as a started one does.
     host.openTerminal(e);
     render();

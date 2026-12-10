@@ -703,11 +703,22 @@ test("a photo with a picture and a url renders an image figure with caption and 
   const img = figure.children?.[0]?.children?.[0];
   assert.equal(img?.tag, "img");
   assert.equal(img?.attrs?.src, "blob:http://localhost:5173/1234-abcd");
-  assert.equal(img?.attrs?.alt, 'A rack of servers, it\'s "loud"');
+  assert.equal(img?.attrs?.alt, "A rack of servers.");
   assert.equal(img?.attrs?.decoding, "async");
   const texts = JSON.stringify(figure);
   assert.match(texts, /A server rack/);
   assert.match(texts, /Photo: Ann, CC BY 4\.0, via Wikimedia Commons/);
+});
+
+test("a photo's alt text is what the chosen photo shows, the brief's alt only when that is blank", () => {
+  const block = photo({ alt: "An inchworm on a twig" });
+  (block as { picture: { description: string } }).picture.description =
+    "An inchworm arched on a leaf blade.";
+  const alt = (b: unknown) =>
+    photoFigure(b as never, URLS)?.children?.[0]?.children?.[0]?.attrs?.alt;
+  assert.equal(alt(block), "An inchworm arched on a leaf blade.");
+  (block as { picture: { description: string } }).picture.description = "  ";
+  assert.equal(alt(block), "An inchworm on a twig");
 });
 
 test("a photo with no picture, no url or an unknown id draws nothing", () => {

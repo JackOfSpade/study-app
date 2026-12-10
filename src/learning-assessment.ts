@@ -48,10 +48,18 @@ export async function assess(
         visitOutcome: a.visitOutcome ?? null,
         findings: a.findings.length,
         retry,
+        // Why a reply was refused: the app's own rule text, never the work.
+        ...(ref.reason ? { reason: ref.reason } : {}),
       });
   }
 }
-type Settled = { a?: Assessment; before?: Assessment["status"] };
+type Settled = {
+  a?: Assessment;
+  before?: Assessment["status"];
+  reason?: string;
+};
+/** Characters of a refusal's reason kept in the diagnostics entry. */
+const REASON_LIMIT = 200;
 /** An assessment reviews one immutable cutoff, even across reloads and retries. */
 async function runAssessment(
   g: StudyRecord,
@@ -92,6 +100,8 @@ async function runAssessment(
   if (!prior) study.assessments.push(a);
   else a.status = "pending";
   delete a.resume;
+  // Whether a reply arrived for the request as it still stands.
+  let replied = false;
   try {
     const external = study.learner?.attempts.find(
       (v) =>
@@ -199,8 +209,14 @@ async function runAssessment(
         | "scopeReviews"
         | "helpAttributions"
       >
-    >("assess", payload, attachments.length ? { attachments } : undefined);
+    >(
+      "assess",
+      // Same request id and packet; the count alone makes the relay ask again.
+      saved.refused ? { ...payload, refusedReplies: saved.refused } : payload,
+      attachments.length ? { attachments } : undefined,
+    );
     checkSnapshot();
+    replied = true;
     a.findings = withoutUndrawnAssessment(payload, response).findings;
     a.historicalMappings = response.historicalMappings;
     a.visitOutcome = response.visitOutcome;
@@ -215,8 +231,15 @@ async function runAssessment(
   } catch (err) {
     a.status = "review-required";
     a.provenance = `Assessment unresolved: ${String(err)}`;
+    ref.reason = String(err).slice(0, REASON_LIMIT);
     // A reload or a lost relay decided nothing; a refused reply waits for
     // the learner's own retry.
     a.resume = isInterruption(err);
+    // The reply itself was refused: asking again must reach Claude, so the
+    // next retry is told apart from this one. A cut-off request, or one whose
+    // state changed underneath it, is resent unchanged.
+    if (replied && !a.resume && a.request) {
+      a.request.refused = (a.request.refused ?? 0) + 1;
+    }
   }
 }

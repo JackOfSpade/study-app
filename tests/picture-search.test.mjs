@@ -6,6 +6,9 @@ import {
   PICTURE_USER_AGENT,
   candidatesFromCommons,
   commonsCredit,
+  commonsFileTitle,
+  commonsLicences,
+  commonsLicencesUrl,
   commonsSearchUrl,
   createParallelImageSearch,
   createPinnedFetch,
@@ -24,6 +27,13 @@ import {
   MAX_REDIRECTS,
   MAX_TOTAL_BYTES,
   isWatermarkedSource,
+  isShopListing,
+  isShopSource,
+  isShopTitle,
+  isNotShopHost,
+  NOT_SHOP_HOSTS,
+  SHOP_HOSTS,
+  SHOP_NAMES,
   parseToolReply,
   readParallelKey,
   setDefaultLookup,
@@ -139,6 +149,147 @@ test("stock-library hosts and their pages count as watermarked", () => {
     false,
   );
   assert.equal(isWatermarkedSource("not a url", undefined), false);
+});
+
+test("shop hosts, shop names under any country domain and shop paths count as shop listings", () => {
+  for (const url of [
+    "https://m.media-amazon.com/images/I/71abc.jpg",
+    "https://images-na.ssl-images-amazon.com/images/I/a.jpg",
+    "https://www.amazon.com/Expandable-Fence/dp/B0ABCDEFGH",
+    "https://www.amazon.co.uk/x",
+    "https://amazon.de/x",
+    "https://www.amazon.com.au/x",
+    "https://i.ebayimg.com/images/g/a/s-l1600.jpg",
+    "https://www.ebay.co.uk/itm/1234",
+    "https://i.etsystatic.com/a/il_fullxfull.jpg",
+    "https://www.etsy.com/listing/123/timer",
+    "https://i5.walmartimages.com/asr/a.jpeg",
+    "https://www.walmart.com/ip/x/1",
+    "https://ae01.alicdn.com/kf/a.jpg",
+    "https://www.aliexpress.us/item/1.html",
+    "https://cdn.shopify.com/s/files/1/0/products/timer.jpg",
+    "https://shop.example.com/products/kitchen-timer",
+    "https://example.com/product/kitchen-timer",
+    "https://example.com/gp/product/B0ABCDEFGH",
+  ])
+    assert.equal(isShopSource(url), true, url);
+  // A shop page found for an image hosted elsewhere is a shop listing too.
+  assert.equal(
+    isShopSource("https://cdn.example.org/a.jpg", "https://www.ikea.com/p/x"),
+    true,
+  );
+  for (const url of [
+    "https://upload.wikimedia.org/wikipedia/commons/a.jpg",
+    "https://www.notamazon.com/a.jpg",
+    "https://amazonia.org/rainforest.jpg",
+    "https://example.com/blog/productivity-tips",
+    "https://example.com/itmx/a.jpg",
+    "not a url",
+    "",
+  ])
+    assert.equal(isShopSource(url), false, url);
+  assert.equal(isShopSource(undefined, null), false);
+  // Each host on the list matches itself and its subdomains, not a lookalike.
+  for (const host of SHOP_HOSTS) {
+    assert.equal(isShopSource(`https://${host}/a.jpg`), true, host);
+    assert.equal(isShopSource(`https://img.${host}/a.jpg`), true, host);
+    assert.equal(isShopSource(`https://not${host}/a.jpg`), false, host);
+  }
+  for (const name of SHOP_NAMES)
+    assert.equal(isShopSource(`https://www.${name}.com/a.jpg`), true, name);
+});
+
+test("the shop companies' own non-shop sites and public-sector sites are not shops", () => {
+  for (const url of [
+    "https://aws.amazon.com/datacenter/",
+    "https://docs.aws.amazon.com/whitepapers/a.png",
+    "https://developer.amazon.com/docs/a.jpg",
+    "https://developer.ebay.com/a.png",
+    "https://corporate.walmart.com/news/a.jpg",
+    "https://www.nasa.gov/products/x.jpg",
+    "https://www.gov.uk/products/x",
+    "https://cs.stanford.edu/products/x.jpg",
+    "https://www.ox.ac.uk/product/x",
+    "https://www.army.mil/products/x.jpg",
+  ])
+    assert.equal(isShopSource(url), false, url);
+  // Each exempt host covers its subdomains but not a lookalike.
+  for (const host of NOT_SHOP_HOSTS) {
+    assert.equal(isNotShopHost(host), true, host);
+    assert.equal(isNotShopHost(`img.${host}`), true, host);
+    assert.equal(isNotShopHost(`not${host}`), false, host);
+  }
+  for (const host of ["www.amazon.com", "notgov.com", "shop.example.com", ""])
+    assert.equal(isNotShopHost(host), false, host);
+  // The rest of Amazon is still a shop, and each URL is judged alone: an image
+  // from an exempt host found on a shop page is still a shop listing.
+  assert.equal(isShopSource("https://www.amazon.com/b/x"), true);
+  assert.equal(isShopSource("https://smile.amazon.com/x"), true);
+  assert.equal(
+    isShopSource(
+      "https://www.nasa.gov/a.jpg",
+      "https://www.amazon.com/dp/B0ABCDEFGH",
+    ),
+    true,
+  );
+});
+
+test("titles that read as listings count as shop listings", () => {
+  for (const title of [
+    "Amazon.com : 2-Pack Expandable Wooden Fence Panels, Retractable Garden ...",
+    "Wooden Lattice Fence Panels 2Pack Expandable Wooden Lattice Wall",
+    "Digital kitchen timer | eBay",
+    "Kitchen Timer - Etsy",
+    "Kitchen timer, 10 pcs, free shipping",
+    "Kitchen timer $12.99",
+    "Garden fence for sale",
+    "Buy now: magnetic timer",
+    "Kitchen timer on Amazon.com",
+    "Laptop stand £24.99",
+    "Timer €4,50",
+    "Monitor $1,299.00",
+  ])
+    assert.equal(isShopTitle(title), true, title);
+  for (const title of [
+    "Wooden fence in a field - Pixabay",
+    "Inchworm on a leaf",
+    "Packing a moving box",
+    "A bare oak tree in winter",
+    // "Amazon" alone is a river and a rainforest, and a sum without cents is
+    // not a price.
+    "Amazon rainforest on Amazon river",
+    "Kitchen timer on Amazon",
+    "US $100 bill",
+    "A $1,000 prize",
+    "Saved £5 a week",
+    "",
+  ])
+    assert.equal(isShopTitle(title), false, title);
+  assert.equal(isShopTitle(undefined), false);
+  assert.equal(
+    isShopListing({
+      title: "Timer",
+      imageUrl: "https://img.example.com/a.jpg",
+      pageUrl: "https://www.walmart.com/ip/1",
+    }),
+    true,
+  );
+  assert.equal(
+    isShopListing({
+      title: "Timer for sale",
+      imageUrl: "https://img.example.com/a.jpg",
+    }),
+    true,
+  );
+  assert.equal(
+    isShopListing({
+      title: "A kitchen timer on a counter",
+      imageUrl: "https://img.example.com/a.jpg",
+      pageUrl: "https://blog.example.com/baking",
+    }),
+    false,
+  );
+  assert.equal(isShopListing(), false);
 });
 
 test("only sensible picture shapes pass, and an unknown size passes until it is read", () => {
@@ -797,6 +948,34 @@ test("the web search objective is for a slide in a narrated class and asks for n
   assert.match(seen.objective, /slide in a narrated class/);
   assert.match(seen.objective, /A rack in a data centre\./);
   assert.match(seen.objective, /no watermark/);
+  assert.match(seen.objective, /Not a shop or catalogue picture/);
+  assert.match(seen.objective, /no person whose face can be seen/);
+});
+
+test("web candidates skip shop listings by host, page, path and title, before any download", async () => {
+  const { fetchImpl, searchImages, fetched } = world({
+    web: [
+      link(1, { imageUrl: "https://m.media-amazon.com/images/I/a.jpg" }),
+      link(2, { pageUrl: "https://www.ebay.com/itm/123" }),
+      link(3, { imageUrl: "https://cdn.shopify.com/s/files/1/products/a.jpg" }),
+      link(4, { title: "Kitchen timer 2Pack, free shipping" }),
+      link(5),
+    ],
+  });
+  const found = await findWebImages({
+    fetch: fetchImpl,
+    searchImages,
+    query: "kitchen timer",
+    shows: "a kitchen timer",
+  });
+  assert.deepEqual(
+    found.map((c) => c.title),
+    ["Web 5"],
+  );
+  assert.ok(
+    !fetched.some((u) => /amazon|shopify|img2\.|img4\./u.test(u)),
+    fetched.join(" "),
+  );
 });
 
 test("a search that throws gives no web candidates", async () => {
@@ -811,6 +990,203 @@ test("a search that throws gives no web candidates", async () => {
     [],
   );
   assert.deepEqual(await findWebImages({ query: "x" }), []);
+});
+
+test("a web result is a Commons file by its file page or its Commons upload path", () => {
+  assert.equal(
+    commonsFileTitle(
+      "https://img.example.com/a.jpg",
+      "https://commons.wikimedia.org/wiki/File:Inchworm_(31332999280).jpg",
+    ),
+    "File:Inchworm (31332999280).jpg",
+  );
+  assert.equal(
+    commonsFileTitle(
+      "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/inch%20worm.jpg/1024px-inch%20worm.jpg",
+      "https://example.com/p",
+    ),
+    "File:Inch worm.jpg",
+  );
+  assert.equal(
+    commonsFileTitle(
+      "https://upload.wikimedia.org/wikipedia/commons/a/ab/Tree.jpg",
+      "",
+    ),
+    "File:Tree.jpg",
+  );
+  // Another wiki's own file, a plain site, a broken escape: not Commons.
+  assert.equal(
+    commonsFileTitle(
+      "https://upload.wikimedia.org/wikipedia/en/a/ab/Logo.png",
+      "https://en.wikipedia.org/wiki/File:Logo.png",
+    ),
+    null,
+  );
+  assert.equal(commonsFileTitle("https://x.example.com/a.jpg", ""), null);
+  assert.equal(
+    commonsFileTitle("", "https://commons.wikimedia.org/wiki/File:%E0%A4"),
+    null,
+  );
+  assert.equal(
+    commonsFileTitle("", "http://commons.wikimedia.org/wiki/File:A.jpg"),
+    null,
+  );
+});
+
+test("the Commons licence lookup asks for the named files' licence and author", () => {
+  const url = new URL(commonsLicencesUrl(["File:A b.jpg", "File:C.jpg"]));
+  assert.equal(
+    url.origin + url.pathname,
+    "https://commons.wikimedia.org/w/api.php",
+  );
+  assert.equal(url.searchParams.get("titles"), "File:A b.jpg|File:C.jpg");
+  assert.equal(url.searchParams.get("prop"), "imageinfo");
+  assert.equal(url.searchParams.get("iiprop"), "extmetadata");
+  assert.equal(
+    url.searchParams.get("iiextmetadatafilter"),
+    "LicenseShortName|Artist",
+  );
+});
+
+/** A Commons licence reply for named files: [title, licence?, artist?]. */
+const licenceReply = (files, normalized = []) =>
+  reply(
+    JSON.stringify({
+      query: {
+        normalized,
+        pages: files.map(([title, licence, artist]) => ({
+          title,
+          imageinfo: [
+            {
+              extmetadata: {
+                ...(licence ? { LicenseShortName: { value: licence } } : {}),
+                ...(artist ? { Artist: { value: artist } } : {}),
+              },
+            },
+          ],
+        })),
+      },
+    }),
+    { type: "application/json" },
+  );
+
+test("Commons licences keep only free ones, map Commons' spelling back and fail as null", async () => {
+  const seen = [];
+  const found = await commonsLicences({
+    fetch: async (url, init) => {
+      seen.push({ url: String(url), init });
+      return licenceReply(
+        [
+          ["File:Free one.jpg", "CC BY 2.0", '<a href="x">Ann</a>'],
+          ["File:Closed.jpg", "All rights reserved"],
+          ["File:Bare.jpg"],
+        ],
+        [{ from: "File:Free_one.jpg", to: "File:Free one.jpg" }],
+      );
+    },
+    titles: ["File:Free_one.jpg", "File:Closed.jpg", "File:Bare.jpg"],
+  });
+  assert.deepEqual(
+    [...found],
+    [["File:Free_one.jpg", { licence: "CC BY 2.0", author: "Ann" }]],
+  );
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].init.headers["User-Agent"], PICTURE_USER_AGENT);
+  assert.equal(seen[0].init.redirect, "error");
+  assert.equal(
+    await commonsLicences({
+      fetch: async () => reply("", { status: 500 }),
+      titles: ["File:A.jpg"],
+    }),
+    null,
+  );
+  assert.equal(
+    await commonsLicences({
+      fetch: async () => {
+        throw new Error("down");
+      },
+      titles: ["File:A.jpg"],
+    }),
+    null,
+  );
+  assert.deepEqual([...(await commonsLicences({ titles: [] }))], []);
+});
+
+test("a Commons file found by the web search carries its credit, and one without a free licence is dropped", async () => {
+  const fetched = [];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    fetched.push(u);
+    if (u.startsWith("https://commons.wikimedia.org/w/api.php"))
+      return licenceReply([
+        ["File:Inchworm (1).jpg", "CC BY 2.0", "Katja Schulz"],
+        ["File:Closed.jpg", "Copyrighted"],
+      ]);
+    return reply(jpeg(1000, 700), { type: "image/jpeg" });
+  };
+  const found = await findWebImages({
+    fetch: fetchImpl,
+    searchImages: async () => [
+      link(1, {
+        title: "File:Inchworm (1).jpg - Wikimedia Commons",
+        imageUrl:
+          "https://upload.wikimedia.org/wikipedia/commons/thumb/1/1a/Inchworm_(1).jpg/1280px-Inchworm_(1).jpg",
+        pageUrl: "https://commons.wikimedia.org/wiki/File:Inchworm_(1).jpg",
+      }),
+      link(2, {
+        imageUrl:
+          "https://upload.wikimedia.org/wikipedia/commons/2/2b/Closed.jpg",
+      }),
+      link(3),
+    ],
+    query: "inchworm",
+    shows: "an inchworm",
+  });
+  assert.deepEqual(
+    found.map((c) => [c.title, c.source, c.credit]),
+    [
+      [
+        "File:Inchworm (1).jpg - Wikimedia Commons",
+        "commons",
+        "Katja Schulz, CC BY 2.0, via Wikimedia Commons",
+      ],
+      ["Web 3", "web", undefined],
+    ],
+  );
+  const lookups = fetched.filter((u) => u.includes("/w/api.php"));
+  assert.equal(lookups.length, 1);
+  assert.equal(
+    new URL(lookups[0]).searchParams.get("titles"),
+    "File:Inchworm (1).jpg|File:Closed.jpg",
+  );
+});
+
+test("Commons files found by the web search are dropped when their licence cannot be read", async () => {
+  const found = await findWebImages({
+    fetch: async (url) =>
+      String(url).includes("/w/api.php")
+        ? reply("", { status: 503 })
+        : reply(jpeg(1000, 700), { type: "image/jpeg" }),
+    searchImages: async () => [
+      link(1, {
+        imageUrl: "https://upload.wikimedia.org/wikipedia/commons/1/1a/A.jpg",
+      }),
+      link(2),
+    ],
+    query: "q",
+  });
+  assert.deepEqual(
+    found.map((c) => c.title),
+    ["Web 2"],
+  );
+});
+
+test("Freepik is a watermarked host", () => {
+  assert.ok(isWatermarkedSource("https://img.freepik.com/free-photo/a.jpg"));
+  assert.ok(
+    isWatermarkedSource("https://static.vecteezy.com/system/resources/a.jpg"),
+  );
+  assert.ok(isWatermarkedSource("", "https://www.freepik.com/free-photo/a"));
 });
 
 test("Commons fills up the choice only when the web gives fewer than two", async () => {

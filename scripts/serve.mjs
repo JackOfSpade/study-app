@@ -6,6 +6,17 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { ensureBridge, pageLoadRefresher } from "./bridge-service.mjs";
 import { stampConsole } from "./lib/stamp-console.mjs";
 
+/** Live class requests that may legitimately stay silent past the proxy's
+ * idle limit (scripts/live-route.mjs). */
+const LIVE_SLOW_PATHS = new Set([
+  "/api/live/open",
+  "/api/live/turn",
+  "/api/live/restart",
+]);
+/** The reply that carries a listening session's transcripts stays open, and
+ * silent while the learner is, for as long as the microphone is on
+ * (scripts/listen-route.mjs). */
+const LISTEN_EVENTS_PATH = "/api/listen/events";
 const mime = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -79,7 +90,14 @@ export async function createAppServer({
       };
       // An AI task legitimately outlasts this; the gateway enforces its own limit.
       // A photo request searches, downloads and then asks Claude, so it does too.
-      if (req.url !== "/api/bridge" && req.url !== "/api/classroom/picture")
+      // So does a live class: its opening reads the whole plan before it
+      // answers, and a turn may think for a while before its first sentence.
+      if (
+        req.url !== "/api/bridge" &&
+        req.url !== "/api/classroom/picture" &&
+        !LIVE_SLOW_PATHS.has(req.url) &&
+        req.url !== LISTEN_EVENTS_PATH
+      )
         proxy.setTimeout(65_000, () => end("timeout"));
       proxy.on("error", () => {
         if (ended === "client") return;

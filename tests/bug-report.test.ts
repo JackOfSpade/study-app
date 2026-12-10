@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +13,7 @@ import test from "node:test";
 import {
   collapseRepeats,
   createBugReports,
+  recentLogLines,
 } from "../scripts/bug-report-route.mjs";
 import { buildClientReport } from "../src/bug-report";
 
@@ -256,4 +263,148 @@ test("a usage log line that is valid JSON but not a row never fails the report",
     assert.match(markdown, /Newest 1 of the usage log; 0 did not end accepted/);
     assert.match(markdown, /tutor .*accepted .*2\.5/);
   });
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const WEEK = 7 * DAY;
+
+test("service-log lines are kept by age, and a fresh unstamped crash is never hidden", () => {
+  const now = Date.UTC(2026, 11, 9, 8);
+  const lines = [
+    "Production copy: http://127.0.0.1:5173",
+    "2026-11-15T10:00:00.000Z old start",
+    "Error: listen EADDRINUSE",
+    "    at old stack",
+    "2026-12-08T09:00:00.000Z recent start",
+    "    recent continuation",
+    "2026-12-09T07:59:00.000Z newest",
+  ];
+  assert.deepEqual(recentLogLines(lines, now, WEEK, now), {
+    kept: lines.slice(4),
+    omitted: 4,
+    undated: 0,
+  });
+  // The newest stamped line is old, but the file changed just now: the
+  // unstamped lines after it may be a crash happening now, so they stay.
+  const crashed = [
+    "2026-11-15T10:00:00.000Z old start",
+    "    old continuation",
+    "2026-11-20T10:00:00.000Z old again",
+    "libc++abi: terminating",
+    "Error: listen EADDRINUSE",
+  ];
+  assert.deepEqual(recentLogLines(crashed, now, WEEK, now - 1000), {
+    kept: crashed.slice(3),
+    omitted: 3,
+    undated: 2,
+  });
+  // The same file untouched for a month: those lines are old too.
+  assert.deepEqual(recentLogLines(crashed, now, WEEK, now - 30 * DAY), {
+    kept: [],
+    omitted: 5,
+    undated: 0,
+  });
+  assert.deepEqual(recentLogLines(crashed, now, WEEK, undefined).kept, []);
+  // A stamp that cannot be read is no stamp: it never throws, and the line
+  // shares the age of the stamped line above it.
+  const odd = [
+    "2026-12-09T07:00:00.000Z fresh",
+    "2026-99-99T99:99:99.000Z unreadable stamp",
+    "2026-11-01T00:00:00.000Z old",
+    "2026-99-99T99:99:99.000Z unreadable under old",
+  ];
+  assert.deepEqual(recentLogLines(odd, now, WEEK, now - 30 * DAY).kept, [
+    odd[0],
+    odd[1],
+  ]);
+  // No stamps at all: kept whole while the file is recent, as before.
+  const bare = ["boot", "boom"];
+  assert.deepEqual(recentLogLines(bare, now, WEEK, now), {
+    kept: bare,
+    omitted: 0,
+    undated: 2,
+  });
+  assert.deepEqual(recentLogLines([], now, WEEK, now), {
+    kept: [],
+    omitted: 0,
+    undated: 0,
+  });
+});
+
+test("a report leaves old log lines out before folding repeats and says how many", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bug-report-age-"));
+  const now = Date.UTC(2026, 11, 9, 8);
+  const write = (name: string, lines: string[], changed = now) => {
+    const path = join(scratch, name);
+    writeFileSync(path, `${lines.join("\n")}\n`);
+    utimesSync(path, new Date(changed), new Date(changed));
+    return path;
+  };
+  // An old crash loop folds to a few lines; without the age limit it would
+  // sit inside the newest 120 lines of every report.
+  const loop = Array.from({ length: 40 }, () => [
+    "Error: listen EADDRINUSE: OLD-CRASH",
+    "    at Server.listen",
+  ]).flat();
+  const mixed = write("mixed.log", [
+    "UNDATED-BANNER",
+    "2026-11-15T10:00:00.000Z OLD-START",
+    ...loop,
+    "2026-12-09T07:00:00.000Z RECENT-START",
+    "    RECENT-CONTINUATION",
+  ]);
+  const crashing = write("crashing.log", [
+    "2026-11-15T10:00:00.000Z OLD-START",
+    "FRESH-CRASH",
+    "FRESH-CRASH",
+    "FRESH-CRASH",
+  ]);
+  const silent = write(
+    "silent.log",
+    ["2026-11-15T10:00:00.000Z OLD-START", "OLD-TRAILING"],
+    now - 20 * DAY,
+  );
+  const current = write("current.log", [
+    "2026-12-09T07:00:00.000Z ONLY-RECENT",
+  ]);
+  await withRoute(
+    {
+      logs: [
+        { title: "Mixed log", path: mixed },
+        { title: "Crashing log", path: crashing },
+        { title: "Silent log", path: silent },
+        { title: "Current log", path: current },
+        { title: "Missing log", path: join(scratch, "none.log") },
+      ],
+      now: () => now,
+    },
+    async (post) => {
+      const { markdown } = await (
+        await post({ mode: "render", description: "", client: "" })
+      ).json();
+      assert.doesNotMatch(markdown, /OLD-|UNDATED-BANNER/);
+      assert.ok(
+        markdown.includes(
+          "## Mixed log\n\n_82 older lines omitted (more than 7 days old, or undated lines that sit with them)._\n\n````text\n2026-12-09T07:00:00.000Z RECENT-START\n    RECENT-CONTINUATION\n````\n",
+        ),
+      );
+      assert.ok(
+        markdown.includes(
+          "## Crashing log\n\n_1 older line omitted (more than 7 days old, or undated lines that sit with them). The file changed in the last 7 days, so the 3 undated lines at its end are kept, whatever their own age._\n\n````text\nFRESH-CRASH\n… the previous line repeated 2 more times\n````\n",
+        ),
+      );
+      assert.ok(
+        markdown.includes(
+          "## Silent log\n\n_Nothing logged in the last 7 days; 2 older lines omitted._\n",
+        ),
+      );
+      // With nothing to leave out, a section reads exactly as it always did.
+      assert.ok(
+        markdown.includes(
+          "## Current log\n\n````text\n2026-12-09T07:00:00.000Z ONLY-RECENT\n````\n",
+        ),
+      );
+      assert.ok(markdown.includes("## Missing log\n\n_Empty or missing._\n"));
+    },
+  );
 });

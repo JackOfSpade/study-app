@@ -192,6 +192,44 @@ export function gapClosedMarker(
     : "";
 }
 
+/** Why a message was not sent, as logged with `terminal-message-blocked`. */
+export type ComposerBlock =
+  "empty" | "no-question" | "tutor-pending" | "not-recorded";
+
+/**
+ * Sends what the question's composer holds. The words leave the composer only
+ * once the message is recorded: `send` records it synchronously or not at all
+ * (no question yet, a drawing still being prepared, a refused drawing), and
+ * what was not recorded stays typed and saved as the draft. Returns whether
+ * the message was recorded.
+ */
+export function submitComposer(o: {
+  e: Encounter;
+  text: string;
+  hasDrawing: boolean;
+  send(): void;
+  log(type: string, data?: unknown): void;
+}): boolean {
+  const { e, text } = o;
+  const blocked = (reason: ComposerBlock) => {
+    // The input event saved this already; a blocked send must not lose it.
+    if (text) e.chatDraft = text;
+    o.log("terminal-message-blocked", { reason });
+    return false;
+  };
+  if (!text.trim() && !o.hasDrawing) return blocked("empty");
+  // The composer is live while the question is still being written.
+  if (!e.problem) return blocked("no-question");
+  if (e.tutorRequests?.some((j) => j.state === "pending"))
+    return blocked("tutor-pending");
+  const recorded = e.tutor.length;
+  o.send();
+  if (e.tutor.length <= recorded) return blocked("not-recorded");
+  e.chatDraft = "";
+  o.log("terminal-message", { chars: text.length });
+  return true;
+}
+
 export function createTerminalPanels(host: TerminalPanelHost) {
   const { roadmap } = host;
   const statusBox = $("#tutor-request-status");

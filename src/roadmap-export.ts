@@ -513,6 +513,9 @@ export function sourceLedgerProjection(r: Roadmap, ledger: LearnerLedger) {
 export async function roadmapSemanticFingerprint(
   ledger: LearnerLedger,
   r?: Roadmap,
+  /** Hash the route overlay too, as builds before 2026-12-09 did. Only used
+   * to recognise a saved export whose fingerprint they computed. */
+  withLearningPath = false,
 ) {
   const l = r ? sourceLedgerProjection(r, ledger) : ledger;
   const semantic = {
@@ -536,6 +539,10 @@ export async function roadmapSemanticFingerprint(
   // Adding untouched final-requirement defaults during a legacy-save upgrade or
   // question preview is administrative, not a new learning revision.
   delete semantic.finalProgress;
+  // The route overlay (order, rechecks, completion marks, fresh start) is
+  // scheduling only and never reaches the export, so re-planning the route is
+  // not a new revision either.
+  if (!withLearningPath) delete semantic.learningPath;
   const usedFinal = Object.fromEntries(
     Object.entries(l.finalProgress ?? {}).filter(
       ([id]) =>
@@ -675,6 +682,16 @@ export async function prepareRoadmapExport(
   if (cache) {
     await verifyCache(r, l, cache);
     if (cache.fingerprint === fingerprint) return structuredClone(cache);
+    // A saved export from an earlier build was fingerprinted with the route
+    // overlay. While that overlay is unchanged it is still this exact state:
+    // reuse its bytes and hand back today's fingerprint, so the next route
+    // re-plan no longer costs a revision once the caller commits it.
+    if (
+      l.learningPath &&
+      cache.fingerprint ===
+        (await roadmapSemanticFingerprint(l, undefined, true))
+    )
+      return { ...structuredClone(cache), fingerprint };
   }
   if (
     !l.attempts.length &&

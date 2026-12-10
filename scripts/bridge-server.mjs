@@ -11,6 +11,8 @@ import { createBugReports } from "./bug-report-route.mjs";
 import { stampConsole } from "./lib/stamp-console.mjs";
 import { createVoiceRoute } from "./voice-route.mjs";
 import { createPictureRoute } from "./picture-route.mjs";
+import { createLiveRoute } from "./live-route.mjs";
+import { createListenRoute } from "./listen-route.mjs";
 import { BRIDGE_CODE_DIRECTORY, bridgeCodeHash } from "./lib/bridge-code.mjs";
 
 const CONTROL = "/_bridge-service";
@@ -53,7 +55,8 @@ async function startBridgeService(boot, options = {}) {
   };
   let open = 0;
   let retiring;
-  const idle = () => open === 0 && !(claude.busy?.() > 0);
+  // An open live class holds a warm Claude process between its requests.
+  const idle = () => open === 0 && !(claude.busy?.() > 0) && !(live.busy() > 0);
   const usageLog = join(boot.directory, "claude-usage.jsonl");
   const claude =
     options.claude ??
@@ -66,12 +69,18 @@ async function startBridgeService(boot, options = {}) {
         ? { replaySamples: join(boot.directory, "ai-replay-samples") }
         : {}),
     });
+  const live = options.live ?? createLiveRoute({ usageLog });
+  // Streaming recognition sessions. A listening session is not work in
+  // progress: idle() ignores it, so it never holds off a restart.
+  const listen = options.listen ?? createListenRoute({ usageLog });
   // Reports sit beside the service folders (.local/bug-reports in a checkout).
   const local = dirname(boot.directory);
   const server = createStudyBridgeServer({
     claude,
     voice: createVoiceRoute(),
     pictures: createPictureRoute({ claude }),
+    live,
+    listen,
     reports: createBugReports({
       directory: join(local, "bug-reports"),
       usageLog,
@@ -123,9 +132,12 @@ async function startBridgeService(boot, options = {}) {
       },
     },
   });
-  // Every request except the owner's control calls is work in progress.
+  // Every request except the owner's control calls and the long listening
+  // events stream is work in progress (a listening session never holds off a
+  // restart, and its stream stays open as long as the microphone is on).
   server.on("request", (req, res) => {
     if (req.url === CONTROL || req.url === REFRESH) return;
+    if ((req.url ?? "").split("?")[0] === "/api/listen/events") return;
     open++;
     res.once("close", () => open--);
   });
@@ -148,6 +160,8 @@ async function startBridgeService(boot, options = {}) {
   async function close() {
     if (closing) return;
     closing = true;
+    live.closeAll();
+    listen.closeAll();
     server.closeAllConnections();
     server.close(() => process.exit(0));
   }

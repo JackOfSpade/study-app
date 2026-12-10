@@ -38,6 +38,33 @@ const PANEL_NOTE_LABEL =
 
 const NOTE_MAX = 2000;
 
+/**
+ * What the topic question dialog does after a refresh. It closes once the
+ * intake it is waiting for has finished: Start next's dialog (`continues`)
+ * always waits for one, the home's "Update what you know about this topic"
+ * dialog opens on a note that is already read, so it waits only once the
+ * learner has sent something from it. Close is offered on the update dialog,
+ * and on Start next's dialog only while the reading has failed: the note is
+ * saved, and the next Start next goes on from it.
+ */
+export function intakeDialogState(o: {
+  note: Pick<NoteRecord, "state" | "profile"> | undefined;
+  canRead: boolean;
+  continues: boolean;
+  submitted: boolean;
+}): { close: boolean; closable: boolean } {
+  const settled =
+    !!o.note &&
+    (!o.canRead ||
+      (o.note.state === "ready" &&
+        !!o.note.profile &&
+        !o.note.profile.followUp));
+  return {
+    close: settled && (o.continues || o.submitted),
+    closable: !o.continues || o.note?.state === "failed",
+  };
+}
+
 export type KnowBlocks = ReturnType<typeof createKnowBlocks>;
 
 export function createKnowBlocks(host: KnowHost, refresh: () => void) {
@@ -101,7 +128,11 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
     if (note.state === "pending") {
       parts.push(status("Reading your answer…"));
     } else if (note.state === "failed") {
-      parts.push(status("Your answer is saved, but it couldn't be read yet."));
+      parts.push(
+        status(
+          `Your answer is saved, but it couldn't be read yet.${note.error ? ` ${note.error.slice(0, 300)}` : ""}`,
+        ),
+      );
       parts.push(
         `<div class="know-row">${action(key, "retry", "Retry")}</div>`,
       );

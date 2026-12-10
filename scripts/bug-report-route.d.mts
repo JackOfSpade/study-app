@@ -6,9 +6,16 @@ export const REPORT_LIMITS: {
   client: number;
   logTail: number;
   logLines: number;
+  logMaxAgeMs: number;
   usageRows: number;
 };
 export function collapseRepeats(lines: string[]): string[];
+export function recentLogLines(
+  lines: string[],
+  now: number,
+  maxAgeMs: number,
+  mtimeMs?: number,
+): { kept: string[]; omitted: number; undated: number };
 export function createBugReports(options: {
   directory: string;
   logs?: { title: string; path: string }[];

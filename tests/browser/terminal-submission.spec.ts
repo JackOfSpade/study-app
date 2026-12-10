@@ -30,7 +30,12 @@ test("a reply that cannot be accepted keeps the exact request and its retry comp
   relay.solve();
   await retry.click();
   await expect.poll(() => relay.tutorCalls().length).toBe(2);
-  expect(relay.tutorCalls()[1].payload).toEqual(relay.tutorCalls()[0].payload);
+  // The same request, marked as the retry of a reply the app refused so the
+  // relay asks again instead of handing back the answer it kept.
+  expect(relay.tutorCalls()[1].payload).toEqual({
+    ...relay.tutorCalls()[0].payload,
+    refusedReplies: 1,
+  });
   const completed = await studyState(page, id);
   expect(completed.submissions).toBe(1);
   await page.setViewportSize({ width: 390, height: 844 });

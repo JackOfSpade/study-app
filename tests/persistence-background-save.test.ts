@@ -43,7 +43,8 @@ test("a background checkpoint skips the local mirror, reaches IndexedDB and fall
     value: {
       getItem: (key: string) => values.get(key) ?? null,
       setItem: (key: string, value: string) => {
-        setItemCalls++;
+        // The few-byte save-serial marker is not the megabyte mirror.
+        if (key === "study-save-v1") setItemCalls++;
         values.set(key, value);
       },
     },
@@ -58,6 +59,10 @@ test("a background checkpoint skips the local mirror, reaches IndexedDB and fall
   await durable;
   assert.equal(setItemCalls, 0);
 
+  // An unchanged record is not written again; the next autosave has a change.
+  await save(g, { background: true });
+  assert.equal(writes.length, 1);
+  Object.values(g.encounters)[0].workspace = "typed since";
   const failing = save(g, { background: true });
   await settle();
   writes[1].onabort?.call(writes[1], new Event("abort"));

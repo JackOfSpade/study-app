@@ -1024,3 +1024,126 @@ test("elementsAtStep drops what boardSvg hides, including links to it", () => {
   );
   assert.equal(elementsAtStep(board, undefined).length, 4);
 });
+
+// ---------------------------------------------------------------------------
+// The opt-in ink (src/board-ink.ts)
+// ---------------------------------------------------------------------------
+
+// (Imports are hoisted; they sit here so this section only appends.)
+import { createBoardInk } from "../src/board-ink";
+import { createHand } from "../src/hand/hand";
+import { assertSafeTree } from "../src/lesson-render";
+
+/** Every kind of element, with model-written words and ids to look for. */
+const inkBoard = (nasty: string) =>
+  scene(
+    rect("zzid-unique", { label: nasty, fill: "teal", emphasis: "cross" }),
+    { id: "t-1", type: "text", x: 5, y: 5, text: nasty, color: "#112233" },
+    { id: "t-2", type: "text", x: 300, y: 500, text: nasty, bold: true, anchor: "end" }, // prettier-ignore
+    {
+      id: "l-1",
+      type: "line",
+      x1: 0,
+      y1: 300,
+      x2: 200,
+      y2: 300,
+      label: nasty,
+      arrow: "both",
+      dash: true,
+    },
+    { id: "c-1", type: "connector", from: "zzid-unique", to: "e-1", label: nasty, curve: 0.5 }, // prettier-ignore
+    { id: "n-1", type: "callout", target: "zzid-unique", text: nasty },
+    { id: "p-1", type: "path", d: "M 0 0 C 10 10 20 10 30 0 Z", stroke: "#abcdef", fill: "amber" }, // prettier-ignore
+    {
+      id: "g-1",
+      type: "polygon",
+      points: [
+        [400, 400],
+        [500, 400],
+        [450, 490],
+      ],
+      label: nasty,
+    },
+    { id: "e-1", type: "ellipse", cx: 600, cy: 150, rx: 40, ry: 40, label: nasty }, // prettier-ignore
+  );
+
+test("boardSvg without ink is unchanged by an ink that draws nothing", () => {
+  const nasty = '<img src=x onerror=alert(1)> "quote"';
+  const board = inkBoard(nasty);
+  for (const extra of [{}, { interactive: true }, { step: 1 }]) {
+    const plain = boardSvg(board, { ...opts, ...extra });
+    let asked = 0;
+    const none = boardSvg(board, {
+      ...opts,
+      ...extra,
+      ink: () => {
+        asked++;
+        return undefined;
+      },
+    });
+    assert.deepEqual(none, plain);
+    assert.equal(boardMarkup(none), boardMarkup(plain));
+    assert.ok(asked >= board.length - 1, `ink asked ${asked} times`);
+  }
+  // And still no element id in any attribute.
+  const bad = /zzid|t-1|t-2|l-1|c-1|n-1|p-1|g-1|e-1|onerror|<|>|quote/;
+  walk(boardSvg(board, { ...opts, ink: () => undefined }), (node) => {
+    for (const [name, value] of Object.entries(node.attrs ?? {})) {
+      if (name === "class") continue;
+      if (name === "d" && /^M [\d. ]+ (L|Q|C) /.test(value)) continue;
+      assert.equal(bad.test(value), false, `${name}=${value}`);
+    }
+  });
+});
+
+test("boardSvg with the board's ink: ids and words only ever as node text", () => {
+  const nasty = '<img src=x onerror=alert(1)> "quote" url(javascript:x)';
+  const board = inkBoard(nasty);
+  const ink = createBoardInk(createHand("figure-ink"));
+  const svg = boardSvg(board, { ...opts, interactive: true, ink: ink.ink });
+  const bad = /zzid|t-1|t-2|l-1|c-1|n-1|p-1|g-1|e-1|onerror|script|<|>|quote/;
+  let inked = 0;
+  walk(svg, (node) => {
+    for (const [name, value] of Object.entries(node.attrs ?? {})) {
+      if (name === "class") {
+        assert.match(value, /^[a-z0-9 -]+$/, `class ${value}`);
+        continue;
+      }
+      if (name === "data-ink" || name === "data-wipe") {
+        assert.match(value, /^\d+$/, `${name}=${value}`);
+        if (name === "data-ink") inked++;
+        continue;
+      }
+      if (name === "d") {
+        assert.match(value, /^[MmLlHhVvCcSsQqTtAaZz0-9.,eE +-]+$/, value);
+        continue;
+      }
+      assert.equal(bad.test(value), false, `${name}=${value}`);
+      assert.ok(!value.includes(nasty), `${name} holds the model's words`);
+      if (name === "fill" || name === "stroke")
+        assert.match(value, /^(#[0-9a-f]{6}|none)$/);
+    }
+  });
+  assert.ok(inked > 50, `only ${inked} inked nodes`);
+  // Every element was drawn by the ink.
+  assert.equal(ink.elements().length, board.length);
+  // The tree passes the lesson renderer's own check, which the live class
+  // mounts it through.
+  // (Interactive boards carry role=button, which a lesson never mounts.)
+  const shown = boardSvg(board, {
+    ...opts,
+    ink: createBoardInk(createHand("figure-ink")).ink,
+  });
+  assert.doesNotThrow(() => assertSafeTree(shown));
+  // A hostile path is not drawn and its data never reaches an attribute.
+  const hostile = createBoardInk(createHand("figure-ink"));
+  const tree = boardSvg(
+    scene({ id: "p", type: "path", d: "M 0 0 <script>", fill: "teal" }),
+    { ...opts, ink: hostile.ink },
+  );
+  walk(tree, (node) => {
+    for (const [name, value] of Object.entries(node.attrs ?? {}))
+      assert.ok(!/script|</.test(value), `${name}=${value}`);
+  });
+  assert.doesNotThrow(() => assertSafeTree(tree));
+});

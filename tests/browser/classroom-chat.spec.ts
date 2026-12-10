@@ -874,7 +874,8 @@ test("Mute silences the microphone, is remembered, and Unmute listens again", as
   await page.keyboard.press("m");
   await expect(mute).toHaveAttribute("aria-pressed", "false");
   await expect(page.locator(".classroom-mic-chip")).toHaveText("Listening");
-  expect(await page.evaluate(() => (window as any).__micRequests)).toBe(1);
+  // Muting released the microphone, so unmuting asked for it again.
+  expect(await page.evaluate(() => (window as any).__micRequests)).toBe(2);
   // M while typing is a letter.
   await box(page).click();
   await box(page).pressSequentially("mm");

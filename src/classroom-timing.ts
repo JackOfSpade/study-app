@@ -233,7 +233,8 @@ export function sentenceStartBefore(spoken: string, offset: number): number {
 
 /** The time to resume narration from after an interruption at `t`: the start
  * of the sentence containing the word being said, or the next word when `t`
- * falls between words. */
+ * falls between words. Once the last word has been said nothing is left to
+ * repeat: the answer is the end of that word. */
 export function resumeTime(
   spoken: string,
   words: SpokenWord[],
@@ -242,6 +243,7 @@ export function resumeTime(
 ): number {
   if (!words.length) return 0;
   const i = wordAt(words, t);
+  if (i === words.length - 1 && t >= words[i].end) return words[i].end;
   let index = i;
   if (i < 0) index = 0;
   else if (t >= words[i].end && i + 1 < words.length) index = i + 1;

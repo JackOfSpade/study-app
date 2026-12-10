@@ -296,7 +296,42 @@ export type ViewPlayer = Pick<
   | "answerCheck"
   | "skipCheck"
   | "continueAfterCheck"
->;
+> &
+  Partial<Pick<Player, "resumeInterrupted">>;
+
+/** Whether the class's own voice is sounding, so the microphone needs its
+ * higher bar: the narration, or the teacher in an answer, a check or a review.
+ * A player that does not say falls back to the phases that always speak. */
+export function voiceSounding(
+  state: Pick<PlayerState, "muted" | "phase" | "speaking">,
+): boolean {
+  if (state.muted) return false;
+  return (
+    state.speaking ?? (state.phase === "playing" || state.phase === "teacher")
+  );
+}
+
+/** Whether speech heard by the microphone stops the class. Not in a check or
+ * a review: a sound there must not cut the teacher off, and a real message
+ * stops the speech itself when it is sent. */
+export function micStopsClass(phase: PlayerState["phase"] | undefined) {
+  return phase !== "check" && phase !== "review";
+}
+
+/** What to do with a hand the microphone raised and nothing came of:
+ * "lower" it (the class goes on from where it stopped; a hand asked for while
+ * a slide loads is withdrawn, unless the learner asked for one too),
+ * "teacher" to let an answer the hand cut short finish while its question is
+ * still open, or nothing while something else is pending. */
+export function micHandLowering(
+  state: Pick<PlayerState, "phase" | "thread"> | undefined,
+  ctx: { raisedByMic: boolean; learnerAsked: boolean; pending: boolean },
+): "lower" | "teacher" | undefined {
+  if (!state || !ctx.raisedByMic || ctx.pending) return undefined;
+  if (state.phase === "loading") return ctx.learnerAsked ? undefined : "lower";
+  if (state.phase !== "hand" && state.phase !== "asking") return undefined;
+  return state.thread ? "teacher" : "lower";
+}
 
 export interface ClassroomViewOptions {
   container: HTMLElement;
@@ -458,6 +493,8 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   let micHintTimer: ReturnType<typeof setTimeout> | undefined;
   /** Whether the microphone, not the learner, raised the hand now up. */
   let micRaised = false;
+  /** The learner asked for a hand (H or the button) while a slide loads. */
+  let handAskedLoading = false;
   let destroyed = false;
   let sending = false;
   let pendingHand: { slide: number; offset: number } | undefined;
@@ -862,6 +899,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       return;
     }
     micRaised = false;
+    if (phase === "loading") handAskedLoading = true;
     player?.raiseHand();
     composerText.focus();
   }
@@ -1239,7 +1277,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     if (micMuted) {
       // Anything half-heard is dropped with the stream.
       void mic.setMuted(true);
-      micRaised = lowerMicHand(micRaised);
+      micRaised = lowerMicHand(micRaised, "mic-muted");
       setMicState("muted");
     } else {
       setMicState("starting");
@@ -1247,19 +1285,21 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     }
   }
 
-  /** Lowers a hand the microphone raised, when nothing else is pending. */
-  function lowerMicHand(raisedByMic: boolean): boolean {
-    const phase = last?.phase;
-    if (
-      raisedByMic &&
-      (phase === "hand" || phase === "asking") &&
-      !last?.thread &&
-      composerText.value.trim() === "" &&
-      !sending &&
-      !transcribing &&
-      spokenQueue.length === 0
-    )
-      player?.cancelHand();
+  /** Lowers a hand the microphone raised, when nothing else is pending. The
+   * class goes on from where it stopped: nothing was said in between, so
+   * nothing is said twice. */
+  function lowerMicHand(raisedByMic: boolean, by: string): boolean {
+    const what = micHandLowering(last, {
+      raisedByMic,
+      learnerAsked: handAskedLoading,
+      pending:
+        composerText.value.trim() !== "" ||
+        sending ||
+        transcribing > 0 ||
+        spokenQueue.length > 0,
+    });
+    if (what === "lower") player?.cancelHand({ from: "stop", by });
+    else if (what === "teacher") player?.resumeInterrupted?.(by);
     return false;
   }
 
@@ -1270,9 +1310,16 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
         if (destroyed || micMuted || isPaused() || last?.phase === "finished")
           return;
         const phase = last?.phase;
-        // A hand the learner already raised stays theirs.
-        micRaised = !(phase === "hand" || phase === "asking");
-        player?.raiseHand();
+        if (!micStopsClass(phase)) {
+          // In a check the teacher is not cut off by a sound: a message that
+          // is really sent stops the speech itself.
+          micRaised = false;
+        } else {
+          // A hand the learner already raised stays theirs; one the mic
+          // raised for an earlier sound stays the mic's.
+          micRaised = micRaised || !(phase === "hand" || phase === "asking");
+          player?.raiseHand();
+        }
         clearTimeout(micHintTimer);
         micHint = "";
         setMicState("hearing");
@@ -1280,7 +1327,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       onShort() {
         if (destroyed) return;
         setMicState(micMuted ? "muted" : "listening");
-        micRaised = lowerMicHand(micRaised);
+        micRaised = lowerMicHand(micRaised, "mic-short");
       },
       onMutedSpeech() {
         if (destroyed || !micMuted) return;
@@ -1314,7 +1361,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
             syncMic();
             sendSpoken(text);
           } else {
-            micRaised = lowerMicHand(raisedByMic);
+            // The learner is already speaking again: the hand stays up and
+            // what they are saying now decides.
+            if (micState === "hearing") micRaised = micRaised || raisedByMic;
+            else micRaised = lowerMicHand(raisedByMic, "mic-empty");
             showHint(MIC_NOT_CAUGHT);
           }
         });
@@ -1331,7 +1381,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       micEpoch++;
       mic.stop();
       // Half a sentence is dropped with the stream: put the hand down too.
-      micRaised = lowerMicHand(micRaised);
+      micRaised = lowerMicHand(micRaised, "mic-hidden");
       if (!micMuted && micState !== "unavailable") setMicState("starting");
     } else if (!micMuted && micState !== "unavailable") void acquireMic();
   };
@@ -1595,6 +1645,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     if (destroyed) return;
     const prev = last;
     last = state;
+    // A new slide's load drops the hand the player was holding, so the view
+    // forgets who asked for it too.
+    if (state.phase !== "loading" || state.slide !== prev?.slide)
+      handAskedLoading = false;
     progress.textContent = `Slide ${state.slide + 1} of ${state.slideCount}`;
     if (state.slide !== shownSlide) drawSlide(state.slide);
     mounted?.elements.forEach((el, i) => {
@@ -1610,10 +1664,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     renderPanel(state, prev);
     if (mic) {
       // The class's own voice is playing: speech needs a higher bar.
-      mic.setPlaying(
-        !state.muted &&
-          (state.phase === "playing" || state.phase === "teacher"),
-      );
+      mic.setPlaying(voiceSounding(state));
       if (state.phase === "finished" && prev?.phase !== "finished") {
         releaseMic();
         syncMic();

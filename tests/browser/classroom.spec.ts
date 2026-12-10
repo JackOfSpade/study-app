@@ -736,7 +736,8 @@ test("a found photo shows on its slide with its credit and can be enlarged; a ph
   const figure = page.locator(".classroom-blocks .lesson-photo");
   await expect(figure).toBeVisible({ timeout: 30_000 });
   const img = figure.locator("img");
-  await expect(img).toHaveAttribute("alt", "A red test card");
+  // The alt text is the pick's description of the photo, not the brief's alt.
+  await expect(img).toHaveAttribute("alt", "A plain red card.");
   await expect(img).toHaveAttribute("src", /^blob:/);
   await expect
     .poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth))
@@ -750,7 +751,10 @@ test("a found photo shows on its slide with its credit and can be enlarged; a ph
   await figure.locator(".classroom-enlarge").click();
   const dialog = page.getByRole("dialog", { name: "Figure, enlarged" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator("img")).toHaveAttribute("alt", "A red test card");
+  await expect(dialog.locator("img")).toHaveAttribute(
+    "alt",
+    "A plain red card.",
+  );
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 

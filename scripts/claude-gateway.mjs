@@ -98,7 +98,12 @@ const TASK_PROFILES = Object.freeze({
     // valid first try; Haiku missed planted flaws (8-12 serious faults), Opus
     // had 1-2 (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md).
     ...live(5 * 60_000, "sonnet", "low"),
-    stableKeys: ["assessmentCriteria", "curriculum", "problem"],
+    // The whole packet stays in the message. Moving its policies and criteria
+    // into the cached system prompt (tried 2026-12-09, run
+    // l2f-assess-sonnet-low) dropped planted flaws caught from 14-16 of 16 to
+    // 9 of 16 with the instruction text unchanged, so the cache saving is not
+    // worth taking until a setting is proven with that arrangement.
+    stableKeys: [],
   },
   "review-environment": {
     // Sonnet low: on 16 rebuilt cases x3 (2026-12-08, docs/AI_MODEL_SELECTION.md)
@@ -128,12 +133,58 @@ const TASK_PROFILES = Object.freeze({
   // ~0.5-0.9 s later first word is accepted: a wrong total is worse.
   classroom: {
     ...authoring("high"),
+    // A class reply has no top-level text: the preparing screen reads the
+    // title and slide names out of the raw reply as it is written
+    // (src/classroom-progress.ts), so the reply so far is streamed instead.
+    streamRaw: true,
     // A class can be up to CLASSROOM_LIMITS.bytes (64,000); the correction
     // shows the whole rejected class so the failing slide is never cut off.
     rejectedMax: 64_000,
     // No streamed output at all for this long means the call is stuck.
     idleMs: 180_000,
     stableKeys: ["curriculum", "classroomPolicy"],
+  },
+  // The lesson plan a live class is taught from (docs/LIVE_TUTOR_PLAN.md).
+  // PLACEHOLDER, not measured: Opus high by analogy with `classroom`, whose
+  // teaching content it writes without the narration. Its first test is owed
+  // (docs/AI_MODEL_SELECTION.md).
+  "class-plan": {
+    ...authoring("high"),
+    // The reply leads with a top-level `text` (one line per planned point),
+    // which the stream reader surfaces as it grows: no raw stream needed.
+    // A plan can be up to CLASS_PLAN_LIMITS.bytes (48,000) after its
+    // progress text; the correction shows all of it.
+    rejectedMax: 52_000,
+    // The same silence bound as `classroom`.
+    idleMs: 180_000,
+    stableKeys: ["curriculum"],
+  },
+  // One slide made during a live class, on the tutor's request, while the
+  // learner waits (src/live-exhibit.ts). PLACEHOLDER, not measured: Opus
+  // high by analogy with `classroom` (the nearest measured call that writes
+  // the same blocks and worked values); `classroom-turn` showed Opus low
+  // making worked-example slips, and a wrong trace on a slide made to clear
+  // up confusion is the fault to avoid. Its first test is owed
+  // (docs/AI_MODEL_SELECTION.md). A slide has no fixed time limit. This
+  // call's stall guard is idleMs below, which counts every event of the
+  // process (thinking and the exhibit JSON included), and is retried once.
+  // The page cannot see those events, so aliveMs resends the progress text
+  // unchanged at most every 15 s while they arrive: the page's own guard
+  // (SLIDE_STALL_MS, 120 s) then never ends a slide whose process is still
+  // writing, and always leaves the relay's one stall retry room to run
+  // (that retry streams "" at once). The 30-minute timeout is only the
+  // browser's own ceiling for any request (bridge-client.ts).
+  "class-exhibit": {
+    ...live(30 * 60_000, "opus", "high"),
+    // The reply leads with a top-level `text` (the progress lines), which
+    // the stream reader surfaces as it grows. One exhibit is at most
+    // MADE_EXHIBIT_LIMITS.bytes (12,000) after its progress text.
+    rejectedMax: 16_000,
+    idleMs: 90_000,
+    aliveMs: 15_000,
+    // The policy is in the call's contract (the system prompt); the
+    // curriculum is the one large payload part that repeats across a class.
+    stableKeys: ["curriculum"],
   },
   "classroom-turn": {
     // Opus medium is the measured knee: pooled 8.69 of 10 vs Sonnet
@@ -219,7 +270,7 @@ const TASK_PROFILES = Object.freeze({
   },
 });
 /** Efforts production may run; `max` is never offered. */
-const PRODUCTION_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
+export const PRODUCTION_EFFORTS = new Set(["low", "medium", "high", "xhigh"]);
 for (const [operation, profile] of Object.entries(TASK_PROFILES))
   if (profile.effort !== undefined && !PRODUCTION_EFFORTS.has(profile.effort))
     throw Error(`The ${operation} profile names effort ${profile.effort}`);
@@ -265,12 +316,37 @@ function divide(value, rule) {
   }
   return [value];
 }
-function promptParts(operation, payload, stableKeys, changing = {}) {
+/** The inverse of an array rule in `divide`: only the listed fields of a
+ * record are fixed, in the listed order, and every other field moves. */
+function pick(value, fields) {
+  if (!isRecord(value)) return [undefined, value];
+  const fixed = {};
+  const moving = { ...value };
+  for (const field of fields)
+    if (moving[field] !== undefined) {
+      fixed[field] = moving[field];
+      delete moving[field];
+    }
+  return [
+    Object.keys(fixed).length ? fixed : undefined,
+    Object.keys(moving).length ? moving : undefined,
+  ];
+}
+function promptParts(
+  operation,
+  payload,
+  stableKeys,
+  changing = {},
+  fixedFields = {},
+) {
   const stable = {};
   const rest = { ...payload };
   for (const key of stableKeys) {
     if (rest[key] === undefined) continue;
-    const [fixed, moving] = divide(rest[key], changing[key]);
+    const [fixed, moving] = fixedFields[key]
+      ? pick(rest[key], fixedFields[key])
+      : divide(rest[key], changing[key]);
+    if (fixed === undefined) continue;
     stable[key] = fixed;
     if (moving === undefined) delete rest[key];
     else rest[key] = moving;
@@ -279,7 +355,9 @@ function promptParts(operation, payload, stableKeys, changing = {}) {
   // the system text stays the same when a changing part first appears.
   const split = Object.keys(changing).length
     ? " A key that also appears in the message is one value in two parts: the part here is fixed for this question, and the message holds the part that changes during the conversation (for text, the message part continues this one)."
-    : "";
+    : Object.keys(fixedFields).length
+      ? " A key that also appears in the message is one value in two parts: the part here is the same for every request, and the message holds its other fields."
+      : "";
   const reference = Object.keys(stable).length
     ? `\n\nReference data for this task, part of the request${split ? `.${split}` : ":"}\n${JSON.stringify(stable)}`
     : "";
@@ -299,8 +377,9 @@ export function buildPrompt(
   payload,
   { maxSystemBytes = MAX_SYSTEM_BYTES } = {},
 ) {
-  const { stableKeys, changing, compactStableKeys } = taskProfile(operation);
-  const full = promptParts(operation, payload, stableKeys, changing);
+  const { stableKeys, changing, fixed, compactStableKeys } =
+    taskProfile(operation);
+  const full = promptParts(operation, payload, stableKeys, changing, fixed);
   if (!compactStableKeys || Buffer.byteLength(full.system) <= maxSystemBytes)
     return full;
   return {
@@ -319,7 +398,7 @@ class ClaudeGatewayError extends Error {
 const USAGE =
   /usage limit|limit reached|hit your limit|rate.?limit|out of (extra )?usage/i;
 const LOGIN = /not logged in|\/login|authenticat|invalid api key/i;
-function classifyFailure(result, stderr, exitCode) {
+export function classifyFailure(result, stderr, exitCode) {
   const text = `${typeof result?.result === "string" ? result.result : ""}\n${stderr}`;
   if (result?.api_error_status === 429 || USAGE.test(text))
     return new ClaudeGatewayError(
@@ -681,7 +760,7 @@ export function correctionPrompt(
   );
 }
 const USAGE_LOG_MAX_BYTES = 5 * 1024 * 1024;
-const usageNumber = (value) =>
+export const usageNumber = (value) =>
   typeof value === "number" && Number.isFinite(value) ? value : null;
 /** The log is private and never grows without bound; an old `.1` is replaced. */
 function rotateUsageLog(target, maxBytes) {
@@ -871,6 +950,31 @@ function replaySampleSink(directory) {
 // A page reload drops its connection and resends the same request moments
 // later, so a call with a request id outlives its last caller this long.
 const ABANDONED_GRACE_MS = 90_000;
+// The classroom draws a fresh request id for every call and never resends
+// one, so nothing can rejoin these: they stop as soon as their caller leaves
+// (Cancel, Close, a reload) instead of running on through the grace.
+const NO_GRACE_OPERATIONS = [
+  "classroom",
+  "classroom-turn",
+  "classroom-figure",
+  "classroom-picture",
+  // Preparing a live class is the same: Cancel stops Claude at once, and a
+  // reload starts the plan again under a new id (src/live-prepare.ts).
+  "class-plan",
+  // A slide made during a live class: Stop, the class ending or the page
+  // going away stops Claude at once; a new ask is a new request id.
+  "class-exhibit",
+];
+// A reply streamed raw (`streamRaw`) repeats everything written so far in
+// each line, so its lines are spaced at least this far apart.
+const RAW_STREAM_INTERVAL_MS = 1000;
+/** An optional top-level payload field: how many replies to this exact
+ * request the app has refused after the relay accepted them. It is part of
+ * the request's identity here, so the retry of a refused reply is a new call
+ * instead of the kept answer, and it never reaches the prompt. A resend
+ * without a new refusal (a reload, a second click) carries the same count and
+ * still joins the call or reuses its answer. */
+export const REFUSED_REPLIES_FIELD = "refusedReplies";
 const CONNECTION_CACHE_MS = 2000;
 // Well under the browser's 5 s status timeout, so a slow check never reads as a dead relay.
 const CONNECTION_TIMEOUT_MS = 3000;
@@ -882,6 +986,7 @@ export function createClaudeGateway({
   validate = validateAnswer,
   now = Date.now,
   abandonedGraceMs = ABANDONED_GRACE_MS,
+  noGraceOperations = NO_GRACE_OPERATIONS,
   usageLog,
   usageLogMaxBytes = USAGE_LOG_MAX_BYTES,
   profileFor,
@@ -899,6 +1004,7 @@ export function createClaudeGateway({
   const waiting = [];
   const inFlight = new Map();
   const finished = new Map();
+  const noGrace = new Set(noGraceOperations);
   let running = 0;
   const release = () => {
     running--;
@@ -929,7 +1035,8 @@ export function createClaudeGateway({
           stdio: ["pipe", "pipe", "pipe"],
         },
       );
-      const readText = onText && textFieldReader();
+      const readText =
+        onText && (profile.streamRaw ? () => raw : textFieldReader());
       const started = now();
       const at = new Date(started).toISOString();
       let buffer = "",
@@ -939,6 +1046,8 @@ export function createClaudeGateway({
         result,
         model,
         firstTextAt,
+        shownAt,
+        sentAt = started,
         timedOut = false,
         stalled = false,
         settled = false,
@@ -1008,10 +1117,32 @@ export function createClaudeGateway({
             raw += delta.text;
             const text = readText(delta.text);
             // A gated reply stays hidden until its help declaration passes.
-            if (text !== shown && (!gate || gate(raw))) {
+            // The raw reply is sent whole each time, so about once a second.
+            if (
+              text !== shown &&
+              (!gate || gate(raw)) &&
+              !(
+                profile.streamRaw &&
+                shownAt !== undefined &&
+                now() - shownAt < RAW_STREAM_INTERVAL_MS
+              )
+            ) {
               firstTextAt ??= now();
+              shownAt = sentAt = now();
               onText((shown = text));
             }
+          }
+          // A process still writing with no change to its text (thinking,
+          // or a reply's tail after its text) resends that text unchanged,
+          // so the caller can tell it is alive (`aliveMs`, class-exhibit).
+          if (
+            readText &&
+            profile.aliveMs &&
+            now() - sentAt >= profile.aliveMs &&
+            (!gate || gate(raw))
+          ) {
+            sentAt = now();
+            onText(shown);
           }
         }
       });
@@ -1310,7 +1441,8 @@ export function createClaudeGateway({
     }
   }
   /** Same request id: join the running call or reuse its answer, never pay
-   * twice. The call stops only when every caller waiting on it has gone. */
+   * twice. The call stops only when every caller waiting on it has gone:
+   * after the reload grace, or at once for `noGraceOperations`. */
   function run(operation, payload, { signal, onText, attachments } = {}) {
     const requestId = payload?.requestId;
     const images = Array.isArray(attachments) ? attachments : [];
@@ -1336,6 +1468,11 @@ export function createClaudeGateway({
     // period, if any, has run out). A retry that arrives before its process
     // exits starts afresh instead of joining it and inheriting a cancellation
     // it never asked for.
+    // The refusal count has done its work in the key; Claude never reads it.
+    if (isRecord(payload) && REFUSED_REPLIES_FIELD in payload) {
+      payload = { ...payload };
+      delete payload[REFUSED_REPLIES_FIELD];
+    }
     const entry =
       current && !current.cancel.signal.aborted
         ? current
@@ -1355,13 +1492,14 @@ export function createClaudeGateway({
       // A caller joining mid-stream sees what has been written so far.
       if (entry.text !== undefined) onText(entry.text);
     }
+    const graceMs = noGrace.has(operation) ? 0 : abandonedGraceMs;
     const leave = () => {
       listeners.delete(onText);
       if (--entry.callers !== 0) return;
-      if (!key || !(abandonedGraceMs > 0)) entry.cancel.abort();
+      if (!key || !(graceMs > 0)) entry.cancel.abort();
       else {
         // A pending grace never keeps the process alive.
-        entry.timer = setTimeout(() => entry.cancel.abort(), abandonedGraceMs);
+        entry.timer = setTimeout(() => entry.cancel.abort(), graceMs);
         entry.timer.unref?.();
       }
     };
@@ -1381,9 +1519,14 @@ export function createClaudeGateway({
       images,
     ).then((answer) => {
       // An answer that arrived after every caller left (a reload) is kept
-      // for the resend, so the relay counts it as work still owed.
+      // for the resend, so the relay counts it as work still owed. Nothing
+      // resends a call that gets no grace.
       if (key)
-        finished.set(key, { answer, at: now(), waiting: entry.callers === 0 });
+        finished.set(key, {
+          answer,
+          at: now(),
+          waiting: entry.callers === 0 && graceMs > 0,
+        });
       return answer;
     });
     entry.promise.finally(() => clearTimeout(entry.timer)).catch(() => {});

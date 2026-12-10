@@ -45,6 +45,14 @@ export function isProvider(value: unknown): value is Provider {
 export interface SavedRequest {
   provider: Provider;
   payloadJson: string;
+  /** Replies to this request the app refused after the relay accepted them.
+   * The relay keeps an accepted answer for a resend
+   * (scripts/claude-gateway.mjs), so a retry sent exactly as before would be
+   * handed the refused reply again; the count is sent as
+   * payload.refusedReplies to make that retry a new call. It travels beside
+   * the frozen request, never in payloadJson, and is absent until a reply is
+   * refused. */
+  refused?: number;
 }
 export interface Objective {
   id: string;

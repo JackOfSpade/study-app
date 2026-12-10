@@ -1007,3 +1007,14 @@ export function slidePlainText(slideEntry, hasPicture) {
   const safe = /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
   return { spoken, shown: `${safe}…` };
 }
+
+// The lesson plan a live class is taught from (class-plan-schema.mjs) checks
+// its exhibits, checks and methods with these same rules, so they are shared
+// under names that say what they are rather than written twice.
+export {
+  blockLines as slideBlockFormatLines,
+  check as normalizeCheck,
+  figureNumbers as boardFigureNumbers,
+  methodsOf as normalizeMethods,
+  photoBlock as normalizePhotoBlock,
+};

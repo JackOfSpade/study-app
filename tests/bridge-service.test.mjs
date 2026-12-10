@@ -545,6 +545,43 @@ test("calls a reloaded page will come back for hold the restart", async () => {
   }
 });
 
+test("an open listening events stream does not hold off a restart", async () => {
+  const f = await codeFixture();
+  const stream = new AbortController();
+  try {
+    const code = join(f.root, "code");
+    // A listen route whose events stream stays open, as a mic that is on does.
+    writeFileSync(
+      f.options.entry,
+      `import {bootstrapBridge} from ${JSON.stringify(serverModule)};` +
+        `const listen = {busy: () => 0, closeAll() {}, async route(req, res) {` +
+        `if (req.url !== "/api/listen/events") return false;` +
+        `res.writeHead(200);res.write("{}\\n");return true;}};` +
+        `bootstrapBridge({codeDirectory: ${JSON.stringify(code)}, listen});`,
+    );
+    await ensureBridge(f.options);
+    const reading = fetch(
+      `http://127.0.0.1:${f.options.port}/api/listen/events`,
+      { method: "POST", body: "{}", signal: stream.signal },
+    ).then((r) => r.body.getReader().read());
+    reading.catch(() => {});
+    await reading;
+    f.edit("export const v = 2;\n");
+    let stale;
+    const result = await refreshBridge({
+      ...f.options,
+      retireTimeoutMs: 8000,
+      onStale: (s) => (stale = s),
+    });
+    // The stream is open, yet the relay was idle and restarted at once.
+    assert.deepEqual(stale, { busy: false });
+    assert.equal(result.refreshed, true);
+  } finally {
+    stream.abort();
+    await f.close();
+  }
+});
+
 test("the refresh check needs the owner's token and never accepts a browser", async () => {
   const f = await codeFixture();
   try {

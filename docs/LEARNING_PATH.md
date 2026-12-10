@@ -14,11 +14,11 @@ The path is an app-side overlay. The pinned curriculum (`interview_prep_roadmap.
 
 The home screen has three actions and nothing else:
 
-| Action                      | What it does                                                                                                                                                    |
-| --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Start next**              | The main button. Shows the next step and a counter: "Next: Sliding windows · 41 of 55 steps left". Due rechecks run first (at most two at a time).              |
-| **Review previous topics**  | Finished topics, each with **Read the cheat sheet** and **Quiz me**. Badges for a recheck that is due or a gap still being worked on.                           |
-| **See the full curriculum** | Read-only. The numbered path, each step marked done, current, upcoming or due for review. A step expands to show its objectives. Nothing is clickable to start. |
+| Action                      | What it does                                                                                                                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Start next**              | The main button. Shows the next step and a counter: "Next: Sliding windows · 41 of 55 steps left" ("Next: Sliding windows · class 2 · ..." while a later class of the topic is due). Due rechecks run first (at most two at a time). |
+| **Review previous topics**  | Finished topics, each with **Read the cheat sheet** and **Quiz me**. Badges for a recheck that is due or a gap still being worked on.                                                                                                |
+| **See the full curriculum** | Read-only. The numbered path, each step marked done, current, upcoming or due for review. A step expands to show its objectives. Nothing is clickable to start.                                                                      |
 
 The skill tree is removed. The checkpoint data it drew from stays exactly as it is; only the screen goes.
 
@@ -34,10 +34,10 @@ Start next
   └─ A topic ─► Topic question: a plain question about <topic> (required; "Continue", or one-click "This is all new to me")
                  └─ The tutor reads the note (nothing else can start meanwhile; the note also re-plans the route, §9)
                       ├─ The note says they know it well, or the route marks it "test first" ─► Test (test out)
-                      └─ Otherwise ──► Tailored lesson ──────► Test
-                                                                ├─ All passed on their own ─► Topic done ─► Cheat sheet written
-                                                                └─ Not all passed ─► Attempt record updated
-                                                                                      ─► Next tailored lesson (gaps only) ─► Test (new variations)
+                      └─ Otherwise ──► Class 1 ─► Class 2 ─► … ─► Last class ──► Test
+                                       (each about 30 minutes,                   ├─ All passed on their own ─► Topic done ─► Cheat sheet written
+                                        written when reached)                    └─ Not all passed ─► Attempt record updated
+                                                                                       ─► One more class (re-teaching the gaps) ─► Test (new variations)
 ```
 
 **Topic notes.** The learner discloses what they know one topic at a time, as each topic comes up: the free-text
@@ -46,7 +46,9 @@ Start next
 what feels new; it never repeats the curriculum title). The buttons are "Continue" and, on the same row, "This is all
 new to me". The note decides test out or lesson, shapes the lesson, and feeds the planner; it is
 never evidence. The dialog Start next opens cannot be closed or skipped (no Close, Escape does nothing, and the home
-behind it is hidden) until the note is saved and read; it then goes on by itself. The home's "Update what you know
+behind it is hidden) until the note is saved and read; it then goes on by itself. The one exception is a reading that
+failed: the dialog then offers Close (and Escape works), the note stays saved, and the next Start next continues from
+it through the classroom's own "Try again" / "Start without it". The home's "Update what you know
 about this topic" still lets the learner update a note, and that dialog can be closed. Since 2026-12-07 there is no
 whole-background note: an earlier saved one is still sent to the planner, but it is no longer asked for.
 
@@ -63,14 +65,43 @@ reads "Back to your question".
 
 **Test out.** If the route marks a topic "test first", or its note says the learner knows it well, there is no lesson.
 They go straight to the test. Passing completes the topic. Failing starts the lesson, tailored to what the test showed.
+"Failing" has one definition, `latestFailureAt` in `src/learning-flow.ts` (a served attempt that left the topic not
+passed), used both to choose lesson or test and, passed to the class as `failedAt`, to write a new class instead of
+replaying one that was finished before the failure. Replaying a finished class never un-finishes it. A live class
+counts as a finished class only once its topic's last lecture is finished (below); it then counts as a finished
+scripted one, and when a topic has both, the one finished last decides (`latestClass`).
 
-**Lesson.** The existing classroom (narrated slides, whiteboard, raised hand). It is built in this order, because
+**Lesson.** The class (docs/CLASSROOM.md). Since 2026-12-09 a newly written class is a live class: a tutor teaches in
+real time from a lesson plan written for this learner, and the learner can type or speak at any moment. A class
+already stored as narrated slides still opens in the scripted player. It is built in this order, because
 research on teaching programming finds that reading and tracing code before writing it works better (see §6):
 
 1. A worked example, explained step by step.
 2. Predict and trace: "what does this hold after each step?" (D1).
 3. A partly completed example the learner finishes (a faded example, or a Parsons problem: put mixed-up lines in order).
 4. Write it on your own (D2).
+
+**Lectures (2026-12-09).** A live class plans about 30 minutes of material, like a college lecture; it may run longer
+when the learner asks a lot, and the last one may be shorter (never padded). A topic that needs more is taught in
+several classes ("class 2" on the learner's screens; the code calls them lectures, `src/live-series.ts`). Only one is
+written at a time, when the learner reaches it, from what the earlier ones taught and how the learner took part in the
+last one. Each plan says whether it is the topic's last (`lastPart`); a class stored before lectures existed is its
+topic's only one. The flow reads them as one lesson (`nextLessonDecision` in `src/learning-flow.ts`, given
+`latestClass(deck, liveSeriesStatus(seriesState(key, rows)))`):
+
+- while a later lecture is due (`lectureDue`), Start next opens the class: the next lecture, never the test. Finishing a
+  lecture that is not the last leads to the next class, not to the questions, so no lecture can be skipped;
+- the assessed questions come only after the last lecture;
+- a failure after the latest finished lecture means one more lecture, written as a re-teach from the attempt record and
+  the earlier lectures, which stay as recordings (`failedAfterClass` is given the newest lecture);
+- test-out (profile level 3, or a route marked test-first) applies only before the topic's first class is finished:
+  once class 2 or later is due, Start next opens that class (`laterClassDue`), and "Take the question now" says the
+  next class comes first. Without Claude, a due later class shows the plain "Connect Claude to take a class." card,
+  never the questions (`startNextStep`); before class 1, no Claude still opens the question as before;
+- the home's Next line reads "Next: <topic> · class N" while class N (2 or later) is due, and the test-first hint is
+  hidden then (`homeLectureDue`);
+- the intake gate, reviews and milestones are unchanged. The topic's note, methods, detours, profile, attempt record
+  and ratings stay on the topic, never on one lecture.
 
 **Test.** The real assessed questions, using the existing question and answer screen. A pass is evidence and moves
 the learner's record. D1 questions come before D2 questions. "On your own" means no hints during the test; this is
@@ -376,7 +407,8 @@ Sources:
   remaining D3 and D4 checkpoints in path order.
 - **Attempt records and cheat sheets** live in the `study-classroom` database, outside the save, like intake notes.
   D3 evidence earned at a milestone goes into the ledger as normal evidence.
-- **AI operations.** Existing: `topic-intake`, `classroom`, `classroom-turn`, question generation and assessment.
+- **AI operations.** Existing: `topic-intake`, `classroom`, `classroom-turn`, question generation and assessment
+  (since 2026-12-09 also `class-plan` and the live tutor's session, which get the same attempt record and methods).
   Changed: the classroom prompt gets the attempt record and the list of methods already tried; question generation
   gets the earlier questions to avoid and the target depth. New: `cheat-sheet`, and a milestone question generator
   for unlabelled problems across several topics. New and changed operations get a model choice recorded in
@@ -422,14 +454,27 @@ A `plan-path` AI call (Opus high, the measured knee, 2026-12-08) returns:
 - per topic: done or not, cells passed and still open at D1 and D2, tests taken, the attempt record's stuck and
   improving points with the latest assessment of each, rechecks due or failed, and the detours other classes made
   into it (§3);
-- class results: which check questions went right and which methods were tried;
+- class results: which methods were tried, and `payload.recentClasses`, the check results of up to 5 finished
+  classes, newest first, as `{key, name, title, finishedAt, checks: [{prompt, verdict}], lecturesTaken?,
+lastLectureDone?}` (at most 6 checks each). A class not yet finished is left out, and so is a finished class being
+  played again ("Replay the class", "Start over") until the replay reaches its end, because a replay clears the
+  verdicts. A topic gives one entry, the class finished last of either kind; a live class's "wrong" is sent as
+  `not-yet` and a check it never asked as `skipped`, and watching a live class's recording changes nothing. A live
+  class taught in lectures is one entry: its newest finished lecture's title, time and checks, with `lecturesTaken`
+  (lectures finished) and `lastLectureDone` (the topic's last lecture is finished). Those two are sent only for a
+  topic taught in more than one lecture or whose last lecture is still to come, so a one-lecture class reads as it
+  did before lectures (`RecentClass`, `recentClasses` in `src/path-planner.ts`; the store's `liveLectures`);
 - the current route and the step in progress, and what triggered this plan.
 
 ### When it re-plans
 
 - after every save that changed the learner's record (a test or recheck result);
 - after a topic note is saved (the first note writes the first route; until then §5's order applies) or a class
-  finishes;
+  finishes. A finished class plans once: the "note" plan when the profile rewritten after the class lands, otherwise
+  the "class" plan (`createClassPlanGate` in `src/path-planner.ts`). A live class taught in lectures plans only after
+  its topic's last lecture: the profile is rewritten after every lecture, but a lecture with more to follow plans
+  nothing (the gate's `lastLecture` is false, and while that rewrite runs `quiet(key)` tells the note re-plan to skip
+  the profile it lands). A topic with a lecture still to come stays the step in progress;
 - at once, when a class records a second detour into the same topic.
 
 Requests are coalesced: one plan runs at a time, and anything that arrives meanwhile triggers one more plan after it.

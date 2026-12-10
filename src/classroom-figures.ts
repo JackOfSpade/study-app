@@ -10,7 +10,19 @@
  * Ported from Interview Helper's makeVisuals (electron/practiceCall/visuals.js):
  * parallel, one shared abort, a wall-clock budget, an outcome per figure, and
  * never throws.
+ *
+ * The same pass makes the figures and photos of a live class's lesson plan
+ * (makePlanFigures, docs/LIVE_TUTOR_PLAN.md): there a figure is one exhibit,
+ * and one that cannot be made is taken out of the plan with every mention.
  */
+import {
+  CLASS_PLAN_LIMITS,
+  dropExhibits,
+} from "../scripts/lib/class-plan-schema.mjs";
+import type {
+  ClassPlan,
+  PlanExhibit,
+} from "../scripts/lib/class-plan-schema.mjs";
 import { CLASSROOM_FIGURE_POLICY } from "../scripts/lib/classroom-policy.mjs";
 import {
   CLASSROOM_LIMITS,
@@ -18,6 +30,7 @@ import {
   PHOTO_MAX,
   PICTURE_TYPES,
   dropSlideBlock,
+  slideBlockText,
   slidePlainText,
 } from "../scripts/lib/classroom-schema.mjs";
 import type {
@@ -44,8 +57,10 @@ export const PHOTO_MAX_BYTES = 1_500_000;
 export type FigureOutcome = "drawn" | "none" | "unsafe" | "failed" | "late";
 
 export interface FigureEvent {
-  /** Index of the slide in the deck. */
+  /** Index of the slide in the deck, or of the exhibit in a lesson plan. */
   slide: number;
+  /** The exhibit's id, for a lesson plan's figure. */
+  exhibit?: string;
   /** Set for a photo; absent for a drawn figure. */
   kind?: "photo";
   outcome: FigureOutcome;
@@ -112,8 +127,8 @@ export interface FigureClock {
   now?: () => number;
 }
 
-export interface MakeFiguresOptions {
-  deck: ClassroomDeck;
+/** What a figure pass is given, whatever it draws for. */
+export interface FigurePassOptions {
   /** Draws one figure. Resolves to the reply `{ svg, ... }`; rejects on failure. */
   request: (job: FigureJob, signal: AbortSignal) => Promise<unknown>;
   /** Stops the whole pass when aborted (the class was closed). */
@@ -134,6 +149,14 @@ export interface MakeFiguresOptions {
   maxPhotos?: number;
   onEvent?: (event: FigureEvent) => void;
   clock?: FigureClock;
+}
+
+export interface MakeFiguresOptions extends FigurePassOptions {
+  deck: ClassroomDeck;
+}
+
+export interface MakePlanFiguresOptions extends FigurePassOptions {
+  plan: ClassPlan;
 }
 
 /** An svg block, as the figure pass sees it. */
@@ -199,18 +222,25 @@ export function pictureIdsOf(deck: ClassroomDeck): string[] {
 export const newPictureId = (): string =>
   `pic-${crypto.randomUUID().replaceAll("-", "")}`;
 
+/** `text` cut to `max` characters with an ellipsis, never splitting a
+ * surrogate pair. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+}
+
 /** The text of every block of a slide but one, as the teacher would show it. */
 function otherBlocks(entry: Slide, skip: number) {
   const others: { index: number; text: string }[] = [];
   entry.blocks.forEach((other, index) => {
     if (index === skip) return;
     // The picture route refuses a block's text past its own limit, which
-    // would lose the whole photo: clip here, never splitting a surrogate pair.
-    let text = slidePlainText({ ...entry, blocks: [other] }).shown;
-    if (text.length > PHOTO_BLOCK_TEXT_MAX) {
-      const cut = text.slice(0, PHOTO_BLOCK_TEXT_MAX - 1);
-      text = `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
-    }
+    // would lose the whole photo: clip here.
+    const text = clip(
+      slidePlainText({ ...entry, blocks: [other] }).shown,
+      PHOTO_BLOCK_TEXT_MAX,
+    );
     if (text) others.push({ index, text });
   });
   return others;
@@ -362,10 +392,15 @@ function figureSvgOf(
   return svg === null ? { problem: "unsafe" } : { svg };
 }
 
-/** A figure the pass makes: a drawing or a photo. */
-interface Want {
+/** Where one figure sits: a deck's slide and block, or a plan's exhibit
+ * (`slide` is its index in the plan, `block` is 0). */
+interface Place {
   slide: number;
   block: number;
+}
+
+/** A figure the pass makes: a drawing or a photo. */
+interface Want extends Place {
   photo: boolean;
 }
 
@@ -379,17 +414,58 @@ const pictureValue = (value: Extract<Made, { id: string }>) => ({
   ...value.picture,
 });
 
+const keyOf = (p: Place) => `${p.slide}:${p.block}`;
+
+/** A block with the figure the pass made for it. */
+const filled = (block: SlideBlock, value: Made): SlideBlock =>
+  ("svg" in value
+    ? { ...(block as object), svg: value.svg }
+    : { ...(block as object), picture: pictureValue(value) }) as SlideBlock;
+
+/** What the pass needs to know about the thing it draws for: a deck or a
+ * lesson plan. Everything else (the budget, the caps, the abort, the
+ * outcomes) is the same for both. */
+interface PassSource<T> {
+  /** The pending drawings and photos, in order. */
+  svgs: Place[];
+  photos: Place[];
+  figureJob(p: Place, requestId: string): FigureJob;
+  photoJob(p: Place, requestId: string): PhotoJob;
+  /** The bytes of JSON still free under the cap the saved result must pass. */
+  room: number;
+  /** The exhibit id reported with a place's outcome (a plan only). */
+  exhibit?(p: Place): string | undefined;
+  /** The result: every made figure filled in, every other asked one removed. */
+  settle(asked: Set<string>, made: Map<string, Made>): T;
+}
+
+/** A deck as the pass sees it. */
+function deckSource(deck: ClassroomDeck): PassSource<ClassroomDeck> {
+  return {
+    svgs: pendingFigures(deck),
+    photos: pendingPhotos(deck),
+    figureJob: (p, requestId) => jobFor(deck, p.slide, p.block, requestId),
+    photoJob: (p, requestId) => photoJobFor(deck, p.slide, p.block, requestId),
+    // The saved class must still pass validateDeck, which caps the whole
+    // deck's JSON: a figure that would break the cap is not added.
+    room:
+      CLASSROOM_LIMITS.bytes -
+      new TextEncoder().encode(JSON.stringify(deck)).length,
+    settle: (asked, made) => settle(deck, asked, made),
+  };
+}
+
 /**
- * The deck with every pending figure drawn and every pending photo found. A
- * figure or photo that failed, ran past the budget, came back empty or came
- * back unsafe is removed from its slide with its mark. The deck passed in is
- * never changed. Never throws.
+ * The pass itself. `whole` is returned unchanged when nothing is pending or
+ * the pass cannot even start; `source` is read inside the pass so that a
+ * malformed deck or plan breaks nothing. Never throws.
  */
-export async function makeFigures(
-  options: MakeFiguresOptions,
-): Promise<ClassroomDeck> {
+async function runPass<T>(
+  whole: T,
+  source: () => PassSource<T>,
+  options: FigurePassOptions,
+): Promise<T> {
   const {
-    deck,
     request,
     requestPhoto,
     storePicture,
@@ -410,23 +486,20 @@ export async function makeFigures(
     }
   };
   try {
-    const svgs = pendingFigures(deck);
-    const photos = pendingPhotos(deck);
-    if (!svgs.length && !photos.length) return deck;
+    const from = source();
+    const { svgs, photos } = from;
+    if (!svgs.length && !photos.length) return whole;
     const budgetMs =
       options.budgetMs ??
       (photos.length && requestPhoto ? PHOTO_BUDGET_MS : FIGURE_BUDGET_MS);
     const started = now();
-    const keyOf = (p: { slide: number; block: number }) =>
-      `${p.slide}:${p.block}`;
     const isPhotoKey = new Set(photos.map(keyOf));
-    const report = (
-      p: { slide: number; block: number },
-      outcome: FigureOutcome,
-    ) => {
+    const report = (p: Place, outcome: FigureOutcome) => {
       try {
+        const exhibit = from.exhibit?.(p);
         onEvent({
           slide: p.slide,
+          ...(exhibit !== undefined ? { exhibit } : {}),
           ...(isPhotoKey.has(keyOf(p)) ? { kind: "photo" as const } : {}),
           outcome,
           ms: now() - started,
@@ -447,11 +520,8 @@ export async function makeFigures(
     // Figures and photos beyond the caps (or with no way to find them) are
     // never made.
     const asked = new Set([...svgs, ...photos].map(keyOf));
-    // The saved class must still pass validateDeck, which caps the whole
-    // deck's JSON: a figure that would break the cap is not added.
     const encoder = new TextEncoder();
-    let room =
-      CLASSROOM_LIMITS.bytes - encoder.encode(JSON.stringify(deck)).length;
+    let room = from.room;
     const settled = new Set<string>();
     const wantedKeys = new Set(wanted.map(keyOf));
     for (const p of [...svgs, ...photos]) {
@@ -493,13 +563,13 @@ export async function makeFigures(
     const one = async (p: Want) => {
       const key = keyOf(p);
       const requestId = crypto.randomUUID();
-      // True when the figure was kept in the deck.
+      // True when the figure was kept.
       const finish = (outcome: FigureOutcome, value?: Made): boolean => {
         // A figure that arrives after the pass ended is not added.
         if (closed || settled.has(key)) return false;
         settled.add(key);
         if (value) {
-          // Exactly what settle() adds to the block: the key, then the value.
+          // Exactly what settling adds to the block: the key, then the value.
           const cost = encoder.encode(
             "svg" in value
               ? `,"svg":${JSON.stringify(value.svg)}`
@@ -518,7 +588,7 @@ export async function makeFigures(
       if (closed) return;
       try {
         if (p.photo) {
-          const job = photoJobFor(deck, p.slide, p.block, requestId);
+          const job = from.photoJob(p, requestId);
           const reply = await requestPhoto!(job, controller.signal);
           if (reply === null || reply === undefined) {
             finish("none");
@@ -542,7 +612,7 @@ export async function makeFigures(
           if (!finish("drawn", { picture: got.picture, id })) discard(id);
           return;
         }
-        const job = jobFor(deck, p.slide, p.block, requestId);
+        const job = from.figureJob(p, requestId);
         const reply = await request(job, controller.signal);
         const got = figureSvgOf(reply, requestId);
         if ("problem" in got) finish(got.problem);
@@ -563,22 +633,34 @@ export async function makeFigures(
       signal?.removeEventListener?.("abort", onAbort);
       close("failed");
     }
-    return settle(deck, asked, made);
+    return from.settle(asked, made);
   } catch {
     // Never throws: a pass that breaks draws nothing, and no figure is left
-    // half made on a slide.
+    // half made.
     try {
-      const all = new Set(
-        [...pendingFigures(deck), ...pendingPhotos(deck)].map(
-          (p) => `${p.slide}:${p.block}`,
-        ),
-      );
       for (const value of made.values()) if ("id" in value) discard(value.id);
-      return settle(deck, all, new Map());
+      const from = source();
+      return from.settle(
+        new Set([...from.svgs, ...from.photos].map(keyOf)),
+        new Map(),
+      );
     } catch {
-      return deck;
+      return whole;
     }
   }
+}
+
+/**
+ * The deck with every pending figure drawn and every pending photo found. A
+ * figure or photo that failed, ran past the budget, came back empty or came
+ * back unsafe is removed from its slide with its mark. The deck passed in is
+ * never changed. Never throws.
+ */
+export function makeFigures(
+  options: MakeFiguresOptions,
+): Promise<ClassroomDeck> {
+  const { deck } = options;
+  return runPass(deck, () => deckSource(deck), options);
 }
 
 /** The deck with the made figures filled in and every other pending one
@@ -596,15 +678,168 @@ function settle(
       const value = made.get(key);
       if (value !== undefined) {
         const blocks = next.blocks.slice();
-        blocks[b] = (
-          "svg" in value
-            ? { ...(blocks[b] as object), svg: value.svg }
-            : { ...(blocks[b] as object), picture: pictureValue(value) }
-        ) as SlideBlock;
+        blocks[b] = filled(blocks[b], value);
         next = { ...next, blocks };
       } else next = dropSlideBlock(next, b);
     }
     return next;
   });
   return { ...deck, slides };
+}
+
+// ---------------------------------------------------------------------------
+// The lesson plan of a live class (docs/LIVE_TUTOR_PLAN.md). An exhibit is one
+// block, shown by its id, so a place is the exhibit's index and block 0.
+// ---------------------------------------------------------------------------
+
+/** The longest teaching text one plan figure's request carries. The picture
+ * route refuses a longer one, and with it the whole photo. */
+const PLAN_TEACHING_MAX = 4000;
+/** At most this many other exhibits are described to a plan figure's request,
+ * each cut to this many characters (the picture route caps the whole body). */
+const PLAN_OTHERS_MAX = 4;
+const PLAN_OTHER_TEXT_MAX = 1500;
+
+/** The exhibits of a plan that still need the pass: svg briefs and photos
+ * with no picture, as places. */
+function pendingExhibits(plan: ClassPlan, photo: boolean): Place[] {
+  const out: Place[] = [];
+  plan.exhibits.forEach((exhibit, index) => {
+    const block = exhibit.block;
+    if (photo ? isPhoto(block) && !block.picture : isSvg(block) && !block.svg)
+      out.push({ slide: index, block: 0 });
+  });
+  return out;
+}
+
+/** How many figures the pass will make for a plan: the pending drawings and
+ * photos, each capped. */
+export const planFigureCount = (
+  plan: ClassPlan,
+  max = FIGURE_MAX,
+  maxPhotos = PHOTO_MAX,
+): number =>
+  Math.min(pendingExhibits(plan, false).length, max) +
+  Math.min(pendingExhibits(plan, true).length, maxPhotos);
+
+/** The picture ids a plan's photo exhibits hold, in plan order. */
+export function planPictureIds(plan: ClassPlan): string[] {
+  const ids: string[] = [];
+  for (const exhibit of plan.exhibits)
+    if (isPhoto(exhibit.block) && exhibit.block.picture)
+      ids.push(exhibit.block.picture.id);
+  return ids;
+}
+
+/**
+ * What a plan figure's request is told in place of a slide. A plan has no
+ * narration, so `script` is what the plan itself says will be taught while
+ * the exhibit is up: the goal, facts and example of every point that names
+ * it, exactly as the plan's author wrote them. `blocks` are the other
+ * exhibits those points use.
+ */
+function planSlide(plan: ClassPlan, index: number) {
+  const exhibit: PlanExhibit = plan.exhibits[index];
+  const points = plan.points.filter((point) =>
+    point.exhibits.includes(exhibit.id),
+  );
+  const script = clip(
+    points
+      .map((point) =>
+        [point.goal, ...point.facts, ...(point.example ? [point.example] : [])]
+          .map((line) => line.trim())
+          .join("\n"),
+      )
+      .join("\n\n"),
+    PLAN_TEACHING_MAX,
+  );
+  const beside = new Set(points.flatMap((point) => point.exhibits));
+  const blocks: { index: number; text: string }[] = [];
+  plan.exhibits.forEach((other, at) => {
+    if (at === index || !beside.has(other.id)) return;
+    if (blocks.length >= PLAN_OTHERS_MAX) return;
+    const text = clip(slideBlockText(other.block), PLAN_OTHER_TEXT_MAX);
+    if (text) blocks.push({ index: at, text });
+  });
+  return {
+    title: clip(exhibit.title ?? points[0]?.goal ?? plan.title, 200),
+    script,
+    blocks,
+  };
+}
+
+/** A lesson plan as the pass sees it. */
+function planSource(plan: ClassPlan): PassSource<ClassPlan> {
+  const brief = (p: Place) =>
+    plan.exhibits[p.slide].block as { shows: string; alt: string };
+  return {
+    svgs: pendingExhibits(plan, false),
+    photos: pendingExhibits(plan, true),
+    figureJob: (p, requestId) => ({
+      requestId,
+      slideIndex: p.slide,
+      blockIndex: 0,
+      slide: { ...planSlide(plan, p.slide), figure: p.slide },
+      shows: brief(p).shows,
+      alt: brief(p).alt,
+    }),
+    photoJob: (p, requestId) => ({
+      requestId,
+      slideIndex: p.slide,
+      blockIndex: 0,
+      slide: planSlide(plan, p.slide),
+      search: (plan.exhibits[p.slide].block as PhotoBlock).search,
+      shows: brief(p).shows,
+      alt: brief(p).alt,
+    }),
+    // The saved plan must still pass normalizeClassPlan, which caps the
+    // whole plan's JSON: a figure that would break the cap is not added.
+    room:
+      CLASS_PLAN_LIMITS.bytes -
+      new TextEncoder().encode(JSON.stringify(plan)).length,
+    exhibit: (p) => plan.exhibits[p.slide]?.id,
+    settle(asked, made) {
+      const gone: string[] = [];
+      const exhibits = plan.exhibits.map((exhibit, index) => {
+        const key = keyOf({ slide: index, block: 0 });
+        if (!asked.has(key)) return exhibit;
+        const value = made.get(key);
+        if (value === undefined) {
+          gone.push(exhibit.id);
+          return exhibit;
+        }
+        return { ...exhibit, block: filled(exhibit.block, value) };
+      });
+      return dropExhibits({ ...plan, exhibits }, gone);
+    },
+  };
+}
+
+/**
+ * The plan with every pending figure drawn and every pending photo found. An
+ * exhibit whose figure or photo failed, ran past the budget, came back empty
+ * or came back unsafe is taken out of the plan and out of every point that
+ * named it, so the tutor is never told of a picture that is not there. The
+ * plan passed in is never changed. Never throws.
+ */
+export function makePlanFigures(
+  options: MakePlanFiguresOptions,
+): Promise<ClassPlan> {
+  const { plan } = options;
+  return runPass(plan, () => planSource(plan), options);
+}
+
+/** Added to the drawing rules for a plan's figure only: what `script` is
+ * there, and the ids the tutor points with. The parts of a drawn exhibit are
+ * read from these ids (exhibitParts, scripts/lib/class-plan-schema.mjs),
+ * which safeSvg keeps only when they are plain names. */
+export const PLAN_FIGURE_NOTE =
+  'This figure is an exhibit of a live class that a tutor teaches aloud from a lesson plan. payload.slide.script is not narration and has no marks: it lists the goal, facts and example of each point the figure is shown with, and the figure stays on screen while the tutor teaches them, so draw what stays true through all of them. payload.slide.blocks lists the other exhibits of those points. Give every labelled part of the figure (each shape, marker, line or group that a label names) its own id attribute: a short plain name for that part, starting with a letter and using only letters, digits and hyphens (for example id="left-pointer"), unique in the figure. The tutor points at parts by these ids.';
+
+/** The `classroom-figure` request for one figure of a lesson plan. */
+export function planFigurePayload(job: FigureJob) {
+  return {
+    ...figurePayload(job),
+    figurePolicy: `${CLASSROOM_FIGURE_POLICY} ${PLAN_FIGURE_NOTE}`,
+  };
 }

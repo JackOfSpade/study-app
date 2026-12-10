@@ -4,6 +4,9 @@ import {
   SPEEDS,
   createAudioSpeaker,
   createSilentSpeaker,
+  micHandLowering,
+  micStopsClass,
+  voiceSounding,
 } from "../src/classroom-view";
 
 /** A clock and a timer list the test moves by hand. */
@@ -122,4 +125,59 @@ test("a clip load that was replaced never takes over the speaker", async () => {
   speaker.play(0);
   assert.equal(speaker.time() < 99, true);
   assert.equal(listeners.get("canplay")?.size ?? 0, 0);
+});
+
+test("the mic's echo guard follows the voice, checks and reviews included", () => {
+  const on = (phase: string, speaking?: boolean, muted = false) =>
+    voiceSounding({ phase, speaking, muted } as Parameters<
+      typeof voiceSounding
+    >[0]);
+  assert.equal(on("check", true), true, "a check's prompt being read");
+  assert.equal(on("review", true), true, "a verdict being read");
+  assert.equal(on("hand", true), true, "the word a raised hand lets finish");
+  assert.equal(on("check", false), false, "a check waiting in silence");
+  assert.equal(on("playing", false), false, "the pause between slides");
+  assert.equal(on("check", true, true), false, "the voice is off");
+  // A player that does not say: the phases that always speak.
+  assert.equal(on("playing"), true);
+  assert.equal(on("teacher"), true);
+  assert.equal(on("check"), false);
+});
+
+test("speech heard in a check or a review does not stop the teacher", () => {
+  assert.equal(micStopsClass("check"), false);
+  assert.equal(micStopsClass("review"), false);
+  for (const phase of ["playing", "teacher", "loading", "hand"] as const)
+    assert.equal(micStopsClass(phase), true, phase);
+});
+
+test("a hand the mic raised is lowered only when nothing else is pending", () => {
+  const mic = { raisedByMic: true, learnerAsked: false, pending: false };
+  const at = (phase: string, thread = false) =>
+    ({ phase, thread }) as Parameters<typeof micHandLowering>[0];
+  assert.equal(micHandLowering(at("hand"), mic), "lower");
+  assert.equal(micHandLowering(at("asking"), mic), "lower");
+  assert.equal(micHandLowering(at("asking", true), mic), "teacher");
+  assert.equal(micHandLowering(at("playing"), mic), undefined);
+  assert.equal(micHandLowering(at("check"), mic), undefined);
+  assert.equal(micHandLowering(undefined, mic), undefined);
+  assert.equal(
+    micHandLowering(at("asking"), { ...mic, raisedByMic: false }),
+    undefined,
+    "the learner's own hand stays up",
+  );
+  assert.equal(
+    micHandLowering(at("asking"), { ...mic, pending: true }),
+    undefined,
+  );
+});
+
+test("a hand the mic asked for while a slide loads is withdrawn, not the learner's", () => {
+  const at = { phase: "loading", thread: false } as Parameters<
+    typeof micHandLowering
+  >[0];
+  const mic = { raisedByMic: true, learnerAsked: false, pending: false };
+  assert.equal(micHandLowering(at, mic), "lower");
+  assert.equal(micHandLowering(at, { ...mic, learnerAsked: true }), undefined);
+  assert.equal(micHandLowering(at, { ...mic, raisedByMic: false }), undefined);
 });

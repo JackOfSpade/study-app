@@ -14,7 +14,10 @@ import type { LearnerStyle, PlanAnswer } from "../scripts/lib/path-plan.mjs";
 import { buildAttemptRecord } from "./attempt-record";
 import type { bridgeRequest } from "./bridge-client";
 import { focusOf } from "./career-profile";
-import type { NoteRecord } from "./classroom-types";
+import type { CheckVerdict, DeckRecord, NoteRecord } from "./classroom-types";
+import { contractTopicKey } from "./learning-flow";
+import { isLastLecture, lectureOfKey } from "./live-series";
+import { usableLiveClass, type LiveClassRecord } from "./live-types";
 import type { LearnerLedger, PathRoute } from "./learning-model";
 import { pathObjectives, pathOverview, pathSteps } from "./learning-path";
 import type { Roadmap } from "./model";
@@ -34,6 +37,33 @@ export interface PlannerStore {
   detours?(): Promise<
     { from: string; to: string; skill: string; at: string }[]
   >;
+  /** Every stored lecture of a topic's live class (src/live-series.ts:
+   * lecture 1 under the topic key, lecture n under `topic#Ln`), in any order.
+   * Read instead of `loadLiveClass` when given. */
+  liveLectures?(topicKey: string): Promise<readonly PlannerLecture[]>;
+  /** A topic's live class (docs/LIVE_TUTOR_PLAN.md), if it has one: read as
+   * its lecture 1 when the store has no `liveLectures`. */
+  loadLiveClass?(
+    key: string,
+  ): Promise<
+    | Pick<LiveClassRecord, "plan" | "checks" | "finishedAt" | "state">
+    | undefined
+  >;
+  /** A topic's saved class with its check verdicts, if it has one. */
+  deck?(
+    key: string,
+  ): Promise<
+    | Pick<DeckRecord, "deck" | "checks" | "finishedAt" | "state" | "slide">
+    | undefined
+  >;
+}
+
+/** One stored lecture, as far as the planner reads it. */
+export interface PlannerLecture extends Pick<
+  LiveClassRecord,
+  "key" | "plan" | "checks" | "finishedAt" | "state"
+> {
+  replaces?: PlannerLecture;
 }
 
 export interface PlannerHost {
@@ -148,6 +178,231 @@ function topicEvidence(
   };
 }
 
+/** How many finished classes a plan is told about, newest first. */
+const RECENT_CLASSES = 5;
+const CLASS_CHECKS = 6;
+
+/** One entry of `payload.recentClasses`. `lecturesTaken` and
+ * `lastLectureDone` are present only for a live class taught in more than one
+ * lecture, or whose last lecture is still to come; a class taught in one
+ * lecture reads exactly as it did before lectures existed. */
+export interface RecentClass {
+  key: string;
+  name: string;
+  title: string;
+  finishedAt: string;
+  checks: { prompt: string; verdict: CheckVerdict }[];
+  /** How many of the topic's lectures were finished. */
+  lecturesTaken?: number;
+  /** The topic's last lecture is finished: the topic has been taught. */
+  lastLectureDone?: boolean;
+}
+
+/** What the planner is told about a topic's live class: its newest finished
+ * lecture (title, time, checks), how many lectures were finished and whether
+ * the last one was. Rows of other topics are ignored; a row being prepared as
+ * a replacement counts as the class it replaces. */
+function liveEntry(key: string, rows: readonly PlannerLecture[]) {
+  const lectures = rows
+    .map((row) => ({
+      n: lectureOfKey(row.key).n,
+      topic: lectureOfKey(row.key).topicKey,
+      row: usableLiveClass(row)!,
+    }))
+    .filter((l) => l.topic === key)
+    .sort((a, z) => a.n - z.n);
+  const finished = lectures.filter(
+    (l) => l.row.plan && l.row.finishedAt && l.row.state === "finished",
+  );
+  const latest = finished[finished.length - 1];
+  if (!latest?.row.plan || !latest.row.finishedAt) return undefined;
+  const newest = lectures[lectures.length - 1];
+  const lastLectureDone = newest === latest && isLastLecture(latest.row.plan);
+  // Its plan's checks, each with the tutor's verdict ("wrong" is the path's
+  // "not-yet"; a check never asked or never answered is skipped).
+  const checks: { prompt: string; verdict: CheckVerdict }[] = [];
+  for (const check of latest.row.plan.checks as {
+    id: string;
+    prompt?: unknown;
+  }[]) {
+    if (typeof check.prompt !== "string") continue;
+    const verdict = latest.row.checks[check.id]?.verdict ?? "skipped";
+    checks.push({
+      prompt: clip(check.prompt, 200),
+      verdict: verdict === "wrong" ? "not-yet" : verdict,
+    });
+  }
+  return {
+    title: latest.row.plan.title,
+    finishedAt: latest.row.finishedAt,
+    checks,
+    ...(finished.length > 1 || !lastLectureDone
+      ? { lecturesTaken: finished.length, lastLectureDone }
+      : {}),
+  };
+}
+
+/** `payload.recentClasses`: the check results of the classes finished most
+ * recently, read from the saved classes, one entry per topic. A class that
+ * was not finished, or that was written again since, says nothing yet.
+ * Neither does a finished class being played again: a replay keeps
+ * `finishedAt` while its verdicts are cleared and its place goes back to the
+ * start (`replayRecord` in classroom.ts), and a missing verdict there is not
+ * a skipped check. A class played to its end is saved on its last slide. A
+ * live class taught in lectures is one entry: its newest finished lecture's
+ * checks, with `lecturesTaken` and `lastLectureDone` (see `RecentClass`). */
+export async function recentClasses(
+  store: PlannerStore,
+  keys: string[],
+  nameOf: (key: string) => string,
+): Promise<RecentClass[]> {
+  if (!store.deck && !store.loadLiveClass && !store.liveLectures) return [];
+  const lecturesOf = async (
+    key: string,
+  ): Promise<readonly PlannerLecture[]> => {
+    if (store.liveLectures) return store.liveLectures(key);
+    const live = await store.loadLiveClass?.(key);
+    return live ? [{ ...live, key }] : [];
+  };
+  const records = await Promise.all(
+    keys.map(async (key) => ({
+      key,
+      record: await store.deck?.(key).catch(() => undefined),
+      live: await lecturesOf(key).catch(() => []),
+    })),
+  );
+  return records
+    .flatMap(({ key, record, live }) => {
+      const found: {
+        title: string;
+        finishedAt: string;
+        checks: { prompt: string; verdict: CheckVerdict }[];
+        lecturesTaken?: number;
+        lastLectureDone?: boolean;
+      }[] = [];
+      if (
+        record?.deck &&
+        record.finishedAt &&
+        record.state === "ready" &&
+        !(record.slide < record.deck.slides.length - 1)
+      ) {
+        const checks: { prompt: string; verdict: CheckVerdict }[] = [];
+        for (const slide of record.deck.slides)
+          if (slide.check)
+            checks.push({
+              prompt: clip(slide.check.prompt, 200),
+              verdict: record.checks[slide.id] ?? "skipped",
+            });
+        found.push({
+          title: record.deck.title,
+          finishedAt: record.finishedAt,
+          checks,
+        });
+      }
+      // A finished live class says the same things.
+      const lectures = liveEntry(key, live);
+      if (lectures) found.push(lectures);
+      // One entry per topic: the class taken last.
+      const last = found.sort((a, b) =>
+        a.finishedAt < b.finishedAt ? 1 : -1,
+      )[0];
+      if (!last) return [];
+      return [
+        {
+          key,
+          name: nameOf(key),
+          title: clip(last.title, 120),
+          finishedAt: last.finishedAt,
+          checks: last.checks.slice(0, CLASS_CHECKS),
+          ...(last.lecturesTaken !== undefined
+            ? {
+                lecturesTaken: last.lecturesTaken,
+                lastLectureDone: !!last.lastLectureDone,
+              }
+            : {}),
+        },
+      ];
+    })
+    .sort((a, b) => (a.finishedAt < b.finishedAt ? 1 : -1))
+    .slice(0, RECENT_CLASSES);
+}
+
+/** The topic of the unfinished question, when a route can keep it first. A
+ * recheck or milestone question is on a topic already completed, which is
+ * never on the route: it pins nothing, so the current topic's own class still
+ * can. */
+export function pendingAttemptTopic(l: LearnerLedger): string | undefined {
+  const completed = l.learningPath?.completed ?? {};
+  for (const a of l.attempts) {
+    if (a.status !== "in-progress") continue;
+    const key = contractTopicKey(a.contract);
+    if (!completed[key]) return key;
+  }
+  return undefined;
+}
+
+/**
+ * Decides which plan follows a finished class. The class's only new signal
+ * for the planner is the profile the intake rewrites from how the class went,
+ * and a new profile already asks for a "note" plan; a "class" plan beside it
+ * would be a second, earlier call that cannot know how the class went. So the
+ * "class" plan runs only when that update lands no new profile (no note or
+ * profile to update, no reading capability, a failed or superseded request),
+ * or when a class finishes with no update under way at all.
+ *
+ * A live class taught in lectures re-plans the route only after the topic's
+ * last lecture: the profile is still updated after every lecture, but a
+ * lecture with more to follow asks for no plan, and while its update runs
+ * `quiet(key)` is true so that the "note" plan a new profile would ask for is
+ * skipped too (main.ts's `replanAfterNote` checks it). The second-detour
+ * re-plan (main.ts `replanAfterDetours`) is not this gate's and still runs.
+ */
+export function createClassPlanGate<T, A extends unknown[]>(host: {
+  /** The intake's after-class update. */
+  afterClass(key: string, ...rest: A): Promise<T>;
+  /** When the topic's profile was last written. */
+  profileAt(key: string): string | undefined;
+  /** Asks for the "class" plan. */
+  plan(): void;
+  /** False when the class whose update this is was a lecture with more
+   * lectures of its topic to follow (main.ts: the `ClassResult`'s
+   * `lastPart`). Left out, every class is its topic's last. */
+  lastLecture?(key: string, ...rest: A): boolean;
+}) {
+  const updating = new Map<string, number>();
+  const quiet = new Map<string, number>();
+  const bump = (map: Map<string, number>, key: string, by: 1 | -1) => {
+    const left = (map.get(key) ?? 0) + by;
+    if (left > 0) map.set(key, left);
+    else map.delete(key);
+  };
+  return {
+    async afterClass(key: string, ...rest: A): Promise<T> {
+      const before = host.profileAt(key);
+      const last = host.lastLecture?.(key, ...rest) !== false;
+      bump(updating, key, 1);
+      if (!last) bump(quiet, key, 1);
+      try {
+        return await host.afterClass(key, ...rest);
+      } finally {
+        bump(updating, key, -1);
+        if (!last) bump(quiet, key, -1);
+        if (last && host.profileAt(key) === before) host.plan();
+      }
+    },
+    /** The class on this topic finished; `lastLecture` false for a lecture
+     * with more of its topic to follow, which plans nothing. */
+    finished(key: string, lastLecture = true) {
+      if (lastLecture && !updating.has(key)) host.plan();
+    },
+    /** True while the update after a lecture with more to follow runs: a
+     * profile it writes must not re-plan the route. */
+    quiet(key: string) {
+      return quiet.has(key);
+    },
+  };
+}
+
 /** The `plan-path` request for the learner's current state. */
 export async function planPayload(
   host: Pick<PlannerHost, "roadmap" | "notes" | "store">,
@@ -200,6 +455,11 @@ export async function planPayload(
       };
     }),
   );
+  const classes = await recentClasses(
+    host.store,
+    topics.map((t) => t.key),
+    nameOf,
+  );
   return {
     requestId,
     planPolicy: PLAN_POLICY,
@@ -207,6 +467,7 @@ export async function planPayload(
     today,
     ...(background ? { background: background.text } : {}),
     ...(previous ? { previousLearner: previous.style } : {}),
+    ...(classes.length ? { recentClasses: classes } : {}),
     topics,
     ...(pinned && !completed[pinned] ? { pinned } : {}),
     ...(order.includes(ROUTE_LAST) && !completed[ROUTE_LAST]
@@ -283,6 +544,10 @@ export function createPathPlanner(host: PlannerHost) {
           host.log("plan-path-style-failed", String(error)),
         );
       await host.save();
+      // The one diagnostics entry that holds prose: the rationale is written
+      // for the logs and kept nowhere else. A bug report made without the
+      // question text and conversation carries only its length
+      // (docs/RUN_LOGGING.md).
       host.log("plan-path", {
         trigger,
         change: plan.change,

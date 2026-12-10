@@ -19,6 +19,7 @@ import { LESSON_ID, lessonBlockKey } from "../scripts/lib/lesson-schema.mjs";
 import { parseSvg, svgText } from "../scripts/lib/svg-safe.mjs";
 import type { SvgNode } from "../scripts/lib/svg-safe.mjs";
 import { boardSvg, boardTextVersion } from "./board-figure";
+import type { BoardSvgOptions } from "./board-figure";
 import { setNodeText } from "./dom";
 import {
   codeRuns,
@@ -245,6 +246,7 @@ function boardFigure(
   caption: string | undefined,
   change: BoardChange,
   uid: string,
+  ink?: BoardSvgOptions["ink"],
 ): LessonNode {
   const elements = applyChange([], change, "tutor");
   return n(
@@ -255,7 +257,11 @@ function boardFigure(
         n(
           "div",
           { class: "lesson-figure-body", tabindex: "0" },
-          { children: [boardSvg(elements, { uid, title: alt })] },
+          {
+            children: [
+              boardSvg(elements, { uid, title: alt, ...(ink ? { ink } : {}) }),
+            ],
+          },
         ),
         n("figcaption", {}, rich(caption || alt)),
         boardTextVersion(elements),
@@ -541,7 +547,9 @@ export function photoFigure(
           n("img", {
             class: "lesson-photo-img",
             src,
-            alt: block.alt,
+            // The brief's alt is written before the photo is found and can
+            // be wrong about it; the pick's description is of this image.
+            alt: picture.description?.trim() || block.alt,
             decoding: "async",
           }),
         ],
@@ -569,12 +577,42 @@ interface Place {
   block: number;
 }
 
+/**
+ * Gives the parts of a code panel and of a step-through figure stable names
+ * in the page, so a part can be found again by name whatever its classes are
+ * at the moment (the live class's drawing layer points at them):
+ * `data-line` on each code line (1-based, as the learner reads the numbers),
+ * `data-cell` on each cell of a step-through (1-based), and `data-frame` on
+ * the step-through figure itself (the step it shows, 1-based; `StepsView`
+ * keeps it current). Attributes only: nothing looks different.
+ */
+function nameParts(node: LessonNode): LessonNode {
+  const has = (n: LessonNode, name: string) =>
+    (n.attrs?.class ?? "").split(/\s+/).includes(name);
+  const walk = (parent: LessonNode) => {
+    let line = 0;
+    let cell = 0;
+    for (const child of parent.children ?? []) {
+      if (has(child, "lesson-line"))
+        child.attrs = { ...child.attrs, "data-line": String(++line) };
+      else if (has(child, "lesson-cell"))
+        child.attrs = { ...child.attrs, "data-cell": String(++cell) };
+      walk(child);
+    }
+  };
+  walk(node);
+  if (has(node, "lesson-steps"))
+    node.attrs = { ...node.attrs, "data-frame": "1" };
+  return node;
+}
+
 function blockNode(
   block: LessonBlock | PhotoBlock,
   at: Place,
   key: string,
   responses: Record<string, string>,
   pictureUrl?: PictureUrl,
+  boardInk?: BoardSvgOptions["ink"],
 ): LessonNode | undefined {
   const uid = `lesson-b-${at.section}-${at.block}`;
   switch (block.kind) {
@@ -613,10 +651,12 @@ function blockNode(
       ];
       if (block.caption) kids.push(n("figcaption", {}, rich(block.caption)));
       const lang = LANGUAGES.has(block.language) ? block.language : "text";
-      return n(
-        "figure",
-        { class: `lesson-figure lesson-code-figure language-${lang}` },
-        { children: kids },
+      return nameParts(
+        n(
+          "figure",
+          { class: `lesson-figure lesson-code-figure language-${lang}` },
+          { children: kids },
+        ),
       );
     }
     case "table": {
@@ -629,8 +669,14 @@ function blockNode(
               "tr",
               {},
               {
-                children: block.columns.map((c) =>
-                  n("th", { scope: "col" }, rich(c)),
+                // data-col, data-row: the cell's place, 1-based, so a part of
+                // the table can be found by name (the live class's marks).
+                children: block.columns.map((c, at) =>
+                  n(
+                    "th",
+                    { scope: "col", "data-col": String(at + 1) },
+                    rich(c),
+                  ),
                 ),
               },
             ),
@@ -641,11 +687,19 @@ function blockNode(
         "tbody",
         {},
         {
-          children: block.rows.map((row) =>
+          children: block.rows.map((row, r) =>
             n(
               "tr",
-              {},
-              { children: row.map((cell) => n("td", {}, rich(cell))) },
+              { "data-row": String(r + 1) },
+              {
+                children: row.map((cell, c) =>
+                  n(
+                    "td",
+                    { "data-row": String(r + 1), "data-col": String(c + 1) },
+                    rich(cell),
+                  ),
+                ),
+              },
             ),
           ),
         },
@@ -669,7 +723,7 @@ function blockNode(
       );
     }
     case "board":
-      return boardFigure(block.alt, block.caption, block.change, uid);
+      return boardFigure(block.alt, block.caption, block.change, uid, boardInk);
     case "svg":
       return svgFigure(block, uid);
     case "diagram": {
@@ -687,8 +741,10 @@ function blockNode(
         uid,
       );
     }
-    case "steps":
-      return stepsFigure(block, at, uid);
+    case "steps": {
+      const figure = stepsFigure(block, at, uid);
+      return figure ? nameParts(figure) : undefined;
+    }
     case "predict":
       return predictNode(block, at, responses[key]);
     case "recall":
@@ -848,7 +904,7 @@ class StepsView {
   private readonly next: Element | null;
 
   constructor(
-    figure: Element,
+    private readonly figure: Element,
     private readonly steps: PreparedSteps,
   ) {
     const all = (selector: string) => [...figure.querySelectorAll(selector)];
@@ -865,6 +921,8 @@ class StepsView {
   go(to: number) {
     const last = this.steps.frames.length - 1;
     this.frame = Math.max(0, Math.min(last, to));
+    // The step on show, by name (see `nameParts`).
+    this.figure.setAttribute("data-frame", String(this.frame + 1));
     const frame = this.steps.frames[this.frame];
     this.lines.forEach((line, i) => {
       const current = i + 1 === frame.line;
@@ -1102,6 +1160,10 @@ export function mountBlocks(
     uid: string;
     /** Finds the object URL of a stored picture by its id. */
     pictureUrl?: PictureUrl;
+    /** Opt-in: draws a board block's elements through this instead of as
+     * plain SVG (the live class's scratch board, written by the tutor's
+     * hand: src/board-ink.ts). */
+    boardInk?: BoardSvgOptions["ink"];
   },
 ): MountedBlocks {
   const actions = new Map<Element, LessonNode>();
@@ -1114,6 +1176,7 @@ export function mountBlocks(
       lessonBlockKey(options.uid, i),
       {},
       options.pictureUrl,
+      options.boardInk,
     ),
   );
   for (const tree of trees) if (tree) assertSafeTree(tree);

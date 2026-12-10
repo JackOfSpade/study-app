@@ -7,6 +7,8 @@ import { decode, load, save } from "../src/persistence";
 import { createRecord } from "./helpers/record";
 
 const r: Roadmap = JSON.parse(readFileSync("public/curriculum.json", "utf8"));
+// The tiny save-serial marker shares localStorage; these count the save itself.
+const KEY = "study-save-v1";
 test("a failed older durable write cannot overwrite a newer successful local checkpoint", async () => {
   const writes: IDBTransaction[] = [],
     values = new Map<string, string>();
@@ -64,17 +66,17 @@ test("a failed older durable write cannot overwrite a newer successful local che
   const older = save(g);
   await settle();
   assert.equal(writes.length, 1);
-  assert.equal(values.size, 0);
+  assert.equal(values.has(KEY), false);
   e.workspace = "Synthetic newest human draft";
   const newest = save(g);
-  assert.equal(values.size, 1);
+  assert.equal(values.has(KEY), true);
   writes[0].onabort?.call(writes[0], new Event("abort"));
   await older;
   await settle();
   assert.equal(writes.length, 2);
   writes[1].onabort?.call(writes[1], new Event("abort"));
   await newest;
-  const local = JSON.parse([...values.values()][0]);
+  const local = JSON.parse(values.get(KEY)!);
   assert.ok(
     decode(local.data).encounters[e.id].workspace ===
       "Synthetic newest human draft",

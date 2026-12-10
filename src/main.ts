@@ -10,6 +10,7 @@ import {
   presentMessages,
   presentProblem,
   releaseRetiredChatRequests,
+  resumableGeneration,
   retryTutorRequest,
   seedGapPractice,
   send,
@@ -64,6 +65,10 @@ import {
   recover,
   rejectedCopy,
   save,
+  SAVE_SERIAL_KEY,
+  SAVED_ELSEWHERE,
+  savedElsewhere,
+  saveFailureNotice,
 } from "./persistence";
 import { durableLogStorage, RunLogs } from "./run-logs";
 import { watchStudyEvents } from "./study-events";
@@ -83,13 +88,37 @@ import "./lesson.css";
 import "./classroom.css";
 import { createClassroom, validateDeck } from "./classroom";
 import { createClassroomStore } from "./classroom-store";
+import {
+  createLiveClass,
+  LIVE_CLASSES_UNREAD,
+  liveClassStatus,
+  opensAsLive,
+} from "./live-class";
+import { validateStoredPlan } from "./live-prepare";
 import { classroomTopics, contractTopic } from "./classroom-triage";
 import { buildAttemptRecord } from "./attempt-record";
 import { createCheatSheets } from "./cheat-sheet";
 import { cheatSheetHtml } from "./cheat-sheet-view";
 import "./cheat-sheet.css";
-import { contractTopicKey, nextLessonDecision } from "./learning-flow";
-import { createPathPlanner } from "./path-planner";
+import {
+  contractTopicKey,
+  createTopicClasses,
+  homeClassDue,
+  latestClass,
+  latestFailureAt,
+  laterClassDue,
+  nextLessonDecision,
+  readFailureCode,
+  readTopicClass,
+  startNextStep,
+  startNextUnread,
+  type TopicClass,
+} from "./learning-flow";
+import {
+  createClassPlanGate,
+  createPathPlanner,
+  pendingAttemptTopic,
+} from "./path-planner";
 import {
   currentPathStep,
   enableLearningPath,
@@ -98,7 +127,7 @@ import {
 } from "./learning-path";
 import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
 import { createIntake } from "./classroom-intake";
-import { createKnowBlocks } from "./classroom-intake-view";
+import { createKnowBlocks, intakeDialogState } from "./classroom-intake-view";
 import { topicQuestion } from "./topic-questions";
 import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
@@ -113,9 +142,16 @@ import {
   dialogueStatus,
   provenanceText,
   speakerLabel,
+  submitComposer,
 } from "./terminal-panels";
+import { tsTrackChanged, type LectureDue } from "./learning-home";
 import { settleRequest } from "./terminal-request";
 import { emptyRecord } from "./record";
+import { installTracedGlyphs } from "./hand/trace-glyphs";
+
+// The tutor's hand writes any character its tables lack by tracing it from
+// the page's font; set once, before anything is written.
+installTracedGlyphs();
 
 const app = $("#app");
 /** The build the app server is serving right now, for bug reports. */
@@ -271,18 +307,17 @@ syncDisplayScale();
 // ---- Saving ----------------------------------------------------------------
 
 let saveToken = 0;
-async function persist() {
+async function persist(options?: { replace?: boolean }) {
   // A placeholder record must never overwrite a checkpoint that failed to load
   // or recover. Only a validated, explicitly imported backup releases this guard.
   if (saveRecoveryError) return false;
   const token = ++saveToken;
   try {
-    await save(studyRecord);
+    await save(studyRecord, options);
     if (token === saveToken) saveError = "";
     return true;
   } catch (err) {
-    if (token === saveToken)
-      saveError = `Save failed: ${String(err)}. Your result is still in this tab. Retry saving before leaving.`;
+    if (token === saveToken) saveError = saveFailureNotice(err);
     return false;
   }
 }
@@ -344,6 +379,9 @@ function resumeInterruptedWork() {
     if (job) settleTerminalRequest(retryTutorRequest(g, e, job.id, roadmap), e);
   }
   lessons.resume(g, roadmap);
+  // A question whose generation was cut off goes again as the same request.
+  const cut = resumableGeneration(g, lastQuestion);
+  if (cut) void prepareQuestion(cut);
   void persist();
 }
 /** Cut-off work found while the relay is already reachable: no reconnect
@@ -358,7 +396,8 @@ function hasResumableWork() {
     Object.values(studyRecord.encounters).some(
       (e) => !!resumableTutorRequest(e),
     ) ||
-    lessons.resumable(studyRecord)
+    lessons.resumable(studyRecord) ||
+    !!resumableGeneration(studyRecord, lastQuestion)
   );
 }
 function scheduleResume() {
@@ -524,7 +563,13 @@ const renderInspector = createInspector({
     return roadmap;
   },
   async refreshRoadmap() {
-    roadmap = composeRoadmap(bundledRoadmap, studyRecord.study.learner);
+    const next = composeRoadmap(bundledRoadmap, studyRecord.study.learner);
+    const trackChanged = tsTrackChanged(roadmap, next);
+    roadmap = next;
+    // Views built at start-up hold the old track set; start over from the
+    // saved record, as a restored backup does. An adoption that could not be
+    // saved stays in this tab, where its export is still offered.
+    if (trackChanged && (await persist())) location.reload();
   },
   persist,
   persistOrThrow,
@@ -627,7 +672,9 @@ async function restoreBackup(file: File) {
     resumeQuestions();
     syncDisplayScale();
     syncTutorVoice();
-    if (!(await persist())) {
+    // The one deliberate overwrite: written even from a tab that is older
+    // than another tab's save.
+    if (!(await persist({ replace: true }))) {
       const message = `Import opened in this tab but could not be saved. Export a full backup before leaving, then retry the import when storage works. ${saveError}`;
       setText("#import-status", message);
       setText("#save-recovery-status", message);
@@ -648,7 +695,10 @@ async function restoreBackup(file: File) {
 
 // ---- The workspace ---------------------------------------------------------
 
-const classroomStore = createClassroomStore({ validateDeck });
+const classroomStore = createClassroomStore({
+  validateDeck,
+  validatePlan: validateStoredPlan,
+});
 // ---- Cheat sheets (docs/LEARNING_PATH.md, "Cheat sheets") -------------------
 const cheatSheets = createCheatSheets({
   request: bridgeRequest,
@@ -682,7 +732,11 @@ const intake = createIntake({
 const planner = createPathPlanner({
   request: bridgeRequest,
   capabilities: () => status().capabilities,
-  store: classroomStore,
+  // Every lecture of a topic's live class, so the route sees a topic still
+  // being taught as one in progress.
+  store: Object.assign(Object.create(classroomStore) as typeof classroomStore, {
+    liveLectures: (key: string) => classroomStore.loadLectures(key),
+  }),
   roadmap: () => roadmap,
   learner: () => studyRecord.study.learner,
   notes: () => intake.notes(),
@@ -692,19 +746,61 @@ const planner = createPathPlanner({
   log: logEvent,
 });
 /** The topic in progress, which a new route keeps first: the topic of an
- * unfinished question, else the current topic when its class has started. */
+ * unfinished question, else the current topic when its class has started
+ * (any of its lectures: a topic with lectures still to come stays first). */
 async function pinnedTopic(): Promise<string | undefined> {
   const learner = studyRecord.study.learner;
   if (!learner) return undefined;
-  const pending = learner.attempts.find((a) => a.status === "in-progress");
-  if (pending) return contractTopicKey(pending.contract);
+  const pending = pendingAttemptTopic(learner);
+  if (pending) return pending;
   const step = currentPathStep(roadmap, learner);
   if (step?.kind !== "topic") return undefined;
   try {
-    return (await classroomStore.deck(step.key)) ? step.key : undefined;
+    return (await classroomStore.deck(step.key)) ||
+      (await classroomStore.loadLectures(step.key)).length
+      ? step.key
+      : undefined;
   } catch {
     return undefined;
   }
+}
+/** The current topic's class still to take, for the home's "class N": the
+ * home renders synchronously, so it is read here after a class finishes or
+ * closes, after a save, and at start. */
+let homeLecture: LectureDue | undefined;
+/** Each topic's class as last read (its scripted class and its lectures,
+ * as the next-step decision reads them), by key, for the hand-offs that must
+ * answer at once ("Take the question now") and the home's "class N". */
+const topicClasses = createTopicClasses();
+/** Reads a topic's class as `learnFirstCheck` does, and keeps it. */
+async function readClassOf(key: string) {
+  const record = topicClasses.begin(key);
+  const read = await readTopicClass(
+    async () => liveClassStatus(key, await classroomStore.loadLectures(key)),
+    () => classroomStore.deck(key),
+  );
+  if (read.ok) record(read.cls);
+  return read;
+}
+let homeLectureSeq = 0;
+/** Re-reads the current topic's class for the home, and `also` (a topic
+ * whose class just finished, which may no longer be the current one). */
+async function refreshHomeLecture(also?: string): Promise<void> {
+  const mine = ++homeLectureSeq;
+  const learner = studyRecord.study.learner;
+  const step = learner ? currentPathStep(roadmap, learner) : undefined;
+  let next: LectureDue | undefined;
+  if (also && (step?.kind !== "topic" || step.key !== also))
+    void readClassOf(also);
+  if (step?.kind === "topic") {
+    const read = await readClassOf(step.key);
+    // A failed read shows the plain line, never blocks.
+    next = read.ok ? homeClassDue(step.key, read.cls) : undefined;
+  }
+  if (mine !== homeLectureSeq) return;
+  const changed = next?.key !== homeLecture?.key || next?.n !== homeLecture?.n;
+  homeLecture = next;
+  if (changed) studySession.render();
 }
 /** What the record looked like at the last plan request: a save that changes
  * it (a test or recheck result) asks for a new plan. */
@@ -723,6 +819,9 @@ function replanAfterSave() {
   if (!first && studyRecord.study.learner?.learningPath?.route)
     void planner.request("result");
 }
+/** True while the profile update after a lecture with more of its topic to
+ * follow runs (the class-plan gate's `quiet`, set once the gate exists). */
+let lectureQuiet: (key: string) => boolean = () => false;
 /** Topic notes whose profile the planner has seen, by key: profileAt. */
 const plannedNotes = new Map<string, string>();
 function replanAfterNote() {
@@ -730,7 +829,10 @@ function replanAfterNote() {
   for (const [key, note] of Object.entries(intake.notes())) {
     if (note.state !== "ready" || !note.profileAt) continue;
     if (plannedNotes.get(key) === note.profileAt) continue;
-    if (plannedNotes.has(key) || plannedNotesLoaded) changed = true;
+    // A profile rewritten after a lecture with more of its topic to follow
+    // is seen, but plans nothing: the route is planned after the last one.
+    if ((plannedNotes.has(key) || plannedNotesLoaded) && !lectureQuiet(key))
+      changed = true;
     plannedNotes.set(key, note.profileAt);
   }
   plannedNotesLoaded = true;
@@ -804,14 +906,12 @@ const topicByKey = (key: string) =>
 function refreshKnow() {
   studySession.render();
   if (pendingIntake) {
-    const note = intake.note(pendingIntake);
     // Stay open while the note is read, failed, or the tutor asks a follow-up;
-    // without the reading capability a saved note is enough.
-    const settled =
-      !!note &&
-      (!intake.canRead() ||
-        (note.state === "ready" && !!note.profile && !note.profile.followUp));
-    if (!settled) {
+    // without the reading capability a saved note is enough. The update
+    // dialog opens on a note already read, so it closes only after a send.
+    const state = pendingIntakeState();
+    if (!state.close) {
+      $("#rate-topics-close").hidden = !state.closable;
       // Keep the know block current while the learner writes.
       const list = document.querySelector<HTMLElement>("#rate-topics-list");
       const topic = topicByKey(pendingIntake);
@@ -833,6 +933,15 @@ function refreshKnow() {
  * Start next) or only closes (opened from the home's "Update what you know
  * about this topic"). */
 let intakeContinues = true;
+/** Whether the learner has sent anything from the dialog since it opened. */
+let intakeSubmitted = false;
+const pendingIntakeState = () =>
+  intakeDialogState({
+    note: pendingIntake ? intake.note(pendingIntake) : undefined,
+    canRead: intake.canRead(),
+    continues: intakeContinues,
+    submitted: intakeSubmitted,
+  });
 const know = createKnowBlocks(
   {
     notes: () => intake.notes(),
@@ -840,15 +949,22 @@ const know = createKnowBlocks(
     canRead: () => intake.canRead(),
     submit: (key, text) => {
       const topic = topicByKey(key);
+      intakeSubmitted = true;
       if (topic) void intake.submit(topic, text);
     },
-    retry: (key) => void intake.retry(key),
+    retry: (key) => {
+      intakeSubmitted = true;
+      void intake.retry(key);
+    },
+    // Skipping the follow-up (no text) counts as an answer sent.
     answer: (key, text) => {
       const topic = topicByKey(key);
+      intakeSubmitted = true;
       if (topic) void intake.answer(topic, text);
     },
     markNew: (key) => {
       const topic = topicByKey(key);
+      intakeSubmitted = true;
       if (topic) void intake.submit(topic, NEW_TO_TOPIC);
     },
   },
@@ -888,6 +1004,7 @@ const studySession = installStudySession({
     const saved = await persist();
     prefetchCheatSheets();
     if (saved) replanAfterSave();
+    void refreshHomeLecture();
     return saved;
   },
   saveError: () => saveError,
@@ -898,6 +1015,7 @@ const studySession = installStudySession({
     studyRecord.lastStudyEncounter = e.id;
   },
   openTerminal: openStudyTerminal,
+  questionDiscarded: (e) => drawComposer.discard(e),
   prepareQuestion,
   resumeQuestions,
   log: logEvent,
@@ -910,6 +1028,7 @@ const studySession = installStudySession({
     if (topic) openIntakeDialog(topic, false);
   },
   planStatus: () => planner.status(),
+  lectureDue: () => homeLecture,
 });
 
 // ---- Classroom and self-rating -----------------------------------------------
@@ -919,14 +1038,41 @@ await planner.load();
 replanAfterNote();
 plannedSignature = learnerSignature();
 const classroomSlot = $("#study-classroom-slot");
-const classroom = createClassroom({
+/** A finished class plans the route once: through the "note" plan when its
+ * profile update lands, else through the "class" plan. */
+const classPlan = createClassPlanGate({
+  afterClass: (
+    _key: string,
+    topic: ClassroomTopic,
+    result: Parameters<typeof intake.afterClass>[1],
+  ) => intake.afterClass(topic, result),
+  profileAt: (key) => intake.note(key)?.profileAt,
+  // A lecture with more of its topic to follow refreshes the profile and
+  // plans nothing.
+  lastLecture: (_key, _topic, result) => result.lastPart !== false,
+  plan: () => {
+    if (studyRecord.study.learner?.learningPath?.route)
+      void planner.request("class");
+  },
+});
+lectureQuiet = (key) => classPlan.quiet(key);
+/** What both kinds of class are given: the scripted one (classroom.ts) and
+ * the live one (live-class.ts) share the page's slot, the store, the
+ * learner's note and the hand-off when a class ends. */
+const classHost = {
   container: classroomSlot,
   request: bridgeRequest,
-  capabilities: () => status().capabilities,
-  curriculum: (track) => roadmapTrack(roadmap, track as TrackId).curriculum,
+  curriculum: (track: string) =>
+    roadmapTrack(roadmap, track as TrackId).curriculum,
   store: classroomStore,
-  intake,
-  attemptRecord: (t) => attemptRecordFor(topicKey(t)),
+  intake: {
+    ...intake,
+    afterClass: (
+      topic: ClassroomTopic,
+      result: Parameters<typeof intake.afterClass>[1],
+    ) => classPlan.afterClass(topicKey(topic), topic, result),
+  },
+  attemptRecord: (t: ClassroomTopic) => attemptRecordFor(topicKey(t)),
   voiceChoice: () => voiceChoice(studyRecord.settings.tutorVoice),
   learnerStyle: () => planner.learnerStyle(),
   pathTopics: () => {
@@ -942,7 +1088,7 @@ const classroom = createClassroom({
           ] ?? s.key,
       }));
   },
-  onDetours: (from, detours) => {
+  onDetours: (from: string, detours: { topic: string; skill: string }[]) => {
     void recheckFadedTopics(from, detours);
     void replanAfterDetours(detours);
   },
@@ -953,25 +1099,110 @@ const classroom = createClassroom({
     classroomSlot.hidden = true;
     delete $("#study-workspace").dataset.lesson;
     studySession.render();
+    void refreshHomeLecture();
   },
-  onFinished: () => {
+  onFinished: (
+    topic: ClassroomTopic,
+    lecture?: { n: number; last: boolean },
+  ) => {
+    // Known at once, before the finish is saved and read back.
+    topicClasses.finished(topicKey(topic), lecture);
     studySession.render();
-    if (studyRecord.study.learner?.learningPath?.route)
-      void planner.request("class");
+    classPlan.finished(topicKey(topic), lecture?.last !== false);
+    void refreshHomeLecture(topicKey(topic));
   },
-  takeQuestion: (_topic) => {
+};
+/** The live class is offered when Claude is connected through the CLI and
+ * the relay can write a lesson plan (a relay started before the live class
+ * existed does not list it and keeps the scripted class). */
+const liveClassOffered = () =>
+  status().mode === "claude-cli" &&
+  status().capabilities.includes("class-plan");
+/** Topics whose live class could not start and whose slide class the
+ * learner chose instead. For this page only: a class that cannot be
+ * prepared or joined must never leave a topic with no class at all. (A real
+ * class has run against the Claude CLI, on 2026-12-09 with the voice off;
+ * see docs/LIVE_TUTOR_PLAN.md.) */
+const slidesOnly = new Set<string>();
+/** "Take the question now" on a finished scripted class: the class closes
+ * and the topic's question opens; a reason comes back when it cannot. */
+const takeClassQuestion = (topic: ClassroomTopic) => {
+  // The topic's question comes after its last class, from either kind of
+  // class: with a later class known to be due (read as Start next reads it,
+  // the slide class included), Start next takes the learner there instead.
+  if (laterClassDue(topicClasses.get(topicKey(topic))))
+    return "Your next class on this topic comes first. Press Start next to take it.";
+  classroom.close();
+  return studySession.startQuestion();
+};
+const liveClass = createLiveClass({
+  ...classHost,
+  canPrepare: liveClassOffered,
+  // The tutor can have a new slide made mid-class only when the relay makes
+  // them (a relay started before slides existed does not list the call).
+  slides: () => status().capabilities.includes("class-exhibit"),
+  // The live class offers its question only after the topic's last lecture
+  // (live-class.ts, `moreToCome`), so it needs no cached gate here: one read
+  // before that finish was saved would refuse it.
+  takeQuestion: () => {
     classroom.close();
     return studySession.startQuestion();
   },
+  slideClass: (topic, ask) => {
+    // Chosen on a failed live class: the topic stays with slides. Reached
+    // because no live class can be written now: nothing to remember.
+    if (liveClassOffered()) slidesOnly.add(topicKey(topic));
+    classroomSlot.hidden = false;
+    $("#study-workspace").dataset.lesson = "open";
+    void classroom.open(
+      topic,
+      ask.rating,
+      ask.failedAt === undefined ? undefined : { failedAt: ask.failedAt },
+    );
+  },
 });
+const classroom = createClassroom({
+  ...classHost,
+  capabilities: () => status().capabilities,
+  // Every class that is about to be written is a live class when the relay
+  // offers one. A class already stored as slides still opens here: it is the
+  // learner's record.
+  // A topic taught in several live classes has its newest one replaced
+  // (live-class.ts, `fresh`); its earlier ones stay as they are.
+  newClass: (topic, ask) => {
+    if (!liveClassOffered() || slidesOnly.has(topicKey(topic))) return false;
+    void liveClass.open(topic, {
+      ...ask,
+      fresh: true,
+      // "Regenerate class" on a stored slide class, then Cancel: back to
+      // the slide class they were in, as it is.
+      ...(ask.previous
+        ? {
+            onCancelled: () =>
+              void classroom.open(topic, ask.rating, { asStored: true }),
+          }
+        : {}),
+    });
+    return true;
+  },
+  takeQuestion: takeClassQuestion,
+});
+const classOpen = () => classroom.isOpen() || liveClass.isOpen();
 // The lesson surface and the classroom never show together, and a question
 // opening (which closes the lesson surface) closes the classroom too.
 const closeLesson = lessonSurface.close.bind(lessonSurface);
 lessonSurface.close = () => {
   if (classroom.isOpen()) classroom.close();
+  if (liveClass.isOpen()) liveClass.close();
   closeLesson();
 };
-async function openClass(topic: ClassroomTopic, rating?: Rating) {
+/** `failedAt` is given only when the learning path sends the learner to be
+ * taught again after a failure; a class the learner opens has none. */
+async function openClass(
+  topic: ClassroomTopic,
+  rating?: Rating,
+  failedAt?: number,
+) {
   if (workspaceQuestion(studyRecord)) {
     setText(
       "#study-message",
@@ -983,16 +1214,80 @@ async function openClass(topic: ClassroomTopic, rating?: Rating) {
   $<HTMLDialogElement>("#rate-topics").close();
   classroomSlot.hidden = false;
   $("#study-workspace").dataset.lesson = "open";
-  await classroom.open(topic, rating);
+  // A topic that already has a live class opens it: its recording when it is
+  // finished (no relay needed), the class itself when it can go on, and the
+  // topic's next class when one of several has been taken.
+  // A failed read is never taken for "no classes": the class that would be
+  // written next could replace a stored one. Nothing opens; the learner is
+  // asked to try again.
+  const key = topicKey(topic);
+  const record = topicClasses.begin(key);
+  let lectures: Awaited<ReturnType<typeof classroomStore.loadLectures>>;
+  try {
+    lectures = await classroomStore.loadLectures(key);
+  } catch (error) {
+    logEvent("live-series-read-failed", {
+      code: readFailureCode(error),
+      at: "openClass",
+    });
+    classroomSlot.hidden = true;
+    delete $("#study-workspace").dataset.lesson;
+    setText("#study-message", LIVE_CLASSES_UNREAD);
+    return;
+  }
+  try {
+    record(
+      latestClass(
+        await classroomStore.deck(key),
+        liveClassStatus(key, lectures),
+      ),
+    );
+  } catch (error) {
+    // The scripted class could not be read either: the same rule.
+    logEvent("live-series-read-failed", {
+      code: readFailureCode(error),
+      at: "openClass",
+    });
+    classroomSlot.hidden = true;
+    delete $("#study-workspace").dataset.lesson;
+    setText("#study-message", LIVE_CLASSES_UNREAD);
+    return;
+  }
+  clearUnreadMessage();
+  if (
+    opensAsLive(
+      lectures,
+      liveClassOffered() && !slidesOnly.has(topicKey(topic)),
+    )
+  ) {
+    classroom.release();
+    await liveClass.open(topic, {
+      ...(rating !== undefined ? { rating } : {}),
+      ...(failedAt === undefined ? {} : { failedAt }),
+    });
+    return;
+  }
+  // Otherwise the scripted class decides, as it always has: a stored class
+  // opens in its player, the topic's note is asked for first, and a class
+  // that has to be written goes to the live class through `newClass`.
+  liveClass.release();
+  await classroom.open(
+    topic,
+    rating,
+    failedAt === undefined ? undefined : { failedAt },
+  );
 }
 know.bind($("#rate-topics-list"));
 $("#rate-topics-close").onclick = () => {
-  if (!intakeContinues) $<HTMLDialogElement>("#rate-topics").close();
+  if (pendingIntakeState().closable)
+    $<HTMLDialogElement>("#rate-topics").close();
 };
 // A topic's note is part of starting it: the dialog Start next opened cannot
-// be dismissed, and nothing else starts until the note is read.
+// be dismissed, and nothing else starts until the note is read. A reading
+// that failed is the exception: the note is saved, so the learner may leave
+// and the next Start next goes on from it.
 $<HTMLDialogElement>("#rate-topics").addEventListener("cancel", (e) => {
-  if (intakeContinues && pendingIntake) e.preventDefault();
+  if (pendingIntake && !pendingIntakeState().closable) e.preventDefault();
 });
 $<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
   // The event is asynchronous: a newer intake may have reopened the dialog.
@@ -1004,9 +1299,10 @@ const NEW_TO_TOPIC = "I'm new to this topic.";
 function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const key = topicKey(topic);
   intakeContinues = continues;
-  $("#rate-topics-close").hidden = continues;
+  intakeSubmitted = false;
   pendingIntake = key;
   pendingIntakeTopic = topic;
+  $("#rate-topics-close").hidden = !pendingIntakeState().closable;
   const question = topicQuestion(key, topic.name);
   setText("#rate-topics-title", question.ask);
   setText("#rate-topics-detail", question.detail);
@@ -1015,9 +1311,18 @@ function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const dialog = $<HTMLDialogElement>("#rate-topics");
   if (!dialog.open) dialog.showModal();
 }
+/** Clears the "could not be read" line once the classes were read. */
+function clearUnreadMessage() {
+  if ($("#study-message").textContent === LIVE_CLASSES_UNREAD)
+    setText("#study-message", "");
+}
 /** Asked before a new question starts: with the path on, the next contract
  * is met by intake, a class, or straight by its question. */
 async function learnFirstCheck(): Promise<boolean> {
+  // The status read at load may be stale: on the home nothing re-reads it,
+  // and a "not connected" left from then would skip the note's reading and
+  // the class and start a question instead.
+  if (status().mode !== "claude-cli") await checkBridge();
   let contract;
   try {
     contract = eligibleContract(roadmap, studyRecord.study);
@@ -1041,30 +1346,63 @@ async function learnFirstCheck(): Promise<boolean> {
   const topic =
     contractTopic(roadmap, studyRecord.study, contract) ?? topicByKey(key);
   if (!topic) return false;
-  let deck;
-  try {
-    deck = await classroomStore.deck(key);
-  } catch {
-    deck = undefined;
-  }
+  // A live class whose last lecture is finished counts exactly as a
+  // finished scripted one; one with a lecture still to take keeps the
+  // learner in class.
+  const read = await readClassOf(key);
   const note = intake.note(key);
-  const decision = nextLessonDecision(
-    roadmap,
-    learner,
-    contract,
-    deck,
-    note?.profile,
-    !!note,
-  );
-  if (decision === "test") return false;
-  if (decision === "intake") {
+  const decide = (deck: TopicClass | undefined) =>
+    startNextStep(
+      nextLessonDecision(
+        roadmap,
+        learner,
+        contract,
+        deck,
+        note?.profile,
+        !!note,
+      ),
+      deck,
+      status().capabilities.includes("classroom"),
+    );
+  if (!read.ok)
+    logEvent("live-series-read-failed", { code: read.code, at: "startNext" });
+  // A failed read is never taken for "no class": only a step that holds
+  // whatever the classes are goes on (a test-out learner's question waits).
+  const step = read.ok ? decide(read.cls) : startNextUnread(decide);
+  if (step === "unread") {
+    setText("#study-message", LIVE_CLASSES_UNREAD);
+    return true;
+  }
+  clearUnreadMessage();
+  // Before a topic's first class, without the classroom the question opens
+  // as it always has (a class would only show "Connect Claude…").
+  if (step === "question") return false;
+  if (step === "intake") {
     openIntakeDialog(topic);
     return true;
   }
-  // Without the classroom a class only shows "Connect Claude…" forever.
-  if (!status().capabilities.includes("classroom")) return false;
-  void openClass(topic, classRatings[key]?.rating);
+  if (step === "unavailable") {
+    // A later class of the topic is due and Claude is not connected: the
+    // questions wait for it. The classroom's own plain card says so.
+    showClassUnavailable(topic);
+    return true;
+  }
+  void openClass(
+    topic,
+    classRatings[key]?.rating,
+    latestFailureAt(learner, key),
+  );
   return true;
+}
+/** The classroom's "Connect Claude to take a class." card, with Close: what
+ * the scripted class shows when it is opened without the classroom. */
+function showClassUnavailable(topic: ClassroomTopic) {
+  closeLesson();
+  $<HTMLDialogElement>("#rate-topics").close();
+  classroomSlot.hidden = false;
+  $("#study-workspace").dataset.lesson = "open";
+  liveClass.release();
+  void classroom.open(topic);
 }
 /** Show the workspace for the current record, or the recovery card while a
  * checkpoint that failed to load is still protected. */
@@ -1121,9 +1459,12 @@ mountBugReport({
       build,
       userAgent: navigator.userAgent,
       viewport: `${innerWidth}×${innerHeight} at ${devicePixelRatio}x`,
-      view: lessonSurface.isOpen()
-        ? "lesson"
-        : ($("#study-workspace").dataset.view ?? "question"),
+      // A class covers the workspace, whose own view value stays "map".
+      view: classOpen()
+        ? "classroom"
+        : lessonSurface.isOpen()
+          ? "lesson"
+          : ($("#study-workspace").dataset.view ?? "question"),
       terminalOpen: !!active,
       connection: `${status().mode}${status().reason ? ` (${status().reason})` : ""}: ${status().detail}`,
       saveError: saveError || undefined,
@@ -1162,6 +1503,7 @@ mountBugReport({
             draft: e.chatDraft || undefined,
           }
         : undefined,
+      classroom: liveClass.describe() ?? classroom.describe(),
       logs: runLogs.export(),
     };
   },
@@ -1637,31 +1979,41 @@ $("#chat-form").onsubmit = (ev) => {
   const input = $<HTMLTextAreaElement>("#chat-input"),
     text = input.value;
   const drawing = drawComposer.pending(e);
-  const empty = !text.trim() && !drawing;
-  if (empty || e.tutorRequests?.some((j) => j.state === "pending")) {
-    logEvent("terminal-message-blocked", {
-      reason: empty ? "empty" : "tutor-pending",
-    });
-    return;
-  }
+  // send() records the message synchronously, before its first await, or
+  // records nothing (no question yet, a refused drawing): then the words,
+  // their saved draft, the drawing and its editor all stay.
+  const sent = submitComposer({
+    e,
+    text,
+    hasDrawing: !!drawing,
+    send: () =>
+      startTerminalRequest(() =>
+        send(studyRecord, e, text, roadmap, false, drawing),
+      ),
+    log: logEvent,
+  });
+  if (!sent) return;
   input.value = "";
-  e.chatDraft = "";
-  logEvent("terminal-message", { chars: text.length });
-  const recorded = e.tutor.length;
-  startTerminalRequest(() =>
-    send(studyRecord, e, text, roadmap, false, drawing),
-  );
-  // send() records the message synchronously, before its first await. The
-  // drawing travels with the message and its draft is cleared with it; a
-  // refused drawing records nothing, so the draft and the editor stay.
-  if (e.tutor.length > recorded) drawComposer.discard(e);
+  // The drawing travelled with the message; its draft is cleared with it.
+  drawComposer.discard(e);
+  void persistNow();
 };
 
 // ---- Page lifecycle ---------------------------------------------------------
 
 window.addEventListener("blur", () => void persistNow());
-// A closing tab gets a full save: its synchronous local copy lands even when
-// the IndexedDB write cannot finish before the page goes away.
+// Another tab saved newer work: say so now, before more is done in this tab
+// that could not be saved from it.
+window.addEventListener("storage", (event) => {
+  if (event.key !== SAVE_SERIAL_KEY || saveRecoveryError || !savedElsewhere())
+    return;
+  saveError = saveFailureNotice(Error(SAVED_ELSEWHERE));
+  studySession.render();
+});
+// A closing tab gets a full save. Its synchronous localStorage copy lands
+// even when the IndexedDB write cannot finish before the page goes away, but
+// only while the save fits the browser's localStorage quota; past that the
+// IndexedDB write is the only copy.
 window.addEventListener("pagehide", () => {
   void persistNow();
   void lessons.flush();
@@ -1730,6 +2082,7 @@ Object.assign(window, {
   },
 });
 showStudy();
+void refreshHomeLecture();
 resumeQuestions();
 ui();
 requestAnimationFrame(tick);

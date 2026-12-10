@@ -40,6 +40,14 @@ export interface ListenConfig {
   hysteresisDb: number;
   /** Frames at the start that only teach the noise floor. */
   warmupFrames: number;
+  /** Live audio is handed out in pieces of about this length (`onChunk`). */
+  chunkMs: number;
+  /** The shorter end-of-speech silence, used once the recognised text has
+   * stopped changing (see `endOfSpeechWaitMs`). */
+  quickEndMs: number;
+  /** How long the recognised text must be unchanged before it counts as
+   * stable. */
+  stableMs: number;
 }
 
 export const LISTEN_DEFAULTS: Readonly<ListenConfig> = {
@@ -56,7 +64,39 @@ export const LISTEN_DEFAULTS: Readonly<ListenConfig> = {
   minDb: -50,
   hysteresisDb: 3,
   warmupFrames: 25,
+  chunkMs: 100,
+  quickEndMs: 700,
+  stableMs: 400,
 };
+
+/**
+ * How long a silence ends an utterance. Streaming recognition sends the text
+ * heard so far while the learner speaks; `stableForMs` is how long that text
+ * has been unchanged. Unchanged for `stableMs` (400 ms) means the recogniser
+ * has caught up with everything said, so a shorter silence (`quickEndMs`,
+ * 700 ms) is enough, but only when that text, trimmed, ends a sentence (. ?
+ * ! or their full-width forms): a learner who pauses to think mid-sentence
+ * keeps the full wait. With no text yet (`undefined` for `stableForMs`: the
+ * batch path, or nothing recognised so far, or an empty text) the full
+ * `endMs` (1200 ms) applies. `text` is the stable text; left out, only the
+ * stability is judged (the scripted class has no text).
+ */
+export function endOfSpeechWaitMs(
+  stableForMs: number | undefined,
+  config: Pick<
+    ListenConfig,
+    "endMs" | "quickEndMs" | "stableMs"
+  > = LISTEN_DEFAULTS,
+  text?: string,
+): number {
+  const ended = text === undefined || SENTENCE_END.test(text.trim());
+  return stableForMs !== undefined && stableForMs >= config.stableMs && ended
+    ? Math.min(config.quickEndMs, config.endMs)
+    : config.endMs;
+}
+
+/** Sentence punctuation, half- and full-width, at the end of a text. */
+const SENTENCE_END = /[.?!。？！．]$/;
 
 export type DetectorEvent =
   | { type: "start"; onsetFrames: number }
@@ -76,7 +116,7 @@ export function levelDb(samples: ArrayLike<number>): number {
 export function createDetector(overrides: Partial<ListenConfig> = {}) {
   const c: ListenConfig = { ...LISTEN_DEFAULTS, ...overrides };
   const frames = (ms: number) => Math.max(1, Math.round(ms / c.frameMs));
-  const endFrames = frames(c.endMs);
+  let endFrames = frames(c.endMs);
   const minFrames = frames(c.minMs);
   const maxFrames = frames(c.maxMs);
   let floor = -60;
@@ -113,6 +153,13 @@ export function createDetector(overrides: Partial<ListenConfig> = {}) {
       reset();
     },
     reset,
+    /** Changes how long a silence ends the utterance, from the next frame
+     * on (a silence already longer than this ends on its next frame). */
+    setEndMs(ms: number) {
+      endFrames = frames(ms);
+    },
+    /** Silent frames since the last speech frame of the current utterance. */
+    silentFrames: () => (state === "speaking" ? silent : 0),
     floor: () => floor,
     threshold,
     speaking: () => state === "speaking",
@@ -209,6 +256,29 @@ export interface ListenEvents {
   onShort(): void;
   /** Speech heard while muted: only to show a hint; nothing is kept. */
   onMutedSpeech(): void;
+  /**
+   * Optional: the utterance's audio while it is being spoken, at the
+   * listener's sample rate. The first call comes right after `onStart` and
+   * carries everything kept so far (the pre-roll and the onset); later calls
+   * carry about `chunkMs` each. Silence past `tailMs` is held back: it is
+   * handed out only if speech resumes, and dropped if the utterance ends, so
+   * the pieces add up to exactly the samples `onUtterance` then delivers.
+   * The last piece comes before `onUtterance`. After `onShort` no more
+   * pieces come and the ones already given belong to no utterance.
+   */
+  onChunk?(samples: Float32Array): void;
+}
+
+function joinFrames(frames: Float32Array[]): Float32Array {
+  let length = 0;
+  for (const f of frames) length += f.length;
+  const out = new Float32Array(length);
+  let at = 0;
+  for (const f of frames) {
+    out.set(f, at);
+    at += f.length;
+  }
+  return out;
 }
 
 /**
@@ -230,8 +300,36 @@ export function createListener(
   let ring: Float32Array[] = [];
   let utterance: Float32Array[] | undefined;
   let carry = new Float32Array(0);
+  // Live pieces (only when someone listens for them): frames not yet handed
+  // out, and silent frames past the tail that are waiting to see whether
+  // speech resumes.
+  const chunkFrames = Math.max(1, Math.round(c.chunkMs / c.frameMs));
+  let streaming = false;
+  let pending: Float32Array[] = [];
+  let held: Float32Array[] = [];
+  // Time is counted in frames, so the end-of-speech rule needs no clock.
+  let frameNo = 0;
+  let partial = "";
+  let partialAt = 0;
+
+  function handOut() {
+    if (!pending.length) return;
+    const samples = joinFrames(pending);
+    pending = [];
+    events.onChunk?.(samples);
+  }
+
+  /** Back to the state between utterances: no live pieces, the full wait. */
+  function clearLive() {
+    streaming = false;
+    pending = [];
+    held = [];
+    partial = "";
+    detector.setEndMs(c.endMs);
+  }
 
   function onFrame(frame: Float32Array) {
+    frameNo++;
     const db = levelDb(frame);
     // Muted audio is analysed for the hint and then dropped at once.
     if (!muted) {
@@ -241,24 +339,65 @@ export function createListener(
         if (ring.length > ringSize) ring.shift();
       }
     }
+    // The silence that ends this utterance depends on how long the
+    // recognised text has been unchanged, as of this frame.
+    if (utterance)
+      detector.setEndMs(
+        endOfSpeechWaitMs(
+          partial ? (frameNo - partialAt) * c.frameMs : undefined,
+          c,
+          partial,
+        ),
+      );
     const event = detector.frame(db);
-    if (!event) return;
+    if (!event) {
+      if (!utterance) return;
+      if (streaming) {
+        if (detector.silentFrames() > tailFrames) held.push(frame);
+        else {
+          // Speech resumed: the silence held back is part of the sentence.
+          if (held.length) {
+            pending.push(...held);
+            held = [];
+          }
+          pending.push(frame);
+          if (pending.length >= chunkFrames) handOut();
+        }
+      }
+      return;
+    }
     if (event.type === "muted-speech") {
       events.onMutedSpeech();
     } else if (event.type === "start") {
       // Everything since the onset, and the pre-roll before it.
       const keep = Math.min(ring.length, event.onsetFrames + preFrames);
-      utterance = ring.slice(ring.length - keep);
+      const begun = ring.slice(ring.length - keep);
+      utterance = begun;
       ring = [];
+      clearLive();
       events.onStart();
+      // The handler may have muted or reset this listener.
+      if (utterance !== begun || !events.onChunk) return;
+      streaming = true;
+      events.onChunk(joinFrames(begun));
     } else if (event.type === "short") {
       utterance = undefined;
       ring = [];
+      clearLive();
       events.onShort();
     } else if (event.type === "end") {
       const frames = utterance ?? [];
       utterance = undefined;
       ring = [];
+      if (streaming) {
+        // A forced end is cut on a speech frame, which belongs to the audio;
+        // otherwise this frame and the held ones are silence past the tail.
+        if (event.forced) pending.push(...held, frame);
+        streaming = false;
+        held = [];
+        handOut();
+      }
+      clearLive();
       const drop = Math.max(0, event.silentFrames - tailFrames);
       const kept = frames.slice(0, Math.max(1, frames.length - drop));
       const samples = new Float32Array(kept.length * frameSize);
@@ -297,6 +436,23 @@ export function createListener(
       // Nothing heard before muting is kept.
       ring = [];
       utterance = undefined;
+      clearLive();
+    },
+    /**
+     * The text recognised so far for the utterance being spoken (streaming
+     * recognition only). While it stays unchanged for `stableMs` and ends in
+     * sentence punctuation, the silence that ends the utterance is
+     * `quickEndMs` instead of `endMs`; a change puts the full wait back, and
+     * an empty text means no partial at all (the full wait). Ignored between
+     * utterances; never
+     * called on the batch path, where the wait stays `endMs`.
+     */
+    notePartial(text: string) {
+      if (!utterance) return;
+      const next = text.trim();
+      if (next === partial) return;
+      partial = next;
+      partialAt = frameNo;
     },
     /** Drops everything in flight (the class closed). */
     reset() {
@@ -304,6 +460,7 @@ export function createListener(
       ring = [];
       utterance = undefined;
       carry = new Float32Array(0);
+      clearLive();
     },
     detector,
   };
@@ -324,6 +481,16 @@ export function downsample(
     let sum = 0;
     for (let j = a; j < b && j < samples.length; j++) sum += samples[j];
     out[i] = sum / (b - a);
+  }
+  return out;
+}
+
+/** Samples as signed 16-bit PCM (the same scaling `encodeWav` uses). */
+export function encodePcm16(samples: Float32Array): Int16Array {
+  const out = new Int16Array(samples.length);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
   }
   return out;
 }

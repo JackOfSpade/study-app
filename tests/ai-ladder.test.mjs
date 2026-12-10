@@ -739,3 +739,35 @@ test("a resumed run ignores a null line in results.jsonl", async () => {
   });
   assert.equal(result.rows.length, 1);
 });
+
+test("a plan figure case keeps the plan's added paragraph when the current drawing rules replace the stored ones", async () => {
+  const { withCurrentPolicies, CURRENT_PAYLOAD_POLICIES, PLAN_NOTE_START } =
+    await import("../scripts/ai-ladder.mjs");
+  const rules = CURRENT_PAYLOAD_POLICIES["classroom-figure"].figurePolicy;
+  const note = `${PLAN_NOTE_START} that a tutor teaches. Give every labelled part an id.`;
+  const plan = withCurrentPolicies("classroom-figure", {
+    figurePolicy: `Old drawing rules. ${note}`,
+  });
+  assert.equal(plan.figurePolicy, `${rules} ${note}`);
+  const deck = withCurrentPolicies("classroom-figure", {
+    figurePolicy: "Old drawing rules.",
+  });
+  assert.equal(deck.figurePolicy, rules);
+});
+
+test("a classroom-picture case gets the current pick policy, as the picture route sends it", async () => {
+  const { withCurrentPolicies } = await import("../scripts/ai-ladder.mjs");
+  const { CLASSROOM_PICTURE_POLICY } =
+    await import("../scripts/lib/classroom-policy.mjs");
+  const fresh = withCurrentPolicies("classroom-picture", {
+    requestId: "p1",
+    picturePolicy: "Old pick rules: return {requestId, choice, description}.",
+    candidates: [],
+  });
+  assert.equal(fresh.picturePolicy, CLASSROOM_PICTURE_POLICY);
+  assert.equal(fresh.requestId, "p1");
+  assert.equal(
+    "picturePolicy" in withCurrentPolicies("classroom-picture", { a: 1 }),
+    false,
+  );
+});

@@ -1003,7 +1003,13 @@ export function reconcileRoadmap(
         before = fresh ? snapshot(l) : undefined;
       if (!job) {
         const version = l.version,
-          prepared = await prepareRoadmapExport(r, l, study.roadmapExport);
+          capturedAt = new Date().toISOString(),
+          prepared = await prepareRoadmapExport(
+            r,
+            l,
+            study.roadmapExport,
+            capturedAt,
+          );
         // Validates the upload before capturing a snapshot.
         await parseRoadmapDocument(candidate, r);
         if (
@@ -1014,6 +1020,16 @@ export function reconcileRoadmap(
           throw Error(
             "Local learner changed while preparing the review; retry a fresh snapshot",
           );
+        // A saved export an earlier build fingerprinted comes back with the
+        // same bytes and today's fingerprint (prepareRoadmapExport). Keep
+        // that, or the next route re-plan would mint a new revision and make
+        // this review stale although no learning changed.
+        if (
+          study.roadmapExport &&
+          prepared.hash === study.roadmapExport.hash &&
+          prepared.fingerprint !== study.roadmapExport.fingerprint
+        )
+          study.roadmapExport = prepared;
         const candidateHash = await sha256(candidate);
         if (candidateHash === prepared.hash) return;
         const activeAttempts = await captureActiveAttempts(g);
@@ -1069,6 +1085,7 @@ export function reconcileRoadmap(
           state: "pending",
           payload,
           requestHash: await sha256(JSON.stringify(payload)),
+          capturedAt,
         };
         (study.roadmapReconciliations ??= []).push(job);
       }
@@ -1089,8 +1106,7 @@ export function reconcileRoadmap(
           );
         if (
           l.version !== job.payload.localVersion ||
-          (await prepareRoadmapExport(r, l, study.roadmapExport)).hash !==
-            job.payload.localHash
+          !(await localExportMatches(r, l, study.roadmapExport, job))
         )
           throw Error(
             "Saved reconciliation is stale; prepare a fresh review without resubmitting this snapshot",
@@ -1147,6 +1163,27 @@ export function reconcileRoadmap(
 /** Synchronous publication after optimistic revalidation. Storage writes the
  * complete study record snapshot atomically; a storage failure leaves an explicit,
  * downloadable in-memory adoption rather than reverting later human work. */
+/**
+ * Whether the learner's export is still the one a saved review captured. An
+ * export that is not an exact reuse of the saved one stamps the date it was
+ * prepared, so on a later day the same learner state hashes differently; it
+ * is then prepared again as of the capture time before the review is called
+ * stale. A changed ledger, or a saved export downloaded since, still differs.
+ */
+async function localExportMatches(
+  r: Roadmap,
+  l: LearnerLedger,
+  cache: RoadmapExport | undefined,
+  job: RoadmapReconciliationJob,
+) {
+  if ((await prepareRoadmapExport(r, l, cache)).hash === job.payload.localHash)
+    return true;
+  return (
+    !!job.capturedAt &&
+    (await prepareRoadmapExport(r, l, cache, job.capturedAt)).hash ===
+      job.payload.localHash
+  );
+}
 export async function adoptReconciledRoadmap(
   g: StudyRecord,
   r: Roadmap,
@@ -1161,11 +1198,10 @@ export async function adoptReconciledRoadmap(
     throw Error(
       "A source-bound request is still pending; let it finish before adopting this review",
     );
-  const before = snapshot(l),
-    local = await prepareRoadmapExport(r, l, study.roadmapExport);
+  const before = snapshot(l);
   if (
-    local.hash !== job.payload.localHash ||
-    l.version !== job.payload.localVersion
+    l.version !== job.payload.localVersion ||
+    !(await localExportMatches(r, l, study.roadmapExport, job))
   )
     throw Error("This review is stale; reconcile the latest local state");
   await validateActiveAttemptWork(g, job);

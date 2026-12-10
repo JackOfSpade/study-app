@@ -4,6 +4,7 @@ import {
   START_NEXT_BUTTON,
   learningHomeHtml,
   type HomeView,
+  type LectureDue,
   type PlanStatus,
 } from "./learning-home";
 import type { StudyRecord, Roadmap } from "./model";
@@ -34,6 +35,8 @@ interface WorkspaceViewHost {
   onKnowTopic?(key: string): void;
   /** What the route planner is doing. */
   planStatus?(): PlanStatus;
+  /** The current topic's class still to take ("Next: … · class N"). */
+  lectureDue?(): LectureDue | undefined;
 }
 
 /** Study-only presentation and disclosure state; learning mutations stay in the model. */
@@ -116,9 +119,11 @@ export function createStudyWorkspaceView(
   });
 
   function renderHome(studyRecord: StudyRecord) {
+    const lectureDue = host?.lectureDue?.();
     let html = learningHomeHtml(studyRecord, roadmap, homeView, localDate(), {
       offerTsTrack: !!host?.onAddTsTrack,
       plan: host?.planStatus?.() ?? "idle",
+      ...(lectureDue ? { lectureDue } : {}),
     });
     // Without the TypeScript track there is no path to start, yet the learner
     // still studies: the start button stays beside the "Add" card.

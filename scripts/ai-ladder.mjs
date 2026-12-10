@@ -30,6 +30,7 @@ import {
 import { CHEAT_SHEET_POLICY } from "./lib/cheat-sheet-schema.mjs";
 import {
   CLASSROOM_FIGURE_POLICY,
+  CLASSROOM_PICTURE_POLICY,
   CLASSROOM_POLICY,
   CLASSROOM_TURN_POLICY,
   INTAKE_POLICY,
@@ -236,6 +237,7 @@ export const CURRENT_PAYLOAD_POLICIES = Object.freeze({
   classroom: { classroomPolicy: CLASSROOM_POLICY },
   "classroom-turn": { classroomPolicy: CLASSROOM_TURN_POLICY },
   "classroom-figure": { figurePolicy: CLASSROOM_FIGURE_POLICY },
+  "classroom-picture": { picturePolicy: CLASSROOM_PICTURE_POLICY },
   "topic-intake": { intakePolicy: INTAKE_POLICY },
   lesson: { lessonPolicy: LESSON_POLICY },
   "cheat-sheet": { cheatSheetPolicy: CHEAT_SHEET_POLICY },
@@ -249,8 +251,22 @@ export function withCurrentPolicies(operation, payload) {
   if (!current) return payload;
   const fresh = { ...payload };
   for (const [key, value] of Object.entries(current))
-    if (key in fresh) fresh[key] = value;
+    if (key in fresh) fresh[key] = keepPlanNote(payload[key], value);
   return fresh;
+}
+
+/** The paragraph a lesson plan's (or a slide's) figure request adds after the
+ * drawing rules (PLAN_FIGURE_NOTE in src/classroom-figures.ts). A case keeps
+ * it when the current rules replace the stored ones, so a plan figure is
+ * tested as a plan figure. */
+export const PLAN_NOTE_START = "This figure is an exhibit of a live class";
+
+function keepPlanNote(stored, current) {
+  if (typeof stored !== "string" || typeof current !== "string") return current;
+  const at = stored.indexOf(PLAN_NOTE_START);
+  return at < 0 || current.includes(PLAN_NOTE_START)
+    ? current
+    : `${current} ${stored.slice(at)}`;
 }
 
 function normalizeCase(item, fallbackId) {

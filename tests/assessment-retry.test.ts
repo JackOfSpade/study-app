@@ -469,3 +469,123 @@ test("a malformed externally resolved attempt settles for review instead of stay
   assert.equal(a.status, "review-required");
   assert.match(a.provenance, /Assessment unresolved/);
 });
+
+test("a refused grading tells diagnostics which rule refused it", async () => {
+  const { g, e, r } = fixture(),
+    settled: Record<string, unknown>[] = [];
+  watchStudyEvents((type, data) => {
+    if (type === "assessment-settled") settled.push(data);
+  });
+  const finding = {
+    objectiveId: "not-in-the-contract",
+    facet: "scope",
+    outcome: "unknown",
+    rationale: "x".repeat(400),
+    evidence: [],
+  };
+  let reply: () => Response = () =>
+    Response.json({
+      findings: [finding, finding],
+      visitOutcome: "unresolved",
+    });
+  const bridge = await connection(async () => reply());
+  try {
+    // Offline: captured for retry. Nothing was refused, so no reason.
+    await bridge.disconnect();
+    await assess(g, e, r);
+    assert.equal(settled.length, 1);
+    assert.ok(!("reason" in settled[0]));
+    await bridge.reconnect();
+    const a = g.study.assessments[0];
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.equal(a.status, "review-required");
+    assert.equal(settled.length, 2);
+    const reason = settled[1].reason;
+    assert.equal(typeof reason, "string");
+    // The app's own error, cut short: the rule, never the reply's text.
+    assert.match(String(reason), /^Error: \S/);
+    assert.ok(String(reason).length <= 200);
+    assert.ok(a.provenance.startsWith(`Assessment unresolved: ${reason}`));
+    assert.doesNotMatch(String(reason), /xxxx/);
+    // The retry that is accepted carries no reason.
+    reply = unresolved;
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.equal(a.status, "applied");
+    assert.equal(settled.length, 3);
+    assert.ok(!("reason" in settled[2]));
+  } finally {
+    watchStudyEvents(undefined);
+    await bridge.restore();
+  }
+});
+
+test("the retry of a reply the app refused tells the relay to ask again; resends that refused nothing do not", async () => {
+  const { g, e, r } = fixture(),
+    sent: {
+      payload: Record<string, unknown>;
+      attachments?: unknown;
+    }[] = [];
+  const finding = {
+    objectiveId: "not-in-the-contract",
+    facet: "scope",
+    outcome: "unknown",
+    rationale: "Synthetic",
+    evidence: [],
+  };
+  let mode: "lost" | "refuse" | "ok" = "lost";
+  const bridge = await connection(async (_url, init) => {
+    sent.push(JSON.parse(String(init?.body)));
+    if (mode === "lost") throw new TypeError("Failed to fetch");
+    return mode === "refuse"
+      ? Response.json({ findings: [finding], visitOutcome: "unresolved" })
+      : unresolved();
+  });
+  const counts = () => sent.map((body) => body.payload.refusedReplies ?? null);
+  const packets = () =>
+    sent.map(({ payload }) =>
+      JSON.stringify({ requestId: payload.requestId, packet: payload.packet }),
+    );
+  try {
+    // Cut off: nothing was refused, so the resend is the same request.
+    await assess(g, e, r);
+    const a = g.study.assessments[0],
+      frozen = a.request!.payloadJson;
+    assert.equal(a.resume, true);
+    mode = "refuse";
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.equal(a.status, "review-required");
+    assert.equal(a.resume, false);
+    assert.match(a.provenance, /Out-of-scope or malformed/);
+    assert.deepEqual(counts(), [null, null]);
+    // The learner's retry of the refused reply is marked, and the mark
+    // survives a save and reload.
+    const loaded = decode(encode(g)),
+      again = loaded.study.assessments[0];
+    await assess(
+      loaded,
+      loaded.encounters[e.id],
+      r,
+      again.evidenceCutoffSequence,
+      true,
+    );
+    assert.deepEqual(counts(), [null, null, 1]);
+    // Refused again: the next retry is told apart from that one too.
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.deepEqual(counts(), [null, null, 1, 1]);
+    // A retry cut off before any reply keeps its count, so it rejoins.
+    mode = "lost";
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.deepEqual(counts(), [null, null, 1, 1, 2, 2]);
+    // The frozen request itself never changes: same id, same packet.
+    assert.equal(a.request!.payloadJson, frozen);
+    assert.equal(new Set(packets()).size, 1);
+    assert.equal(packets()[0], frozen);
+    mode = "ok";
+    await assess(g, e, r, a.evidenceCutoffSequence, true);
+    assert.equal(a.status, "applied");
+    assert.equal(a.request, undefined);
+  } finally {
+    await bridge.restore();
+  }
+});

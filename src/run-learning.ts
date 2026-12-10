@@ -11,7 +11,9 @@ const RELEASED_REQUEST_FIELDS = ["curriculum", "progressContext"] as const;
  * the conversation copy made each one larger than the last, so a long
  * conversation grew the save by tens of kilobytes per message. What stays
  * identifies the request: its ids, mode, the learner's message, the draft
- * revision, the open part and the help policy it was sent under.
+ * revision, the open part and the help policy it was sent under. Its snapshot of the
+ * whiteboard goes too: it is checked only while the reply is applied, before
+ * the request settles, and the question keeps the board itself.
  */
 const RELEASED_TUTOR_FIELDS = [
   ...RELEASED_REQUEST_FIELDS,
@@ -24,6 +26,8 @@ const RELEASED_TUTOR_FIELDS = [
   "workspace",
   "submissions",
   "executions",
+  "board",
+  "drawingRequired",
 ] as const;
 /** What a settled request keeps of its topic-assessment context. */
 const KEPT_TOPIC_CONTEXT_FIELDS = new Set([

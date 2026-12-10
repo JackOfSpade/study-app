@@ -12,8 +12,11 @@ import {
   classroomPayload,
   classroomTurnPayload,
   createClassroom,
+  defaultMic,
   failedSinceClass,
   previousClassOf,
+  replayRecord,
+  resumeSlide,
   validateDeck,
 } from "../src/classroom";
 import type { AttemptRecord } from "../src/attempt-record";
@@ -996,6 +999,335 @@ test("a run superseded while its class is being recorded neither saves the class
     assert.deepEqual(cleaned, [], "other photos of the topic are left alone");
     assert.deepEqual(deleted, stored, "only this run's own photos are let go");
   } finally {
+    (globalThis as any).document = previous;
+  }
+});
+
+/** A classroom over one stored class, with the voice off so no microphone or
+ * audio is involved. */
+function stored(
+  record: Record<string, unknown>,
+  over: Record<string, any> = {},
+) {
+  const rows = new Map<string, any>([["dsa:queues", record]]);
+  const requests: any[] = [];
+  const logs: string[] = [];
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  const classroom = createClassroom({
+    container: container as any,
+    request: ((op: string, payload: any, options?: any) => {
+      requests.push({ op, payload });
+      return new Promise((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The request was aborted", "AbortError")),
+        );
+      });
+    }) as any,
+    capabilities: () => ["classroom"],
+    curriculum: () => "CURRICULUM",
+    store: {
+      deck: async (key: string) => rows.get(key),
+      putDeck: async (value: any) => void rows.set(value.key, value),
+      methodsTried: async () => [],
+      deletePicturesFor: async () => undefined,
+      loadPictures: async () => new Map(),
+    } as any,
+    intake: {
+      note: () => ({ state: "failed", conversation: [] }),
+      canRead: () => false,
+    } as any,
+    voice: { status: async () => ({ available: false }) } as any,
+    reducedMotion: () => true,
+    log: (type: string) => void logs.push(type),
+    onClose: () => {},
+    ...over,
+  } as any);
+  const wait = async (done: () => boolean = () => false) => {
+    for (let i = 0; i < 50 && !done(); i++)
+      await new Promise((r) => setTimeout(r, 0));
+  };
+  return {
+    rows,
+    requests,
+    logs,
+    classroom,
+    container,
+    wait,
+    press: (label: string) => {
+      const found = walk(container.children[0] as FakeEl).find(
+        (e) => e.textContent === label && e.listeners.click,
+      );
+      assert.ok(found, `a "${label}" button is shown`);
+      found.listeners.click();
+    },
+    restore: () => {
+      classroom.close();
+      (globalThis as any).document = previous;
+    },
+  };
+}
+
+const finishedClass = (over: Record<string, unknown> = {}) => ({
+  key: "dsa:queues",
+  topic,
+  requestId: "old",
+  state: "ready",
+  deck: validateDeck(deck()),
+  createdAt: "2026-12-01T09:00:00.000Z",
+  finishedAt: "2026-12-02T09:00:00.000Z",
+  slide: 3,
+  checks: { idea: "right" },
+  ...over,
+});
+
+test("a finished class opens at its start, and a replay of it where it was left", () => {
+  const done = finishedClass() as any;
+  assert.equal(resumeSlide(done), 0);
+  // Replayed part of the way: still finished, reopened where it was left.
+  assert.equal(resumeSlide({ ...done, slide: 1 }), 1);
+  // Never finished: its saved slide, kept inside the class.
+  const { finishedAt: _finishedAt, ...open } = done;
+  assert.equal(resumeSlide({ ...open, slide: 2 }), 2);
+  assert.equal(resumeSlide({ ...open, slide: 99 }), 3);
+});
+
+test("Replay and Start over keep a finished class finished, so the topic's question stays next", () => {
+  const done = finishedClass() as any;
+  const again = replayRecord(done);
+  assert.equal(again.slide, 0);
+  assert.deepEqual(again.checks, {});
+  assert.equal(again.finishedAt, "2026-12-02T09:00:00.000Z");
+  assert.equal(again.deck, done.deck);
+  // What Start next reads: a finished class leads to the question.
+  assert.equal(resumeSlide(again), 0);
+  assert.equal(done.slide, 3, "the stored record itself is not changed");
+});
+
+test("the path's own failure time makes open write a new class, once", async () => {
+  // No assisted or contradicted evidence: the attempt record names no failure.
+  const failedAt = Date.parse("2026-12-03T09:00:00.000Z");
+  const before = stored(finishedClass(), { attemptRecord: () => attempts() });
+  try {
+    void before.classroom.open(topic, undefined, { failedAt });
+    await before.wait(() => before.requests.length > 0);
+    assert.equal(before.requests.length, 1, "a new class is asked for");
+    assert.equal(before.requests[0].op, "classroom");
+    assert.equal(
+      before.requests[0].payload.previousClass.title,
+      "How a queue works",
+    );
+  } finally {
+    before.restore();
+  }
+  // The class written after that failure, not finished yet, is resumed.
+  const { finishedAt: _finishedAt, ...unfinished } = finishedClass({
+    createdAt: "2026-12-03T10:00:00.000Z",
+    slide: 1,
+  }) as any;
+  const after = stored(unfinished, { attemptRecord: () => attempts() });
+  try {
+    // The fake page cannot draw the class itself; it is on screen by then.
+    await after.classroom.open(topic, undefined, { failedAt }).catch(() => {});
+    assert.equal(after.requests.length, 0);
+    assert.equal(after.classroom.describe()?.stage, "class");
+  } finally {
+    after.restore();
+  }
+  // A class opened by hand (no reason given) is replayed as before.
+  const manual = stored(finishedClass(), { attemptRecord: () => attempts() });
+  try {
+    await manual.classroom.open(topic).catch(() => {});
+    assert.equal(manual.requests.length, 0);
+    assert.equal(manual.classroom.describe()?.stage, "class");
+  } finally {
+    manual.restore();
+  }
+});
+
+test("Cancel after the new class is saved opens the new class, not the one it replaced", async () => {
+  let draws = 0;
+  // The old class has no voice, so opening it again would draw and save one.
+  const run = stored(finishedClass(), {
+    attemptRecord: () =>
+      attempts({ lastFailureAt: "2026-12-03T09:00:00.000Z" }),
+    request: (async (op: string, payload: any) => {
+      run.requests.push({ op, payload });
+      return { requestId: payload.requestId, deck: deck() };
+    }) as any,
+    voice: {
+      status: async () => ({ available: true }),
+      // The draw made while the class is written fails; the one made when
+      // the class opens does not answer until the test lets it.
+      draw: () => {
+        draws++;
+        if (draws === 1) return Promise.reject(new Error("No voice."));
+        if (draws === 2) return new Promise(() => {});
+        return Promise.resolve({ voiceId: "late-voice", gender: "female" });
+      },
+    } as any,
+    mic: () => ({
+      start: async () => {},
+      stop() {},
+      setMuted() {},
+      setPlaying() {},
+      active: () => false,
+    }),
+  });
+  try {
+    void run.classroom.open(topic);
+    // The new class is saved and is opening: its voice is still being drawn.
+    await run.wait(() => draws === 2);
+    assert.equal(draws, 2);
+    const fresh = run.rows.get("dsa:queues");
+    assert.equal(fresh.state, "ready");
+    assert.equal(fresh.requestId, run.requests[0].payload.requestId);
+    run.press("Cancel");
+    await run.wait(() => draws === 3);
+    await run.wait();
+    const kept = run.rows.get("dsa:queues");
+    assert.equal(
+      kept.requestId,
+      run.requests[0].payload.requestId,
+      "the new class is still the stored one",
+    );
+    assert.equal(kept.state, "ready");
+    assert.equal(kept.voiceId, "late-voice", "and it is the class that opened");
+    assert.equal(run.classroom.isOpen(), true);
+    assert.equal(run.requests.length, 1);
+  } finally {
+    run.restore();
+  }
+});
+
+test("the app's own microphone is released by Mute and reopened by Unmute", async () => {
+  const stopped: string[] = [];
+  let opened = 0;
+  let closed = 0;
+  let process: unknown = null;
+  const node = {
+    set onaudioprocess(fn: unknown) {
+      process = fn;
+    },
+    get onaudioprocess() {
+      return process;
+    },
+    connect() {},
+    disconnect() {},
+  };
+  const nav = globalThis.navigator as any;
+  const hadDevices = Object.getOwnPropertyDescriptor(nav, "mediaDevices");
+  const hadContext = (globalThis as any).AudioContext;
+  Object.defineProperty(nav, "mediaDevices", {
+    configurable: true,
+    value: {
+      getUserMedia: async () => {
+        const id = ++opened;
+        return { getTracks: () => [{ stop: () => stopped.push(`t${id}`) }] };
+      },
+    },
+  });
+  (globalThis as any).AudioContext = class {
+    sampleRate = 8000;
+    state = "running";
+    destination = {};
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() {} };
+    }
+    createScriptProcessor() {
+      return node;
+    }
+    async close() {
+      closed++;
+    }
+  };
+  try {
+    const events: string[] = [];
+    const mic = defaultMic({
+      onSpeechStart: () => events.push("start"),
+      onUtterance: () => events.push("utterance"),
+      onShort: () => events.push("short"),
+      onMutedSpeech: () => events.push("muted"),
+    });
+    await mic.start();
+    assert.equal(mic.active(), true);
+    await mic.setMuted(true);
+    assert.equal(mic.active(), false, "muted: the microphone is let go");
+    assert.deepEqual(stopped, ["t1"], "every track is stopped");
+    assert.equal(closed, 1, "the audio context is closed");
+    assert.equal(process, null, "no audio is analysed while muted");
+    assert.deepEqual(events, []);
+    await mic.start();
+    assert.equal(mic.active(), true, "unmuting opens it again");
+    assert.equal(opened, 2);
+    mic.stop();
+  } finally {
+    if (hadDevices) Object.defineProperty(nav, "mediaDevices", hadDevices);
+    else delete nav.mediaDevices;
+    (globalThis as any).AudioContext = hadContext;
+  }
+});
+
+test("a stored class that cannot be read is never written over: the learner is asked to try again", async () => {
+  const writes: any[] = [];
+  const requests: string[] = [];
+  const logs: unknown[][] = [];
+  let reads = 0;
+  const container = new FakeEl();
+  const previous = (globalThis as any).document;
+  (globalThis as any).document = { createElement: () => new FakeEl() };
+  const classroom = createClassroom({
+    container: container as any,
+    request: ((op: string) => {
+      requests.push(op);
+      return new Promise(() => undefined);
+    }) as any,
+    capabilities: () => ["classroom"],
+    curriculum: () => "CURRICULUM",
+    store: {
+      deck: async () => {
+        reads++;
+        throw new DOMException("private words", "UnknownError");
+      },
+      putDeck: async (record: any) => void writes.push(record),
+      methodsTried: async () => [],
+      deletePicturesFor: async () => undefined,
+      loadPictures: async () => new Map(),
+    } as any,
+    intake: {
+      note: () => ({ state: "failed", conversation: [] }),
+      canRead: () => false,
+    } as any,
+    voice: { status: async () => ({ available: false }) } as any,
+    reducedMotion: () => true,
+    log: (...entry: unknown[]) => void logs.push(entry),
+    onClose: () => undefined,
+  } as any);
+  try {
+    await classroom.open(topic);
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(writes.length, 0);
+    assert.deepEqual(requests, []);
+    const text = walk(container.children[0] as FakeEl)
+      .map((e) => e.textContent)
+      .join(" ");
+    assert.match(text, /could not be read just now\. Nothing was changed/);
+    assert.deepEqual(
+      logs.filter((l) => l[0] === "classroom-read-failed"),
+      [["classroom-read-failed", "UnknownError"]],
+    );
+    assert.ok(!JSON.stringify(logs).includes("private words"));
+    const again = walk(container.children[0] as FakeEl).find(
+      (e) => e.textContent === "Try again" && e.listeners.click,
+    );
+    assert.ok(again);
+    (again as any).listeners.click();
+    for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+    assert.equal(reads, 2);
+    assert.equal(writes.length, 0);
+  } finally {
+    classroom.close();
     (globalThis as any).document = previous;
   }
 });

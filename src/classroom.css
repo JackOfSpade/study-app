@@ -207,6 +207,16 @@
 .classroom-listening[hidden] {
   display: none;
 }
+.classroom-hearing {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-style: italic;
+  overflow-wrap: anywhere;
+}
+.classroom-hearing[hidden] {
+  display: none;
+}
 .classroom-controls button.classroom-mic {
   display: inline-flex;
   align-items: center;
@@ -917,4 +927,282 @@
 /* An enlarged figure covers the stage; the speaking mark would show through. */
 .classroom:has(.classroom-enlarged) .classroom-speaking {
   display: none;
+}
+
+/* The live class (src/live-view.ts): the same shell, panel and controls as
+   the scripted class above, with a stage that keeps everything the tutor has
+   shown, a caption of the sentence being said and no timeline. */
+.live-class [hidden] {
+  display: none !important;
+}
+.live-stage {
+  /* Exhibits stack from the top; the newest is scrolled into view. */
+  justify-content: flex-start;
+  scroll-behavior: smooth;
+  /* Room under the last exhibit, so the caption never covers it. */
+  padding-bottom: 6rem;
+}
+/* One positioned box around everything shown. The drawing layer covers it,
+   so a mark can run from one exhibit to another and scrolls with them. */
+.live-stage-content {
+  position: relative;
+  width: min(100%, 60rem);
+  flex: 0 0 auto;
+}
+.live-exhibits {
+  width: 100%;
+}
+.live-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: visible;
+}
+/* The tutor's marks (src/live-overlay.ts): one SVG over the stage's content,
+   in the content's own pixels. It takes no pointer events, so the text under
+   a mark can still be selected. */
+.live-marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.live-mark {
+  --live-mark: var(--accent);
+  opacity: 1;
+  /* The same length as MARK_FADE_MS. */
+  transition: opacity 180ms ease-out;
+}
+.live-mark.is-good {
+  --live-mark: #6fcf97;
+}
+.live-mark.is-bad {
+  --live-mark: var(--danger);
+}
+.live-mark.is-leaving {
+  opacity: 0;
+}
+.live-mark-ink {
+  fill: var(--live-mark);
+  stroke: none;
+}
+/* The words of a label, written by the tutor's hand (src/hand/write.ts):
+   a halo of the page colour under the whole word, so it reads over whatever
+   is behind it (one round each stroke would cover the strokes before it). */
+.live-mark-words {
+  filter: drop-shadow(0 0 1px var(--bg)) drop-shadow(0 0 1px var(--bg))
+    drop-shadow(0 0 0.5px var(--bg));
+}
+/* A character of a label the hand's alphabet has no letter for: set as
+   text (its size is set on it) and wiped in from the left, with the same
+   rim. */
+.live-mark-text {
+  fill: var(--live-mark);
+  font-family: inherit;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  paint-order: stroke;
+  stroke: var(--bg);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  user-select: none;
+}
+.live-exhibit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  scroll-margin-top: 1rem;
+  animation: classroom-reveal 250ms ease-out;
+}
+.live-exhibit + .live-exhibit {
+  border-top: 1px solid var(--line);
+  padding-top: 1.1rem;
+}
+.live-exhibit-title {
+  margin: 0;
+  font-size: 1.25rem;
+  line-height: 1.25;
+}
+.live-exhibit-body .lesson-figure {
+  position: relative;
+}
+/* A slide your tutor is having made (src/live-view.ts): a card in the place
+   the slide will take, about a block high, so the stage hardly moves when
+   the slide arrives in it. */
+.live-slide-card {
+  box-sizing: border-box;
+  min-height: 15rem;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.9rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px dashed var(--line);
+  border-radius: 0.6rem;
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+.live-slide-progress {
+  gap: 0.75rem;
+}
+/* Waiting for the slide before it: nothing is being written yet, so its card
+   has no bar at all (live-view.ts leaves it out; a still bar would read as a
+   part done); the note and the clock say how long ago it was asked for. */
+/* Made: the clock has stopped and nothing is moving any more. */
+.live-slide-progress.is-done .generation-bar,
+.live-slide-progress.is-done .generation-elapsed {
+  display: none;
+}
+.live-slide-failed,
+.live-slide-recorded,
+.live-slide-after {
+  margin: 0;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1.45;
+}
+.live-slide-actions {
+  justify-content: flex-start;
+}
+/* Stop and Put away are quiet: outlined, small, never the accent. */
+.classroom-row button.live-slide-quiet,
+.live-slide-tools button.live-slide-quiet {
+  border-color: var(--line);
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 0.25rem 0.6rem;
+}
+.live-slide-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: -0.25rem;
+}
+.live-slide-tools[hidden] {
+  display: none;
+}
+.live-slide-new {
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+/* The scripted class dims and slides its blocks with the narration; an
+   exhibit is shown whole and stays as it is. */
+.live-exhibit .classroom-block {
+  animation: none;
+  border-left: 0;
+  padding-left: 0;
+}
+/* The sentence being said, over the bottom of the stage. What has been heard
+   is at full strength; the rest of the sentence is dimmed. */
+.live-caption {
+  position: absolute;
+  left: 50%;
+  bottom: 0.9rem;
+  z-index: 2;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(46rem, calc(100% - 2rem));
+  margin: 0;
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  font-size: 1.05rem;
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+}
+.live-caption-heard {
+  color: var(--ink);
+  font-weight: 600;
+}
+.live-caption-rest {
+  color: var(--muted);
+}
+.live-turn-cut {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.live-controls-gap {
+  flex: 1 1 auto;
+}
+.live-controls .classroom-time {
+  margin-left: 0.4rem;
+}
+.classroom-controls button.live-captions-toggle {
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.classroom-controls button.live-captions-toggle[aria-pressed="true"] {
+  border-color: var(--line);
+}
+.classroom-controls button.live-captions-toggle[aria-pressed="false"] {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+/* The slider of a recording being watched again. */
+.live-seek {
+  position: relative;
+  flex: 1 1 8rem;
+  min-width: 6rem;
+  height: 0.5rem;
+  margin: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--line);
+  cursor: pointer;
+  touch-action: none;
+}
+.live-seek:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.live-seek-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.live-seek:not([hidden]) + .live-controls-gap {
+  display: none;
+}
+.live-screen > [tabindex="-1"] {
+  white-space: normal;
+}
+@media (max-width: 900px) {
+  .live-controls-gap {
+    display: none;
+  }
+  .live-seek {
+    order: 10;
+    flex-basis: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-stage {
+    scroll-behavior: auto;
+  }
+  .live-exhibit {
+    animation: none;
+  }
+  .live-mark {
+    transition: none;
+  }
+}
+.classroom.is-reduced-motion .live-stage {
+  scroll-behavior: auto;
+}
+.classroom.is-reduced-motion .live-exhibit {
+  animation: none;
+}
+.classroom.is-reduced-motion .live-mark {
+  transition: none;
 }

@@ -106,6 +106,11 @@ export const WATERMARKED_HOSTS = Object.freeze([
   "pixtastock.com",
   "eyeem.com",
   "wallpaperflare.com",
+  // Freepik's web copies carry its stamp, and many are AI-made, not photos.
+  "freepik.com",
+  "img.freepik.com",
+  // Vecteezy's web copies of its photos carry its stamp across the image.
+  "vecteezy.com",
 ]);
 const hostOf = (value) => {
   try {
@@ -125,6 +130,155 @@ export const isWatermarkedSource = (...urls) =>
           (stock) => host === stock || host.endsWith(`.${stock}`),
         ),
     );
+
+/**
+ * Shops: a picture from these is a catalogue or listing shot of an item for
+ * sale, never a photo of the thing in its place, so it is never downloaded.
+ * The one list of them: hosts matched with their subdomains, shop names
+ * matched under any country domain (amazon.de, ebay.co.uk), paths that only
+ * shop pages use, and title wording only listings use; NOT_SHOP_HOSTS are
+ * the exceptions to the host, name and path rules.
+ */
+export const SHOP_HOSTS = Object.freeze([
+  "media-amazon.com",
+  "images-amazon.com",
+  "ssl-images-amazon.com",
+  "amazon-adsystem.com",
+  "ebayimg.com",
+  "etsystatic.com",
+  "walmartimages.com",
+  "alicdn.com",
+  "made-in-china.com",
+  "dhgate.com",
+  "temu.com",
+  "kwcdn.com",
+  "shein.com",
+  "ltwebstatic.com",
+  "wish.com",
+  "wishpics.com",
+  "target.com",
+  "bestbuy.com",
+  "bbystatic.com",
+  "homedepot.com",
+  "thdstatic.com",
+  "lowes.com",
+  "wayfair.com",
+  "wfcdn.com",
+  "overstock.com",
+  "costco.com",
+  "newegg.com",
+  "neweggimages.com",
+  "argos.co.uk",
+  "currys.co.uk",
+  "kohls.com",
+  "macys.com",
+  "staples.com",
+  "officedepot.com",
+  "banggood.com",
+  "lazada.com",
+  "shopee.com",
+  "mlstatic.com",
+  "rakuten.com",
+  "flipkart.com",
+  "flixcart.com",
+  "zalando.com",
+  "asos.com",
+  "bol.com",
+  "otto.de",
+  "cdiscount.com",
+  "idealo.de",
+  "pricerunner.com",
+  "shopping.google.com",
+  "redbubble.com",
+  "zazzle.com",
+  "teepublic.com",
+  "cafepress.com",
+  // Shopify's image store: every file on it is a shop's.
+  "cdn.shopify.com",
+]);
+/** Shop names matched under any country domain: amazon.com, amazon.co.uk, ebay.de. */
+export const SHOP_NAMES = Object.freeze([
+  "amazon",
+  "ebay",
+  "etsy",
+  "walmart",
+  "aliexpress",
+  "alibaba",
+  "mercadolibre",
+  "mercadolivre",
+  "ikea",
+]);
+/** Paths that only shop pages and shop image stores use. */
+export const SHOP_PATHS = Object.freeze([
+  // Amazon product pages, whatever the host.
+  /\/dp\/[A-Z0-9]{10}(?:[/?]|$)/u,
+  /\/gp\/product\//u,
+  // eBay item pages.
+  /\/itm\//u,
+  // Etsy and similar listing pages.
+  /\/listing\/\d/u,
+  // Any shop's product pages, Shopify's included (/products/<handle>).
+  /\/products?\/[^/]/iu,
+]);
+/**
+ * Title wording that only a listing uses: a shop's domain or name, a price
+ * with its cents ("$12.99", "£4,50"; "US $100 bill" is not a price), a pack
+ * or piece count. "Amazon" alone is a river and a rainforest, so it is not.
+ */
+export const SHOP_TITLE =
+  /\bamazon\.(?:com|co\.uk|de|fr|ca|in|it|es|com\.au|co\.jp)\b|\b(?:ebay|etsy|aliexpress|temu)\b|\bwalmart\.com\b|\bfor sale\b|\bbuy (?:now|online)\b|\badd to (?:cart|basket)\b|\bfree (?:shipping|delivery)\b|[$£€]\s?\d[\d,]*[.,]\d{2}(?!\d)|\b\d+\s?-?\s?(?:pack|pcs)\b/iu;
+/**
+ * Hosts that are never shops though a shop rule would match them: the shop
+ * companies' own non-shop sites (Amazon Web Services' data-centre and
+ * architecture pictures suit this app), matched with their subdomains, and
+ * government, university and military sites (a NASA /products/ path is a
+ * data product, not a listing). Each URL is judged alone, so an image from
+ * one of these found on a shop page is still a shop listing.
+ */
+export const NOT_SHOP_HOSTS = Object.freeze([
+  "aws.amazon.com",
+  "developer.amazon.com",
+  "developer.ebay.com",
+  "developer.walmart.com",
+  "corporate.walmart.com",
+]);
+const NOT_SHOP_SUFFIX =
+  /\.(?:gov|edu|mil)(?:\.[a-z]{2})?$|\.(?:gc\.ca|ac\.[a-z]{2})$/u;
+/** True when a host is on the not-a-shop list or a government, university or military site. */
+export const isNotShopHost = (host) => {
+  const name = String(host ?? "").toLowerCase();
+  return (
+    NOT_SHOP_SUFFIX.test(name) ||
+    NOT_SHOP_HOSTS.some((site) => name === site || name.endsWith(`.${site}`))
+  );
+};
+const SHOP_NAME_HOST = new RegExp(
+  `(?:^|\\.)(?:${SHOP_NAMES.join("|")})\\.(?:com?|[a-z]{2})(?:\\.[a-z]{2})?$`,
+  "u",
+);
+/** True when an image is hosted on, or found on a page of, a shop. */
+export const isShopSource = (...urls) =>
+  urls.some((value) => {
+    let url;
+    try {
+      url = new URL(String(value ?? ""));
+    } catch {
+      return false;
+    }
+    const host = url.hostname.toLowerCase();
+    if (!host || isNotShopHost(host)) return false;
+    if (
+      SHOP_NAME_HOST.test(host) ||
+      SHOP_HOSTS.some((shop) => host === shop || host.endsWith(`.${shop}`))
+    )
+      return true;
+    return SHOP_PATHS.some((pattern) => pattern.test(url.pathname));
+  });
+/** True when a search result's title reads as a shop listing. */
+export const isShopTitle = (title) => SHOP_TITLE.test(String(title ?? ""));
+/** A shop listing by where it came from or how it is titled: never a candidate. */
+export const isShopListing = ({ imageUrl, pageUrl, title } = {}) =>
+  isShopSource(imageUrl, pageUrl) || isShopTitle(title);
 
 /** A sensible picture shape; unknown sizes (0) pass until the real size is read. */
 export const usableShape = (width, height) =>
@@ -676,6 +830,124 @@ export function candidatesFromCommons(body) {
 export const commonsCredit = ({ author, licence }) =>
   clip(`${author ? `${author}, ` : ""}${licence}, via Wikimedia Commons`, 240);
 
+/**
+ * The Commons file a web result is, as its title ("File:Name.jpg"), or null:
+ * a file page on commons.wikimedia.org, or an image on upload.wikimedia.org
+ * under /wikipedia/commons/ (a thumbnail included). Files of other wikis
+ * (/wikipedia/en/...) are not Commons files and stay plain web results.
+ */
+export function commonsFileTitle(imageUrl, pageUrl) {
+  const read = (value) => {
+    try {
+      return new URL(String(value ?? ""));
+    } catch {
+      return null;
+    }
+  };
+  const name = (raw) => {
+    let text;
+    try {
+      text = decodeURIComponent(raw);
+    } catch {
+      return null;
+    }
+    text = text.replace(/_/gu, " ").trim();
+    if (!text || /[|#<>[\]{}\n]/u.test(text)) return null;
+    return `File:${text[0].toUpperCase()}${text.slice(1)}`;
+  };
+  const page = read(pageUrl);
+  if (
+    page?.protocol === "https:" &&
+    page.hostname === "commons.wikimedia.org"
+  ) {
+    const match = /^\/wiki\/File:(.+)$/u.exec(page.pathname);
+    if (match) return name(match[1]);
+  }
+  const image = read(imageUrl);
+  if (
+    image?.protocol === "https:" &&
+    image.hostname === "upload.wikimedia.org"
+  ) {
+    const match =
+      /^\/wikipedia\/commons\/(?:thumb\/)?[0-9a-f]\/[0-9a-f]{2}\/([^/]+)/u.exec(
+        image.pathname,
+      );
+    if (match) return name(match[1]);
+  }
+  return null;
+}
+
+/** The query URL for the licence and author of named Commons files. */
+export function commonsLicencesUrl(titles) {
+  const url = new URL(COMMONS_API_URL);
+  const params = {
+    action: "query",
+    format: "json",
+    formatversion: "2",
+    origin: "*",
+    titles: titles.join("|"),
+    prop: "imageinfo",
+    iiprop: "extmetadata",
+    iiextmetadatafilter: "LicenseShortName|Artist",
+  };
+  for (const [key, value] of Object.entries(params))
+    url.searchParams.set(key, value);
+  return url.toString();
+}
+
+/**
+ * The free licence and author of each named Commons file, as a Map from the
+ * asked title to {licence, author}; a file with no free licence (or none
+ * given) is missing from it. null when the lookup fails. Never throws.
+ */
+export async function commonsLicences({
+  fetch: fetchImpl = globalThis.fetch,
+  titles,
+  signal,
+} = {}) {
+  const asked = [...new Set(Array.isArray(titles) ? titles : [])].slice(0, 20);
+  if (!asked.length || typeof fetchImpl !== "function") return new Map();
+  return guarded(
+    { signal, timeoutMs: SEARCH_TIMEOUT_MS },
+    async (abortSignal) => {
+      const response = await fetchImpl(commonsLicencesUrl(asked), {
+        headers: {
+          "User-Agent": PICTURE_USER_AGENT,
+          Accept: "application/json",
+        },
+        redirect: "error",
+        signal: abortSignal,
+      });
+      if (!response?.ok) return null;
+      const body = await response.json();
+      // Commons answers under its own spelling of a title; map it back.
+      const renamed = new Map();
+      for (const entry of Array.isArray(body?.query?.normalized)
+        ? body.query.normalized
+        : [])
+        if (typeof entry?.from === "string" && typeof entry?.to === "string")
+          renamed.set(entry.to, entry.from);
+      const raw = body?.query?.pages;
+      const pages = Array.isArray(raw) ? raw : Object.values(raw ?? {});
+      const found = new Map();
+      for (const page of pages) {
+        const title = String(page?.title ?? "");
+        const key = asked.includes(title) ? title : renamed.get(title);
+        if (!key || !asked.includes(key)) continue;
+        const info = Array.isArray(page?.imageinfo) ? page.imageinfo[0] : null;
+        const meta = info?.extmetadata || {};
+        const licence = stripHtml(meta.LicenseShortName?.value);
+        if (!licence || !FREE_LICENCE.test(licence)) continue;
+        found.set(key, {
+          licence: clip(licence, 80),
+          author: clip(stripHtml(meta.Artist?.value), 120),
+        });
+      }
+      return found;
+    },
+  );
+}
+
 /** Up to `count` downloaded Commons candidates for `query`; [] when the search fails. Never throws. */
 export async function findCommonsImages({
   fetch: fetchImpl = globalThis.fetch,
@@ -926,7 +1198,7 @@ export async function findWebImages({
   let found = [];
   try {
     found = await searchImages({
-      objective: `A clear, real photograph for a slide in a narrated class for learners: ${String(shows ?? "").trim()} It must have no watermark of any kind: not a stock-photo preview, no logo stamp, no text overlay, not a collage.`,
+      objective: `A clear, real photograph for a slide in a narrated class for learners: ${String(shows ?? "").trim()} It must have no watermark of any kind: not a stock-photo preview, no logo stamp, no text overlay, not a collage. Not a shop or catalogue picture of a product for sale, and no person whose face can be seen.`,
       queries: [words],
       signal,
     });
@@ -938,24 +1210,41 @@ export async function findWebImages({
       (item) =>
         item?.imageUrl &&
         usableShape(item.width, item.height) &&
-        !isWatermarkedSource(item.imageUrl, item.pageUrl),
+        !isWatermarkedSource(item.imageUrl, item.pageUrl) &&
+        !isShopListing(item),
     )
     .slice(0, count + 2);
-  const loaded = await Promise.all(
-    usable.map(async (item) => {
-      const image = await downloadImage(fetchImpl, item.imageUrl, {
-        signal,
-        lookup,
-      });
-      if (!image || !usableShape(image.width, image.height)) return null;
-      return {
-        title: String(item.title ?? ""),
-        source: "web",
-        pageUrl: item.pageUrl || "",
-        ...image,
-      };
-    }),
+  // A Commons file reached through the web search keeps its licence's
+  // credit, as one from the Commons search does; one whose licence is not
+  // free, or cannot be read, is dropped.
+  const files = usable.map((item) =>
+    commonsFileTitle(item.imageUrl, item.pageUrl),
   );
+  const [licences, ...images] = await Promise.all([
+    files.some(Boolean)
+      ? commonsLicences({
+          fetch: fetchImpl,
+          titles: files.filter(Boolean),
+          signal,
+        })
+      : new Map(),
+    ...usable.map((item) =>
+      downloadImage(fetchImpl, item.imageUrl, { signal, lookup }),
+    ),
+  ]);
+  const loaded = usable.map((item, i) => {
+    const image = images[i];
+    const credited = files[i] ? licences?.get(files[i]) : undefined;
+    if (files[i] && !credited) return null;
+    if (!image || !usableShape(image.width, image.height)) return null;
+    return {
+      title: String(item.title ?? ""),
+      source: credited ? "commons" : "web",
+      pageUrl: item.pageUrl || "",
+      ...(credited ? { credit: commonsCredit(credited) } : {}),
+      ...image,
+    };
+  });
   return loaded.filter(Boolean).slice(0, count);
 }
 

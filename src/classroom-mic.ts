@@ -5,7 +5,12 @@
  * released (every track stopped, the audio context closed) on mute, on close
  * and when the page is hidden.
  */
-import { createListener, downsample, encodeWav } from "./classroom-listen";
+import {
+  createListener,
+  downsample,
+  encodePcm16,
+  encodeWav,
+} from "./classroom-listen";
 import type { Utterance } from "./classroom-listen";
 
 export interface MicEvents {
@@ -17,6 +22,19 @@ export interface MicEvents {
   onShort(): void;
   /** Speech heard while muted (only with `monitorWhileMuted`). */
   onMutedSpeech(): void;
+  /**
+   * Optional, for streaming recognition: the utterance's audio while it is
+   * spoken, as 16 kHz mono 16-bit PCM. The first piece comes right after
+   * `onSpeechStart` and holds the audio kept from before it (the 300 ms
+   * pre-roll and the onset); later pieces hold about 100 ms each. Silence
+   * past the utterance's tail is not handed out. The last piece comes before
+   * `onUtterance`, which still delivers the whole utterance. After
+   * `onShort` the pieces already given belong to no utterance: whoever
+   * forwards them must cancel. A mute, a stop or a hidden page ends the
+   * pieces with no further event. Not called when the browser's audio runs
+   * below 16 kHz; `onUtterance` is then the only audio.
+   */
+  onAudioChunk?(pcm: Int16Array): void;
 }
 
 export interface Mic {
@@ -29,6 +47,13 @@ export interface Mic {
   /** True while the class audio is playing (a higher bar for speech). */
   setPlaying(playing: boolean): void;
   active(): boolean;
+  /**
+   * The text recognised so far for the utterance being spoken (streaming
+   * recognition). Once it has been unchanged for 400 ms a 700 ms silence
+   * ends the utterance instead of 1200 ms; see `endOfSpeechWaitMs` in
+   * `classroom-listen.ts`. Never calling it keeps 1200 ms.
+   */
+  notePartial?(text: string): void;
 }
 
 /** Makes a mic wired to these events. */
@@ -136,11 +161,39 @@ export function createMic(events: MicEvents, deps: MicDeps = {}): Mic {
         1,
         1,
       ) as unknown as ScriptNode;
+      // Live pieces are resampled as they come; the samples that do not yet
+      // fill a 16 kHz sample wait for the next piece.
+      const rate = ctx.sampleRate;
+      let rest = new Float32Array(0);
+      const toPcm = (samples: Float32Array) => {
+        if (rate === MIC_RATE) return encodePcm16(samples);
+        const data = new Float32Array(rest.length + samples.length);
+        data.set(rest);
+        data.set(samples, rest.length);
+        const ratio = rate / MIC_RATE;
+        const used = Math.min(
+          data.length,
+          Math.floor(Math.floor(data.length / ratio) * ratio),
+        );
+        rest = data.slice(used);
+        return encodePcm16(downsample(data.subarray(0, used), rate, MIC_RATE));
+      };
       const live = createListener(ctx.sampleRate, {
-        onStart: () => events.onSpeechStart(),
+        onStart: () => {
+          rest = new Float32Array(0);
+          events.onSpeechStart();
+        },
         onUtterance: (u) => events.onUtterance(toBlob(u)),
         onShort: () => events.onShort(),
         onMutedSpeech: () => events.onMutedSpeech(),
+        ...(events.onAudioChunk && rate >= MIC_RATE
+          ? {
+              onChunk: (samples: Float32Array) => {
+                const pcm = toPcm(samples);
+                if (pcm.length) events.onAudioChunk?.(pcm);
+              },
+            }
+          : {}),
       });
       live.setMuted(muted);
       live.setEcho(playing);
@@ -184,5 +237,8 @@ export function createMic(events: MicEvents, deps: MicDeps = {}): Mic {
       listener?.setEcho(on);
     },
     active: () => stream !== undefined,
+    notePartial(text) {
+      listener?.notePartial(text);
+    },
   };
 }

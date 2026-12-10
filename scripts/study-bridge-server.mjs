@@ -22,6 +22,8 @@ export function createStudyBridgeServer({
   reports,
   voice,
   pictures,
+  live,
+  listen,
 } = {}) {
   return createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -42,6 +44,8 @@ export function createStudyBridgeServer({
       if (reports && (await reports.route(req, res))) return;
       if (voice && (await voice.route(req, res))) return;
       if (pictures && (await pictures.route(req, res))) return;
+      if (live && (await live.route(req, res))) return;
+      if (listen && (await listen.route(req, res))) return;
       if (req.url === "/api/execute") {
         await executionRoute(req, res);
         return;

@@ -17,6 +17,7 @@ import {
   checkBridge,
   ensureProblem,
   regenerateQuestion,
+  resumableGeneration,
   send,
 } from "../src/ai";
 import { initialStudy } from "../src/curriculum";
@@ -295,8 +296,16 @@ test("a generated reply's parts become the stored staged question", async () => 
     // A discarded question starts its replacement at the first part.
     e.partsDone = [3];
     e.partReady = 9;
+    // So does its board: the tutor's drawing and an unsent learner drawing
+    // belong to the discarded question.
+    e.board = { changes: [{ version: 1 }] } as unknown as Encounter["board"];
+    e.drawingDraft = [{ id: "d1" }] as unknown as Encounter["drawingDraft"];
+    e.drawingDraftBase = 1;
     assert.equal(regenerateQuestion(g, e, roadmap), true);
     assert.equal(e.partsDone, undefined);
+    assert.equal(e.board, undefined);
+    assert.equal(e.drawingDraft, undefined);
+    assert.equal(e.drawingDraftBase, undefined);
     parts = ["Only ask"];
     // A miscounted list is dropped, never a reason to refuse the question.
     partSolveSeconds = [60, 60];
@@ -321,6 +330,46 @@ test("a generated reply's parts become the stored staged question", async () => 
     await ensureProblem(g, e, roadmap);
     assert.equal(e.problem, undefined);
     assert.match(e.error ?? "", /parts must be an array/);
+  } finally {
+    globalThis.fetch = async () =>
+      Response.json({ mode: "development", label: "Cleanup", detail: "", capabilities: [] }); // prettier-ignore
+    await checkBridge();
+    globalThis.fetch = original;
+  }
+});
+
+test("a generation cut off before its answer is resumable; a refused one waits for its button", async () => {
+  const original = globalThis.fetch;
+  const online = () =>
+    Response.json({ mode: "claude-cli", label: "Fixture", capabilities: ["generate", "tutor", "assess"], detail: "Test fixture" }); // prettier-ignore
+  try {
+    // The relay stays reachable, but the request itself is cut.
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input) === "/api/status") return online();
+      throw new TypeError("Failed to fetch");
+    }) as typeof fetch;
+    await checkBridge();
+    const g = createRecord(roadmap, initialStudy(roadmap, "live"));
+    const e = g.encounters["question-0"];
+    e.studyOnly = true;
+    assert.equal(resumableGeneration(g, e.id), undefined);
+    await ensureProblem(g, e, roadmap);
+    assert.match(e.error ?? "", /sent again automatically/);
+    assert.equal(resumableGeneration(g, e.id), e);
+    assert.equal(resumableGeneration(g, undefined), undefined);
+    assert.equal(resumableGeneration(g, "no-such-question"), undefined);
+    const requestId = e.pendingGeneration!.requestId;
+    // A reply the app refuses is not resent: its identity is renewed and the
+    // learner decides with Retry.
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input) === "/api/status") return online();
+      return Response.json({ title: "Broken" });
+    }) as typeof fetch;
+    await ensureProblem(g, e, roadmap);
+    assert.equal(e.problem, undefined);
+    assert.ok(e.error);
+    assert.notEqual(e.pendingGeneration!.requestId, requestId);
+    assert.equal(resumableGeneration(g, e.id), undefined);
   } finally {
     globalThis.fetch = async () =>
       Response.json({ mode: "development", label: "Cleanup", detail: "", capabilities: [] }); // prettier-ignore

@@ -124,6 +124,74 @@ test("settled tutor jobs stay small however long the conversation grows", async 
     assert.equal(e.tutor.filter((m: any) => m.kind === "human").length, 8);
   }));
 
+const figure = {
+  ops: [
+    {
+      op: "add",
+      elements: [
+        { type: "rect", id: "fig-a", x: 10, y: 10, w: 100, h: 50, label: "A" },
+        { type: "rect", id: "fig-b", x: 200, y: 10, w: 100, h: 50, label: "B" },
+      ],
+    },
+  ],
+};
+
+test("a settled request on a question with a figure drops its copy of the board", async () =>
+  fixture(async (g, e, calls, reply) => {
+    e.problem.board = figure;
+    reply(async () => Response.json({ text: "Go on", complete: false }));
+    await send(g, e, "My first answer", r);
+    assert.equal(calls[0].payload.board.version, 0);
+    assert.equal(calls[0].payload.board.elements.length, 2);
+    assert.ok(Object.hasOwn(calls[0].payload, "drawingRequired"));
+    const job = e.tutorRequests[0];
+    assert.equal(job.state, "applied");
+    const p = parsed(job);
+    assert.ok(!Object.hasOwn(p, "board"), "board was released");
+    assert.ok(!Object.hasOwn(p, "drawingRequired"));
+    assert.ok(job.payloadJson.length < 3_000, `${job.payloadJson.length}`);
+    // The question keeps the figure itself.
+    assert.deepEqual(e.problem.board, figure);
+  }));
+
+test("an interrupted request on a question with a figure keeps its board until it settles", async () =>
+  fixture(async (g, e, calls, reply) => {
+    e.problem.board = figure;
+    reply(async () => Response.json({ error: "outage" }, { status: 503 }));
+    await send(g, e, "Captured answer", r);
+    const job = e.tutorRequests[0];
+    assert.equal(job.state, "interrupted");
+    assert.deepEqual(parsed(job).board, calls[0].payload.board);
+    const loaded = recover(decode(encode(g)));
+    const saved = loaded.encounters[e.id].tutorRequests![0];
+    assert.equal(saved.state, "interrupted");
+    assert.equal(saved.payloadJson, job.payloadJson);
+    assert.equal(parsed(saved).board.elements.length, 2);
+    assert.ok(Object.hasOwn(parsed(saved), "drawingRequired"));
+  }));
+
+test("a save from before the board was released drops it on load, but only from settled requests", () => {
+  const g = createRecord(r);
+  const e = Object.values(g.encounters)[0];
+  const job = (id: string, state: TutorRequest["state"]): TutorRequest => ({
+    id,
+    provider: "claude-cli",
+    payloadJson: JSON.stringify({
+      requestId: id,
+      board: { version: 0, elements: figure.ops[0].elements },
+      drawingRequired: false,
+    }),
+    questionSequence: 1,
+    state,
+  });
+  e.tutorRequests = [job("applied-job", "applied"), job("open-job", "pending")];
+  const [applied, open] = recover(decode(encode(g))).encounters[e.id]
+    .tutorRequests!;
+  assert.deepEqual(parsed(applied), { requestId: "applied-job" });
+  assert.equal(open.state, "interrupted");
+  assert.equal(open.payloadJson, e.tutorRequests[1].payloadJson);
+});
+
 test("a save from before this release shrinks on load, and the retired chat's session keeps its question", () => {
   const g = createRecord(r);
   const e = Object.values(g.encounters)[0];

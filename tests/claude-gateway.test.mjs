@@ -26,6 +26,7 @@ import {
   trimmedKeys,
   replyShape,
 } from "../scripts/claude-gateway.mjs";
+import { classProgress } from "../src/classroom-progress.ts";
 import {
   taskInstructions,
   validateAnswer,
@@ -341,6 +342,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
         "classroom-turn",
         "classroom-figure",
         "classroom-picture",
+        "class-plan",
         "topic-intake",
         "plan-path",
       ].map((op) => {
@@ -360,6 +362,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       "classroom-turn": "opus/medium",
       "classroom-figure": "sonnet/medium",
       "classroom-picture": "haiku/xhigh",
+      "class-plan": "opus/high",
       "topic-intake": "sonnet/low",
       "plan-path": "opus/high",
     },
@@ -1039,6 +1042,117 @@ test("a call nobody rejoins is stopped after the grace period and logged cancell
     rows.some((row) => /cancel/i.test(JSON.stringify(row))),
     JSON.stringify(rows),
   );
+});
+
+test("a classroom call is stopped as soon as its caller leaves; other calls keep the grace", async () => {
+  for (const operation of [
+    "classroom",
+    "classroom-turn",
+    "classroom-figure",
+    "classroom-picture",
+    "class-plan",
+  ]) {
+    const { spawn, children } = manualSpawn();
+    const rows = [];
+    const g = createClaudeGateway({
+      env,
+      cwd: dir,
+      validate: () => {},
+      spawn,
+      abandonedGraceMs: 60_000,
+      usageLog: (row) => rows.push(row),
+    });
+    const left = new AbortController();
+    const running = g.run(
+      operation,
+      { requestId: "cancelled" },
+      { signal: left.signal },
+    );
+    await tick();
+    assert.equal(children.length, 1, operation);
+    left.abort();
+    assert.ok(children[0].killed, `${operation} stopped at once`);
+    await assert.rejects(running, { code: "CLAUDE_CANCELLED" });
+    await tick();
+    assert.equal(g.busy(), 0, `${operation} no longer holds the relay`);
+    assert.ok(
+      rows.some((row) => /cancel/i.test(JSON.stringify(row))),
+      JSON.stringify(rows),
+    );
+  }
+
+  // Any other operation with a request id still waits for a reload.
+  const { spawn, children } = manualSpawn();
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    abandonedGraceMs: 60_000,
+  });
+  const left = new AbortController();
+  g.run("tutor", { requestId: "reload" }, { signal: left.signal }).catch(
+    () => {},
+  );
+  await tick();
+  left.abort();
+  await tick(20);
+  assert.ok(!children[0].killed, "tutor keeps its grace");
+  assert.equal(g.busy(), 1);
+  children[0].init();
+  children[0].finish('{"ok":1}');
+  await tick();
+});
+
+test("identical classroom callers join one call, which stops when the last one leaves", async () => {
+  const { spawn, children } = manualSpawn();
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    abandonedGraceMs: 60_000,
+  });
+  const payload = { requestId: "shared" };
+  const a = new AbortController();
+  const b = new AbortController();
+  g.run("classroom", payload, { signal: a.signal }).catch(() => {});
+  const second = g.run("classroom", payload, { signal: b.signal });
+  await tick();
+  assert.equal(children.length, 1, "the second caller joined the first");
+  a.abort();
+  await tick(20);
+  assert.ok(!children[0].killed, "one caller is still waiting");
+  b.abort();
+  assert.ok(children[0].killed);
+  await assert.rejects(second, { code: "CLAUDE_CANCELLED" });
+});
+
+test("the operations that get no grace can be named by the caller", async () => {
+  const { spawn, children } = manualSpawn();
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    abandonedGraceMs: 60_000,
+    noGraceOperations: ["tutor"],
+  });
+  const tutor = new AbortController();
+  const classroom = new AbortController();
+  g.run("tutor", { requestId: "t" }, { signal: tutor.signal }).catch(() => {});
+  g.run("classroom", { requestId: "c" }, { signal: classroom.signal }).catch(
+    () => {},
+  );
+  await tick();
+  tutor.abort();
+  classroom.abort();
+  await tick(20);
+  assert.ok(children[0].killed, "tutor was named");
+  assert.ok(!children[1].killed, "classroom was not");
+  children[1].init();
+  children[1].finish('{"ok":1}');
+  await tick();
 });
 
 test("a caller joining a streaming call gets the latest text now and the rest later", async () => {
@@ -1826,19 +1940,37 @@ test("a classroom figure reply is {requestId, svg, description}, with safe svg o
   );
 });
 
-test("a classroom picture reply is {requestId, choice, description}, checked against the candidates", () => {
+test("a classroom picture reply is {requestId, choice, description, screen}, checked against the candidates", () => {
   const job = {
     operation: "classroom-picture",
     payload: { requestId: "r1", candidates: [{ number: 1 }, { number: 2 }] },
   };
+  const ok = (number, over = {}) => ({
+    number,
+    watermark: false,
+    person: false,
+    product: false,
+    ...over,
+  });
+  const screen = [ok(1), ok(2)];
   assert.doesNotThrow(() =>
-    validateAnswer(job, { requestId: "r1", choice: 2, description: "A rack." }),
+    validateAnswer(job, {
+      requestId: "r1",
+      choice: 2,
+      description: "A rack.",
+      screen,
+    }),
   );
   assert.doesNotThrow(() =>
-    validateAnswer(job, { requestId: "r1", choice: 0, description: "" }),
+    validateAnswer(job, {
+      requestId: "r1",
+      choice: 0,
+      description: "",
+      screen,
+    }),
   );
   const rejects = (answer, pattern) =>
-    assert.throws(() => validateAnswer(job, answer), pattern);
+    assert.throws(() => validateAnswer(job, { screen, ...answer }), pattern);
   rejects({ requestId: "x", choice: 1, description: "A." }, /requestId/);
   rejects({ requestId: "r1", choice: 3, description: "A." }, /choice/);
   rejects({ requestId: "r1", choice: -1, description: "" }, /choice/);
@@ -1853,12 +1985,64 @@ test("a classroom picture reply is {requestId, choice, description}, checked aga
   rejects({ requestId: "r1", choice: 0, description: "A rack." }, /empty/);
   rejects({ requestId: "r1", choice: 1, description: "  " }, /what the chosen/);
   rejects({ requestId: "r1", choice: 1, description: "A.", extra: 1 }, /extra/);
+  // screen: one entry per candidate, in order, three booleans each.
+  for (const bad of [
+    undefined,
+    "none",
+    [],
+    [ok(1)],
+    [ok(1), ok(2), ok(3)],
+    [ok(2), ok(1)],
+    [ok(1), { ...ok(2), person: "no" }],
+    [ok(1), { number: 2, watermark: false, person: false }],
+    [ok(1), { ...ok(2), logo: false }],
+    [ok(1), null],
+  ])
+    rejects(
+      { requestId: "r1", choice: 0, description: "", screen: bad },
+      /screen must be an array of 2 entries/,
+    );
+  // A candidate marked for any refusal is never the choice; 0 still is.
+  for (const mark of ["watermark", "person", "product"]) {
+    const marked = [ok(1), ok(2, { [mark]: true })];
+    rejects(
+      { requestId: "r1", choice: 2, description: "A.", screen: marked },
+      new RegExp(`Candidate 2 is marked ${mark} in screen`),
+    );
+    assert.doesNotThrow(() =>
+      validateAnswer(job, {
+        requestId: "r1",
+        choice: 1,
+        description: "A.",
+        screen: marked,
+      }),
+    );
+    assert.doesNotThrow(() =>
+      validateAnswer(job, {
+        requestId: "r1",
+        choice: 0,
+        description: "",
+        screen: marked,
+      }),
+    );
+  }
+  rejects(
+    {
+      requestId: "r1",
+      choice: 1,
+      description: "A.",
+      screen: [ok(1, { person: true, product: true }), ok(2)],
+    },
+    /marked person and product/,
+  );
 });
 
 test("a classroom picture request sends each candidate as a labelled image and keeps the policy in the system prompt", async () => {
   const calls = [];
   const g = gateway(
-    ['{"requestId":"p1","choice":1,"description":"A server rack."}'],
+    [
+      '{"requestId":"p1","choice":1,"description":"A server rack.","screen":[{"number":1,"watermark":false,"person":false,"product":false}]}',
+    ],
     calls,
     { validate: validateAnswer },
   );
@@ -1996,4 +2180,497 @@ test("a call that is not streamed has no idle limit", async () => {
   children[0].init();
   children[0].finish('{"n":2}');
   assert.deepEqual(await run, { n: 2 });
+});
+
+test("an assessment's whole packet stays in the message, as measured", () => {
+  // The cached arrangement missed planted flaws (docs/AI_MODEL_SELECTION.md,
+  // 2026-12-09): nothing of the packet may move to the system prompt unproven.
+  const packet = {
+    encounter: "one",
+    assessmentPolicy: "Synthetic assessment policy",
+    problem: { title: "Synthetic problem" },
+    assessmentCriteria: "SYNTHETIC-CRITERIA",
+    scopePolicy: "Synthetic scope policy",
+  };
+  const built = buildPrompt("assess", { requestId: "a-1", packet });
+  assert.ok(!built.system.includes("SYNTHETIC-CRITERIA"));
+  assert.ok(!built.system.includes("Reference data"));
+  assert.deepEqual(JSON.parse(built.user).packet, packet);
+});
+
+test("a retry that counts a refused reply is a new call; the same count is reused and never reaches Claude", async () => {
+  const calls = [];
+  const g = gateway(['{"n":1}', '{"n":2}', '{"n":3}'], calls);
+  const payload = { requestId: "assessment-x-4", packet: { encounter: "x" } };
+  assert.deepEqual(await g.run("assess", payload), { n: 1 });
+  // A reload's resend: identical, so the kept answer.
+  assert.deepEqual(await g.run("assess", payload), { n: 1 });
+  assert.equal(calls.length, 1);
+  // The app refused that reply: its retry must reach Claude.
+  const retry = { ...payload, refusedReplies: 1 };
+  assert.deepEqual(await g.run("assess", retry), { n: 2 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].input, calls[0].input, "the same prompt is sent");
+  assert.ok(!calls[1].input.includes("refusedReplies"));
+  assert.ok(!calls[1].args.join(" ").includes("refusedReplies"));
+  // Resent without a new refusal (a reload, a second click): reused.
+  assert.deepEqual(await g.run("assess", { ...retry }), { n: 2 });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(await g.run("assess", { ...payload, refusedReplies: 2 }), { n: 3 }); // prettier-ignore
+  assert.equal(calls.length, 3);
+});
+
+test("a class reply streams as raw text so far, about once a second, and a correction clears it", async () => {
+  const { spawn, children } = manualSpawn();
+  let clock = 1_000_000;
+  let rejected = false;
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    spawn,
+    now: () => clock,
+    validate: () => {
+      if (!rejected) {
+        rejected = true;
+        throw Error("again");
+      }
+    },
+  });
+  const seen = [];
+  const run = g.run(
+    "classroom",
+    { requestId: "class-1" },
+    { onText: (t) => seen.push(t) },
+  );
+  await tick();
+  const head = '{"requestId":"class-1","deck":{"title":"Loops"';
+  const first = ',"slides":[{"id":"s1","title":"Why loop"';
+  const second = '},{"id":"s2","title":"Tracing"}]}}';
+  children[0].init();
+  children[0].delta(head);
+  await tick();
+  assert.deepEqual(seen, [head], "the first words arrive at once");
+  // Within the same second nothing more is sent.
+  clock += 200;
+  children[0].delta(first);
+  await tick();
+  assert.deepEqual(seen, [head]);
+  clock += 1000;
+  children[0].delta(second);
+  await tick();
+  assert.deepEqual(seen, [head, head + first + second]);
+  // What the preparing screen reads out of it (src/classroom-progress.ts).
+  assert.deepEqual(classProgress(seen[0]), { title: "Loops", slides: [] });
+  assert.deepEqual(classProgress(seen[1]), {
+    title: "Loops",
+    slides: ["Why loop", "Tracing"],
+  });
+  children[0].finish(head + first + second);
+  await tick();
+  // The rejected draft is dropped and the rewrite starts from empty.
+  assert.equal(seen[2], "");
+  children[1].init();
+  children[1].delta(head);
+  await tick();
+  assert.deepEqual(seen.slice(2), ["", head]);
+  children[1].finish(head + first + second);
+  assert.equal((await run).deck.title, "Loops");
+});
+
+test("a class turn still streams only its top-level text", async () => {
+  const { spawn, children } = manualSpawn();
+  const g = createClaudeGateway({ env, cwd: dir, spawn, validate: () => {} });
+  const seen = [];
+  const run = g.run("classroom-turn", {}, { onText: (t) => seen.push(t) });
+  await tick();
+  children[0].init();
+  children[0].delta('{"text":"Hi"');
+  await tick();
+  children[0].finish('{"text":"Hi"}');
+  await run;
+  assert.deepEqual(seen, ["Hi"]);
+});
+
+const assessPacket = () => ({
+  encounter: "question-0",
+  evidenceCutoffSequence: 3,
+  problem: {
+    contract: { objectiveIds: ["PY:O1"], depth: 2 },
+    scopeDefinitions: [{ id: "PY:O1/D2", facets: [{ id: "scope" }] }],
+  },
+  history: [
+    { seq: 1, author: "system", kind: "validation", text: "Synthetic note" },
+    { seq: 2, author: "human", kind: "reasoning", text: "Synthetic work" },
+    { seq: 3, author: "human", kind: "edit", text: "Synthetic edit" },
+  ],
+});
+const assessFinding = (over = {}) => ({
+  objectiveId: "PY:O1",
+  facet: "scope",
+  outcome: "independent",
+  rationale: "Synthetic rationale",
+  evidence: [2],
+  ...over,
+});
+const assessReply = (over = {}) => ({
+  findings: [assessFinding()],
+  scopeReviews: [
+    { id: "PY:O1/D2", completeCoverage: true, rationale: "Synthetic" },
+  ],
+  helpAttributions: [],
+  visitOutcome: "usable",
+  ...over,
+});
+const assessCheck = (answer, packet = assessPacket(), options) =>
+  validateAnswer(
+    { operation: "assess", payload: { requestId: "a", packet } },
+    answer,
+    options,
+  );
+
+test("an assessment the app would accept passes the relay's structure check", () => {
+  assessCheck(assessReply());
+  assessCheck(assessReply({ findings: [assessFinding({ depth: 2 })] }));
+  assessCheck(
+    assessReply({
+      findings: [
+        assessFinding({ outcome: "assisted", assistance: "hinted" }),
+        assessFinding({ facet: "other", outcome: "unknown", evidence: [] }),
+      ],
+      historicalMappings: null,
+    }),
+  );
+  // The app, not the packet, settles these: a facet the learner's record
+  // names, a help message shown after the cutoff, a seq the packet left out.
+  assessCheck(
+    assessReply({
+      findings: [
+        assessFinding({ facet: "known-to-the-record-only", evidence: [2] }),
+        assessFinding({ facet: "f2", outcome: "unknown", evidence: [0] }),
+      ],
+      helpAttributions: [
+        { messageId: "not-in-the-packet", facets: [], rationale: "Synthetic" },
+      ],
+    }),
+  );
+});
+
+test("an assessment with a structural slip the app is certain to refuse is rejected for correction", () => {
+  const cases = [
+    [{ findings: [assessFinding(), assessFinding()] }, /repeats an earlier/],
+    [{ findings: [assessFinding({ objectiveId: "ZZ" })] }, /objectiveId/],
+    [{ findings: [assessFinding({ depth: "D2" })] }, /depth must be omitted/],
+    [{ findings: [assessFinding({ outcome: "passed" })] }, /outcome must be/],
+    [{ findings: [assessFinding({ rationale: " " })] }, /rationale/],
+    [{ findings: [assessFinding({ assistance: "hinted" })] }, /assistance/],
+    [{ findings: [assessFinding({ evidence: "2" })] }, /evidence must be/],
+    [{ findings: [assessFinding({ evidence: [2, 2] })] }, /distinct/],
+    [{ findings: [assessFinding({ evidence: [999] })] }, /after packet/],
+    [{ findings: [assessFinding({ evidence: [] })] }, /at least one seq/],
+    [{ findings: [assessFinding({ evidence: [1] })] }, /written by the human/],
+    [
+      { findings: Array.from({ length: 41 }, (_, i) => assessFinding({ facet: `f${i}`, outcome: "unknown", evidence: [] })) }, // prettier-ignore
+      /at most 40 findings/,
+    ],
+    [
+      { scopeReviews: [{ id: "ghost", completeCoverage: true, rationale: "x" }] }, // prettier-ignore
+      /scopeDefinitions/,
+    ],
+    [
+      { scopeReviews: [{ id: "PY:O1/D2", completeCoverage: "yes", rationale: "x" }] }, // prettier-ignore
+      /boolean completeCoverage/,
+    ],
+    [
+      { scopeReviews: [assessReply().scopeReviews[0], assessReply().scopeReviews[0]] }, // prettier-ignore
+      /repeats an earlier scope review/,
+    ],
+    [{ helpAttributions: [null] }, /helpAttributions\[0\]/],
+    [
+      { historicalMappings: [{ scopeId: "s", facet: "f" }, { scopeId: "s", facet: "f" }] }, // prettier-ignore
+      /historicalMappings/,
+    ],
+  ];
+  for (const [over, message] of cases) {
+    assert.throws(() => assessCheck(assessReply(over)), message);
+    // The app refuses it on the last attempt too, so it is never kept.
+    assert.throws(
+      () => assessCheck(assessReply(over), undefined, { final: true }),
+      message,
+    );
+  }
+});
+
+test("the structure check skips what an older saved packet does not carry", () => {
+  // No contract, cutoff, history or scope definitions: only shape is checked.
+  assessCheck(
+    assessReply({
+      findings: [assessFinding({ objectiveId: "ZZ", evidence: [999] })],
+      scopeReviews: [{ id: "any", completeCoverage: false, rationale: "x" }],
+    }),
+    { encounter: "question-0" },
+  );
+  assert.throws(
+    () =>
+      assessCheck(assessReply({ findings: [assessFinding({ outcome: 1 })] }), {
+        encounter: "question-0",
+      }),
+    /outcome must be/,
+  );
+});
+
+test("on the last attempt an undrawn question's findings are checked as the app will read them", () => {
+  const packet = {
+    ...assessPacket(),
+    drawingAnswers: [{ part: 1, drawn: false }],
+  };
+  // Credited without a drawing: the app reads it as unknown and drops its
+  // assistance, so the stray assistance and missing evidence are no slip.
+  const answer = assessReply({
+    findings: [assessFinding({ assistance: "given", evidence: [] })],
+  });
+  assert.throws(() => assessCheck(answer, packet), /drawing/);
+  assessCheck(answer, packet, { final: true });
+});
+
+test("the lesson plan runs like the class it replaces: Opus high, same time bounds, progress text streamed", () => {
+  const plan = taskProfile("class-plan");
+  const classroom = taskProfile("classroom");
+  assert.equal(plan.model, "opus");
+  assert.equal(plan.effort, "high");
+  assert.equal(plan.timeoutMs, classroom.timeoutMs);
+  assert.equal(plan.idleMs, classroom.idleMs);
+  // The reply leads with a top-level text, so the raw reply is not streamed.
+  assert.equal(plan.streamRaw, undefined);
+  // Room for the whole 48,000-byte plan after its progress text.
+  assert.ok(plan.rejectedMax >= 48_000 + 1500);
+  assert.deepEqual(plan.stableKeys, ["curriculum"]);
+  const { system, user } = buildPrompt("class-plan", {
+    requestId: "p1",
+    curriculum: "CURRICULUM-TEXT",
+    learnerWords: "LEARNER-NOTE",
+  });
+  assert.match(system, /CURRICULUM-TEXT/);
+  assert.match(system, /Return \{requestId, text, plan\}/);
+  assert.doesNotMatch(system, /LEARNER-NOTE/);
+  assert.match(user, /LEARNER-NOTE/);
+});
+
+test("a lesson plan streams its progress lines, and a refused plan is corrected with the problem named", async () => {
+  const good = {
+    v: 1,
+    title: "How a queue works",
+    summary: "First in, first out.",
+    minutes: 8,
+    lastPart: true,
+    methods: ["worked-example"],
+    points: ["p1", "p2", "p3"].map((id, at) => ({
+      id,
+      goal: `Goal ${id}.`,
+      facts: [`Fact ${id}.`],
+      exhibits: at === 0 ? ["x1"] : [],
+      ...(at > 0 ? { check: `c${at}` } : {}),
+    })),
+    exhibits: [
+      { id: "x1", block: { kind: "code", language: "python", code: "q = []" } },
+    ],
+    checks: ["c1", "c2"].map((id) => ({
+      id,
+      kind: "short",
+      prompt: `Prompt ${id}?`,
+      answer: `Answer ${id}.`,
+    })),
+  };
+  const bad = structuredClone(good);
+  bad.points[1].check = "c9";
+  const reply = (plan) =>
+    JSON.stringify({
+      requestId: "plan-1",
+      text: "First part\nSecond part",
+      plan,
+    });
+  const replies = [reply(bad), reply(good)];
+  const seen = [];
+  const calls = [];
+  const spawn = (binary, args) => {
+    assert.ok(args.includes("--include-partial-messages"));
+    const child = new EventEmitter();
+    child.stdout = new PassThrough();
+    child.stderr = new PassThrough();
+    child.stdin = new PassThrough();
+    child.kill = () => {};
+    const call = { input: "" };
+    calls.push(call);
+    child.stdin.on("data", (d) => (call.input += d));
+    const text = replies.shift();
+    // Split inside the progress text, so it is seen growing.
+    const cut = text.indexOf("First part") + 5;
+    setImmediate(() => {
+      child.stdout.write(
+        `${JSON.stringify({ type: "system", subtype: "init", model: "claude-opus-5" })}\n`,
+      );
+      for (const part of [text.slice(0, cut), text.slice(cut)])
+        child.stdout.write(
+          `${JSON.stringify({ type: "stream_event", event: { delta: { type: "text_delta", text: part } } })}\n`,
+        );
+      child.stdout.write(
+        `${JSON.stringify({ type: "result", subtype: "success", is_error: false, result: text })}\n`,
+      );
+      child.stdout.end();
+      child.emit("close", 0);
+    });
+    return child;
+  };
+  const rows = [];
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    spawn,
+    usageLog: (row) => rows.push(row),
+  });
+  const answer = await g.run(
+    "class-plan",
+    { requestId: "plan-1", topic: { track: "PY", id: "T05" } },
+    { onText: (t) => seen.push(t) },
+  );
+  assert.equal(answer.plan.points[1].check, "c1");
+  assert.deepEqual(seen, [
+    "First",
+    "First part\nSecond part",
+    "",
+    "First",
+    "First part\nSecond part",
+  ]);
+  assert.match(
+    calls[1].input,
+    /Your previous answer was rejected: The lesson plan cannot be used: /,
+  );
+  assert.match(calls[1].input, /c9/);
+  assert.match(calls[1].input, /change nothing else that was fine/);
+  assert.deepEqual(
+    rows.map((row) => [row.operation, row.alias, row.effort, row.outcome]),
+    [
+      ["class-plan", "opus", "high", "rejected"],
+      ["class-plan", "opus", "high", "accepted"],
+    ],
+  );
+});
+
+test("a slide made in a class runs as a live call: Opus high, its progress text streamed, stopped at once when its caller leaves", async () => {
+  const exhibit = taskProfile("class-exhibit");
+  assert.equal(exhibit.model, "opus");
+  assert.equal(exhibit.effort, "high");
+  // No fixed limit on a slide: only the browser's own 30-minute ceiling for
+  // any request, and the stall guard below (silence for 90 s ends it).
+  assert.equal(exhibit.timeoutMs, 30 * 60_000);
+  assert.equal(exhibit.idleMs, 90_000);
+  // While the process is alive the page hears from it at least this often.
+  assert.equal(exhibit.aliveMs, 15_000);
+  // The reply leads with a top-level text, so the raw reply is not streamed.
+  assert.equal(exhibit.streamRaw, undefined);
+  // Room for the whole 12,000-byte slide after its progress text.
+  assert.ok(exhibit.rejectedMax >= 12_000 + 400);
+  assert.deepEqual(exhibit.stableKeys, ["curriculum"]);
+  const { system, user } = buildPrompt("class-exhibit", {
+    requestId: "s1",
+    question: "LEARNER-QUESTION",
+    curriculum: "CURRICULUM-TEXT",
+  });
+  assert.match(system, /CURRICULUM-TEXT/);
+  assert.match(system, /Return \{requestId, text, exhibit\}/);
+  assert.doesNotMatch(system, /LEARNER-QUESTION/);
+  assert.match(user, /LEARNER-QUESTION/);
+
+  // Stop, the class ending or the page leaving stops Claude at once.
+  const { spawn, children } = manualSpawn();
+  const rows = [];
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    abandonedGraceMs: 60_000,
+    usageLog: (row) => rows.push(row),
+  });
+  const left = new AbortController();
+  const running = g.run(
+    "class-exhibit",
+    { requestId: "slide-stop" },
+    { signal: left.signal },
+  );
+  await tick();
+  assert.equal(children.length, 1);
+  left.abort();
+  assert.ok(children[0].killed, "stopped at once");
+  await assert.rejects(running, { code: "CLAUDE_CANCELLED" });
+  await tick();
+  assert.equal(g.busy(), 0);
+});
+
+test("a slide's relay resends its text unchanged while the process writes on without changing it, so the page can tell it is alive", async () => {
+  const { spawn, children } = manualSpawn();
+  let clock = 0;
+  const g = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn,
+    now: () => clock,
+  });
+  const texts = [];
+  const running = g.run(
+    "class-exhibit",
+    { requestId: "slide-alive" },
+    { onText: (t) => texts.push(t) },
+  );
+  await tick();
+  const child = children[0];
+  child.init();
+  const thinking = () =>
+    child.write({
+      type: "stream_event",
+      event: { delta: { type: "thinking_delta", thinking: "hmm" } },
+    });
+  // Thinking before the first line: keep-alives of the empty text.
+  clock = 16_000;
+  thinking();
+  child.delta('{"text":"Step 1');
+  child.delta('","exhibit":{"kind":"steps"');
+  // The exhibit JSON after the text: no text change, so nothing until 15 s
+  // have passed since the last line, then the same text again.
+  clock = 20_000;
+  child.delta(',"title":"T"');
+  clock = 36_000;
+  child.delta(',"steps":[]');
+  clock = 40_000;
+  thinking();
+  clock = 52_000;
+  child.delta("}");
+  await tick();
+  assert.deepEqual(texts, ["", "Step 1", "Step 1", "Step 1"]);
+  child.finish('{"text":"Step 1","exhibit":{}}');
+  await running;
+
+  // A call without aliveMs (the tutor's reply) never resends.
+  const plain = manualSpawn();
+  const g2 = createClaudeGateway({
+    env,
+    cwd: dir,
+    validate: () => {},
+    spawn: plain.spawn,
+    now: () => clock,
+  });
+  const seen = [];
+  const other = g2.run(
+    "review-environment",
+    { requestId: "plain" },
+    { onText: (t) => seen.push(t) },
+  );
+  await tick();
+  plain.children[0].init();
+  plain.children[0].delta('{"text":"A');
+  clock += 60_000;
+  plain.children[0].delta('","n":1');
+  plain.children[0].finish('{"text":"A","n":1}');
+  await other;
+  assert.deepEqual(seen, ["A"]);
 });

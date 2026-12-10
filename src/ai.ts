@@ -439,6 +439,27 @@ function markGeneration(e: Encounter, id: string, phase: GenerationPhase) {
 /** A new identity for a generation request. */
 const newGenerationId = (g: StudyRecord, e: Encounter) =>
   `gen-${g.id}-${e.id}-${crypto.randomUUID()}`;
+/** Questions whose generation was cut off before any answer (the relay or the
+ * reply stream dropped). Kept in memory only: after a reload every saved
+ * generation is sent again anyway. A refused generation is never here, so it
+ * keeps waiting for its Retry button. */
+const interruptedGenerations = new WeakSet<Encounter>();
+/** The displayed question when its generation was cut off and nothing is
+ * writing it now: the same saved request may go again without asking. */
+export function resumableGeneration(
+  g: StudyRecord,
+  id: string | undefined,
+): Encounter | undefined {
+  const e = id ? g.encounters[id] : undefined;
+  return e &&
+    e.state !== "consumed" &&
+    !e.problem &&
+    !e.generation &&
+    !!e.pendingGeneration &&
+    interruptedGenerations.has(e)
+    ? e
+    : undefined;
+}
 export async function ensureProblem(g: StudyRecord, e: Encounter, r: Roadmap) {
   if (e.problem || e.state === "consumed") return;
   // Every question comes from Claude; there is no local stand-in.
@@ -451,6 +472,7 @@ export async function ensureProblem(g: StudyRecord, e: Encounter, r: Roadmap) {
     study = g.study,
     profile = study.profile;
   e.generation = generation;
+  interruptedGenerations.delete(e);
   markGeneration(e, generation, "writing");
   // Set once Claude has answered: a failure after that is the app refusing
   // the reply, not a transport failure.
@@ -502,6 +524,8 @@ export async function ensureProblem(g: StudyRecord, e: Encounter, r: Roadmap) {
       generationCurrent(g, e, generation)
     ) {
       e.error = String(err);
+      // Cut off before any answer: the same saved request is sent again.
+      if (!answered && isInterruption(err)) interruptedGenerations.add(e);
       // The gateway keeps an accepted answer by request id and payload, so a
       // retry under the same identity would be handed the reply the app just
       // refused. Renew only the identity; the captured request stays as it is.
@@ -609,6 +633,11 @@ export function regenerateQuestion(g: StudyRecord, e: Encounter, r: Roadmap) {
   delete e.chatDraft;
   delete e.executions;
   delete e.error;
+  // The tutor's board and an unsent drawing belong to the discarded question.
+  delete e.board;
+  delete e.drawingDraft;
+  delete e.drawingDraftBase;
+  interruptedGenerations.delete(e);
   delete e.workspaceBase;
   delete e.problemPresentedSequence;
   delete e.problemPresentedAt;
@@ -807,6 +836,10 @@ export function retryTutorRequest(
   delete job.error;
   delete job.resume;
   const operation = (async () => {
+    // Whether the relay's reply arrived, and whether the saved question then
+    // turned out to have changed underneath it (no fault of the reply).
+    let replied = false,
+      moved = false;
     try {
       if (!interactiveConnected(g) || status().mode !== job.provider)
         throw Error(
@@ -849,10 +882,12 @@ export function retryTutorRequest(
           (review &&
             (!sameIssuedProblem(payload.problem, e.problem) ||
               current?.seq !== job.questionSequence))
-        )
+        ) {
+          moved = true;
           throw Error(
             "Saved terminal conversation changed during review; no credit applied",
           );
+        }
       };
       checkSnapshot();
       const existing = e.tutor.find(
@@ -870,14 +905,21 @@ export function retryTutorRequest(
         ? await drawingAttachments(payload.messages)
         : [];
       if (attachments.length) checkSnapshot();
-      const reply = await request("tutor", payload, {
-        ...(attachments.length ? { attachments } : {}),
-        onText: (text) => {
-          if (job.state !== "pending") return;
-          streamingReplies.set(job, text);
-          onStreamingReply?.();
+      // Same request id and payload; the count alone makes the relay ask
+      // again instead of returning the answer the app refused.
+      const reply = await request(
+        "tutor",
+        job.refused ? { ...payload, refusedReplies: job.refused } : payload,
+        {
+          ...(attachments.length ? { attachments } : {}),
+          onText: (text) => {
+            if (job.state !== "pending") return;
+            streamingReplies.set(job, text);
+            onStreamingReply?.();
+          },
         },
-      }).finally(() => streamingReplies.delete(job));
+      ).finally(() => streamingReplies.delete(job));
+      replied = true;
       // Words alone answer no part that needs a drawing: the relay refuses
       // a reply that credits one of its facets while it can still retry, and
       // a reply that still does arrives here without that credit.
@@ -1079,6 +1121,11 @@ export function retryTutorRequest(
       job.resume =
         isInterruption(error) ||
         (job.provider === "claude-cli" && !interactiveConnected(g));
+      // The reply itself was refused: the learner's retry must reach Claude,
+      // so it is told apart from this one. A cut-off request, or one whose
+      // question changed underneath it, is resent unchanged.
+      if (replied && !moved && !job.resume)
+        job.refused = (job.refused ?? 0) + 1;
       studyEvent("tutor-reply-failed", {
         encounter: e.id,
         request: job.id,
