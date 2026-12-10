@@ -1986,31 +1986,40 @@ const slowScenes = (): SlowScene[] =>
     readFileSync("tests/fixtures/live-marks-slow-scenes.json", "utf8"),
   ) as SlowScene[];
 
-test("on the slowest made-up pages, a note is placed in well under 100 ms", () => {
+test("on the slowest made-up pages, the deadline places a note in a fraction of an unlimited search's time", () => {
   const scenes = slowScenes();
   assert.equal(scenes.length, 5);
   for (const scene of scenes) {
     const hand = createHand(scene.hand);
-    const build = () =>
-      buildMark(scene.mark, scene.measured, hand, {
-        ...scene.options,
-        clock: () => performance.now(),
-      });
-    // Once to warm up, then the middle of five.
-    build();
-    const took: number[] = [];
-    for (let run = 0; run < 5; run += 1) {
-      const began = performance.now();
-      const drawing = build();
-      took.push(performance.now() - began);
-      assert.ok(drawing?.label, `${scene.name}: placed`);
-    }
-    took.sort((a, b) => a - b);
-    // The search stops at 30 ms; the bound leaves room for a busy machine.
+    /** The middle of five timed builds, after one to warm up. */
+    const median = (clock: () => number) => {
+      const build = () =>
+        buildMark(scene.mark, scene.measured, hand, {
+          ...scene.options,
+          clock,
+        });
+      build();
+      const took: number[] = [];
+      for (let run = 0; run < 5; run += 1) {
+        const began = performance.now();
+        const drawing = build();
+        took.push(performance.now() - began);
+        assert.ok(drawing?.label, `${scene.name}: placed`);
+      }
+      return took.sort((a, b) => a - b)[2];
+    };
+    const timed = median(() => performance.now());
+    // A clock that never moves: the search runs to its end, as it did
+    // before the deadline existed. Measured on the same machine, so a slow
+    // runner slows both alike (locally 15-31 ms against 58-447 ms).
+    const unlimited = median(() => 0);
     assert.ok(
-      took[2] < 80,
-      `${scene.name}: placed in ${Math.round(took[2])} ms`,
+      timed < unlimited / 1.5,
+      `${scene.name}: placed in ${Math.round(timed)} ms, unlimited ${Math.round(unlimited)} ms`,
     );
+    // The search stops at 30 ms; a ceiling with room for a slow runner
+    // (85 ms seen on CI).
+    assert.ok(timed < 200, `${scene.name}: placed in ${Math.round(timed)} ms`);
   }
 });
 
