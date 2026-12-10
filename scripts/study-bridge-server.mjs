@@ -24,6 +24,7 @@ export function createStudyBridgeServer({
   pictures,
   live,
   listen,
+  vault,
 } = {}) {
   return createServer(async (req, res) => {
     res.setHeader("Content-Type", "application/json");
@@ -46,6 +47,7 @@ export function createStudyBridgeServer({
       if (pictures && (await pictures.route(req, res))) return;
       if (live && (await live.route(req, res))) return;
       if (listen && (await listen.route(req, res))) return;
+      if (vault && (await vault.route(req, res))) return;
       if (req.url === "/api/execute") {
         await executionRoute(req, res);
         return;

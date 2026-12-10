@@ -8,8 +8,10 @@ value `chatgpt-handoff` stays because saved records carry it.
 
 ## What to protect
 
-- The learner's real record. Saves live in the browser (IndexedDB plus a localStorage copy) and may still carry
-  fields written by earlier builds (legacy fields). Loading must keep working and those fields must be carried
+- The learner's real record. Saves live in the browser (IndexedDB plus a localStorage copy), with a copy on disk
+  in the checkout's git-ignored `.local/saves` (the bridge's vault, `scripts/save-vault.mjs`, with rolling history
+  in `.local/saves/history`; the classroom, lesson and drawing databases are snapshotted there too). Never delete or
+  rewrite `.local/saves` by hand. Saves may still carry fields written by earlier builds (legacy fields). Loading must keep working and those fields must be carried
   through untouched;
   `tests/legacy-save.test.ts` with `tests/fixtures/legacy-save/` guards this. Never change the save envelope,
   encoding or integrity scheme without an explicit migration.

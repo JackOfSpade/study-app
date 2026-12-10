@@ -13,6 +13,7 @@ import { createVoiceRoute } from "./voice-route.mjs";
 import { createPictureRoute } from "./picture-route.mjs";
 import { createLiveRoute } from "./live-route.mjs";
 import { createListenRoute } from "./listen-route.mjs";
+import { createSaveVault } from "./save-vault.mjs";
 import { BRIDGE_CODE_DIRECTORY, bridgeCodeHash } from "./lib/bridge-code.mjs";
 
 const CONTROL = "/_bridge-service";
@@ -81,6 +82,9 @@ async function startBridgeService(boot, options = {}) {
     pictures: createPictureRoute({ claude }),
     live,
     listen,
+    // The learner's saves on disk, in the checkout's git-ignored .local/saves.
+    vault:
+      options.vault ?? createSaveVault({ directory: join(local, "saves") }),
     reports: createBugReports({
       directory: join(local, "bug-reports"),
       usageLog,

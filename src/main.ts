@@ -69,7 +69,10 @@ import {
   SAVED_ELSEWHERE,
   savedElsewhere,
   saveFailureNotice,
+  useSaveVault,
 } from "./persistence";
+import { httpVault } from "./save-vault";
+import { backUpDatabases, restoreDatabases } from "./database-vault";
 import { durableLogStorage, RunLogs } from "./run-logs";
 import { watchStudyEvents } from "./study-events";
 import { readDurable, writeDurable } from "./storage";
@@ -178,6 +181,12 @@ let studyRecord: StudyRecord,
   active: string | undefined,
   /** The learner's latest question, open or still being prepared. */
   lastQuestion: string | undefined;
+/** A copy of the record and of its databases on disk (the checkout's
+ * .local/saves), so a cleared or different browser finds them again. */
+const saveVault = httpVault();
+useSaveVault(saveVault);
+// Before anything opens them: a missing or empty database is put back.
+await restoreDatabases(saveVault);
 try {
   const saved = await load();
   studyRecord = recover(saved ?? newSave());
@@ -243,6 +252,9 @@ const lessons = createLessons({
 });
 // load() never rejects: a failed read is reported through loadError().
 await lessons.load();
+// A record that could not be loaded is protected as it is: nothing about it
+// is copied over the disk copies until it loads again.
+if (!saveRecoveryError) backUpDatabases(saveVault);
 // Replies, completions, gradings and a failed fallback save copy are logged
 // as they settle, so a later report can be checked against the saved record.
 watchStudyEvents((type, data) => {

@@ -39,8 +39,11 @@ test("the home's Add button adds the TypeScript track in one click, locally", as
   await expect(home.locator('[data-home-view="curriculum"]')).toBeVisible();
 
   // Building, checking and adopting the revision is local: no bridge call.
+  // Copies of the save to disk (/api/vault) are storage, not AI work.
   expect(study.calls.length).toBe(before);
-  expect(apiRequests.slice(seen).filter((p) => p !== "/api/status")).toEqual(
-    [],
-  );
+  expect(
+    apiRequests
+      .slice(seen)
+      .filter((p) => p !== "/api/status" && !p.startsWith("/api/vault/")),
+  ).toEqual([]);
 });

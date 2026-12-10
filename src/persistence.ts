@@ -17,6 +17,7 @@ import {
   writeDurable,
 } from "./storage";
 import { briefError, studyEvent } from "./study-events";
+import type { VaultTransport } from "./save-vault";
 const KEY = "study-save-v1";
 /**
  * The save's key before the rename, in localStorage and in the earlier
@@ -95,9 +96,96 @@ export function savedElsewhere() {
 }
 export const SAVED_ELSEWHERE =
   "This record was saved more recently in another tab. Reload this tab to continue from the newer record; saving from here would replace it.";
+/** The disk copy (src/save-vault.ts) refused this tab's save because another
+ * browser or address saved a newer record there. */
+export const SAVED_IN_ANOTHER_BROWSER =
+  "This record was saved more recently in another browser or window. Reload to continue from the newer record; saving from here would replace it.";
+/** The vault's name for the record. */
+const VAULT_RECORD = "record";
+let vault: VaultTransport | undefined;
+/** Turn the disk copy on (main.ts) or off (tests). */
+export function useSaveVault(transport: VaultTransport | undefined) {
+  vault = transport;
+  vaultConflict = false;
+  vaultFailing = false;
+  vaultPending = undefined;
+}
+/** The serial of the newest save this tab's record descends from, as far as
+ * the vault may know it: sent with each write so the vault can refuse a tab
+ * whose record is older than the one on disk. */
+let vaultBase = 0;
+/** The vault holds a newer record than this tab: no further saves. */
+let vaultConflict = false;
+/** Set while writes to the vault fail, so each outage is reported once. */
+let vaultFailing = false;
+let vaultPending:
+  { payload: string; serial: number; force: boolean } | undefined;
+let vaultRunning: Promise<void> | undefined;
+/** Copy a stored save to disk. Newest wins: a save waiting behind a running
+ * write replaces any older one still waiting. Never fails a save. */
+function pushVault(
+  payload: string,
+  pushed: number,
+  force = false,
+  toDisk = true,
+) {
+  if (!vault || vaultConflict || !toDisk) return;
+  vaultPending = { payload, serial: pushed, force };
+  vaultRunning ??= drainVault().finally(() => (vaultRunning = undefined));
+}
+async function drainVault() {
+  while (vaultPending && vault && !vaultConflict) {
+    const next = vaultPending;
+    vaultPending = undefined;
+    try {
+      const result = await vault.put(VAULT_RECORD, {
+        serial: next.serial,
+        data: next.payload,
+        base: vaultBase,
+        ...(next.force ? { force: true } : {}),
+      });
+      if (result === "conflict") {
+        vaultConflict = true;
+        studyEvent("save-vault-conflict", { serial: next.serial });
+        return;
+      }
+      vaultBase = next.serial;
+      if (vaultFailing) studyEvent("save-vault-restored", {});
+      vaultFailing = false;
+    } catch (error) {
+      // A write that reached the disk although its answer was lost must not
+      // read as another browser's newer save on the next one.
+      vaultBase = Math.max(vaultBase, next.serial);
+      if (!vaultFailing)
+        studyEvent("save-vault-failed", { error: briefError(error) });
+      vaultFailing = true;
+    }
+  }
+}
+/**
+ * A record nobody has studied in yet: no question, archive, visit or
+ * assessment. Opening the app in a new browser makes one and saves it, so it
+ * is never sent to disk, and never wins over a copy that holds real work,
+ * however new it is (it would otherwise replace that work everywhere).
+ */
+export function untouched(g: StudyRecord) {
+  return (
+    g.seq === 0 &&
+    !Object.keys(g.encounters).length &&
+    !g.study.archives?.length &&
+    !g.study.visits?.length &&
+    !g.study.assessments?.length
+  );
+}
+/** Settles once the disk copy has caught up with every save made so far. */
+export async function vaultSettled() {
+  while (vaultRunning) await vaultRunning;
+}
 /** What the learner is told when a save fails. Saving again cannot help a
  * tab whose record is the older one, so that case says only what will. */
 export function saveFailureNotice(error: unknown) {
+  if (String(error).includes(SAVED_IN_ANOTHER_BROWSER))
+    return `Save failed: ${SAVED_IN_ANOTHER_BROWSER}`;
   return String(error).includes(SAVED_ELSEWHERE)
     ? `Save failed: ${SAVED_ELSEWHERE}`
     : `Save failed: ${String(error)}. Your result is still in this tab. Retry saving before leaving.`;
@@ -106,36 +194,50 @@ const checkpoints = createCheckpointQueue<{
   payload: string;
   checkpoint: boolean;
   serial: number;
-}>(async ({ payload, checkpoint, serial: checkpointSerial }) => {
-  try {
-    await writeDurable(KEY, payload);
-  } catch (error) {
-    if (checkpoint) return;
-    // A newer checkpoint may have reached local storage while this
-    // older durable transaction was pending. Never roll that fallback back.
-    let local: string | null = null;
+  replace: boolean;
+  toDisk: boolean;
+}>(
+  async ({
+    payload,
+    checkpoint,
+    serial: checkpointSerial,
+    replace,
+    toDisk,
+  }) => {
     try {
-      local = localStorage.getItem(KEY);
-    } catch {}
-    if (local)
+      await writeDurable(KEY, payload);
+    } catch (error) {
+      // The localStorage copy already holds it; the disk copy follows.
+      if (checkpoint)
+        return pushVault(payload, checkpointSerial, replace, toDisk);
+      // A newer checkpoint may have reached local storage while this
+      // older durable transaction was pending. Never roll that fallback back.
+      let local: string | null = null;
       try {
-        if (unpack(local).serial >= checkpointSerial) return;
+        local = localStorage.getItem(KEY);
       } catch {}
-    try {
-      localStorage.setItem(KEY, payload);
-    } catch {
-      throw error;
+      if (local)
+        try {
+          if (unpack(local).serial >= checkpointSerial) return;
+        } catch {}
+      try {
+        localStorage.setItem(KEY, payload);
+      } catch {
+        throw error;
+      }
+      retireLegacyLocal(checkpointSerial);
+      pushVault(payload, checkpointSerial, replace, toDisk);
+      return;
     }
+    // The strict transaction completed: this checkpoint is on disk under the new
+    // name, so older legacy copies are redundant. Removing the localStorage one
+    // also frees quota for the next synchronous mirror.
+    durableSerial = Math.max(durableSerial ?? 0, checkpointSerial);
     retireLegacyLocal(checkpointSerial);
-    return;
-  }
-  // The strict transaction completed: this checkpoint is on disk under the new
-  // name, so older legacy copies are redundant. Removing the localStorage one
-  // also frees quota for the next synchronous mirror.
-  durableSerial = Math.max(durableSerial ?? 0, checkpointSerial);
-  retireLegacyLocal(checkpointSerial);
-  retireLegacyStore(checkpointSerial);
-});
+    retireLegacyStore(checkpointSerial);
+    pushVault(payload, checkpointSerial, replace, toDisk);
+  },
+);
 /** Whether a legacy copy may go now that `written` is safely stored. A valid
  * copy may go when it is not newer. A damaged one has no readable serial, so
  * it goes only once `load()` offered its bytes to the learner, exactly as a
@@ -273,6 +375,8 @@ export function save(
     replace?: boolean;
   } = {},
 ) {
+  if (!options.replace && vaultConflict)
+    return Promise.reject(Error(SAVED_IN_ANOTHER_BROWSER));
   if (!options.replace && savedElsewhere())
     return Promise.reject(Error(SAVED_ELSEWHERE));
   const data = encode(g);
@@ -327,7 +431,13 @@ export function save(
       studyEvent("save-fallback-copy-restored", { chars: payload.length });
     mirrorCurrent = checkpoint;
   }
-  const written = checkpoints.enqueue({ payload, checkpoint, serial });
+  const written = checkpoints.enqueue({
+    payload,
+    checkpoint,
+    serial,
+    replace: !!options.replace,
+    toDisk: !untouched(g),
+  });
   // A write that failed left storage without this record: save it again.
   written.catch(() => {
     if (lastData === data) lastData = undefined;
@@ -343,21 +453,28 @@ async function attempt(read: () => string | null | Promise<string | null>) {
 }
 async function storedCopies() {
   // Independent reads: the legacy database opens alongside the current one.
-  const [durable, local, legacyDurable, legacyLocal] = await Promise.all([
-    attempt(() => readCurrentDurable(KEY)),
-    attempt(() => localStorage.getItem(KEY)),
-    attempt(() => readLegacyDurable(LEGACY_KEY)),
-    attempt(() => localStorage.getItem(LEGACY_KEY)),
-  ]);
+  const disk = vault;
+  const [durable, local, legacyDurable, legacyLocal, onDisk] =
+    await Promise.all([
+      attempt(() => readCurrentDurable(KEY)),
+      attempt(() => localStorage.getItem(KEY)),
+      attempt(() => readLegacyDurable(LEGACY_KEY)),
+      attempt(() => localStorage.getItem(LEGACY_KEY)),
+      attempt(async () =>
+        disk ? ((await disk.get(VAULT_RECORD))?.data ?? null) : null,
+      ),
+    ]);
   return {
     durable: durable.raw,
     local: local.raw,
     legacyDurable: legacyDurable.raw,
     legacyLocal: legacyLocal.raw,
+    vault: onDisk.raw,
     durableError: durable.error,
     localError: local.error,
     legacyDurableError: legacyDurable.error,
     legacyLocalError: legacyLocal.error,
+    vaultError: disk ? onDisk.error : undefined,
   };
 }
 /** Preserve the original stored bytes, including a damaged or unreadable copy.
@@ -378,7 +495,7 @@ export async function exportRecoveryBackup() {
 }
 /** A stored copy that failed validation while the other copy loaded. */
 interface RejectedCopy {
-  store: "durable" | "local" | "legacy-durable" | "legacy-local";
+  store: "durable" | "local" | "legacy-durable" | "legacy-local" | "vault";
   /** The stored bytes exactly as they were read. */
   raw: string;
   reason: string;
@@ -399,7 +516,15 @@ export async function load() {
   baseline = undefined;
   lastData = undefined;
   durableSerial = undefined;
+  vaultConflict = false;
+  vaultPending = undefined;
   const copies = await storedCopies();
+  // The disk copy is a help, never a gate: unreachable, the browser's own
+  // copies load as before and saves keep trying to reach it.
+  if (copies.vaultError)
+    studyEvent("save-vault-unreadable", {
+      error: briefError(copies.vaultError),
+    });
   // A fresh look at storage: the first save checks for the legacy database again.
   legacyStoreGone = false;
   const unreadable = Error(
@@ -426,6 +551,7 @@ export async function load() {
     record: StudyRecord;
     data: string;
     store: string;
+    raw: string;
   }[] = [];
   const refused: RejectedCopy[] = [];
   const stored = [
@@ -433,11 +559,12 @@ export async function load() {
     ["local", copies.local],
     ["legacy-durable", copies.legacyDurable],
     ["legacy-local", copies.legacyLocal],
+    ["vault", copies.vault],
   ] as const;
   for (const [store, raw] of stored)
     if (raw !== null)
       try {
-        valid.push({ ...unpack(raw), store });
+        valid.push({ ...unpack(raw), store, raw });
       } catch (error) {
         refused.push({ store, raw, reason: String(error) });
       }
@@ -454,10 +581,51 @@ export async function load() {
         "Saved checkpoints failed integrity checks. Export a recovery backup before starting over.",
       );
     markSerial((baseline = 0));
+    vaultBase = 0;
     return null;
   }
-  valid.sort((a, b) => b.serial - a.serial);
+  // Newest first, except that an untouched record never wins over real work.
+  valid.sort(
+    (a, b) =>
+      Number(untouched(a.record)) - Number(untouched(b.record)) ||
+      b.serial - a.serial,
+  );
   serial = valid[0].serial;
+  // Every copy seen here is one this tab knowingly supersedes on disk.
+  vaultBase = Math.max(...valid.map((copy) => copy.serial));
+  if (valid[0].store === "vault") {
+    studyEvent("save-loaded-from-disk", {
+      serial,
+      browser: valid.some((copy) => copy.store !== "vault"),
+    });
+    // The disk copy replaces this browser's own, which the first save
+    // overwrites: keep a different browser record in the disk history first.
+    // The vault files a write older than its own as a conflict copy, without
+    // touching the current one.
+    const displaced = valid.find(
+      (copy) =>
+        copy.store !== "vault" &&
+        copy.data !== valid[0].data &&
+        !untouched(copy.record),
+    );
+    if (displaced && vault)
+      void vault
+        .put(VAULT_RECORD, {
+          serial: displaced.serial,
+          data: displaced.raw,
+          base: 0,
+        })
+        .catch(() => {});
+  }
+  // A disk copy that is missing or older than the record loaded is brought up
+  // to date at once: an unchanged record is not saved again, so nothing else
+  // would write it there.
+  else if (
+    !copies.vaultError &&
+    !untouched(valid[0].record) &&
+    !valid.some((copy) => copy.store === "vault" && copy.data === valid[0].data)
+  )
+    pushVault(valid[0].raw, serial);
   // This tab now holds the newest readable record. The marker is set to it
   // rather than compared with it: a marker left ahead of every readable copy
   // (a save that never reached storage) would otherwise refuse saves for good.
@@ -471,7 +639,9 @@ export async function load() {
     valid.some((copy) => copy.store === "durable") &&
     valid.every(
       (copy) =>
-        (copy.store === "durable" || copy.store === "local") &&
+        (copy.store === "durable" ||
+          copy.store === "local" ||
+          copy.store === "vault") &&
         copy.data === valid[0].data,
     )
   ) {
