@@ -446,6 +446,9 @@ export function seriesPayloadOf(
   return payload;
 }
 
+/** The request's `size` (lectureSize). */
+export type LectureSize = { minutes: number; finish: boolean };
+
 /**
  * How the app sizes a class that has little left to teach, so a small topic
  * gets a short class instead of being padded to 30 minutes (the class-plan
@@ -455,7 +458,12 @@ export function seriesPayloadOf(
  * depth 3), a later lecture's `series.left` items plus what the last lecture
  * shows to bring back (points not reached, wrong or partly right checks, the
  * learner's questions and confusions), and a re-teach's stuck and improving
- * points. Each count is generous, so the estimate is a ceiling.
+ * points. Each count is generous, so the estimate is a ceiling. Two bands are
+ * sent: at or under `short` the class must finish the topic within the
+ * estimate (`finish: true`); from there up to `cap` the estimate is rough, so
+ * it only caps padding: the class may not run past what the topic needs, but
+ * may still split the topic when it truly needs more than one class
+ * (`finish: false`, the learner's decision of 2026-12-09).
  */
 export const LECTURE_SIZE = Object.freeze({
   /** Opening and consolidation. */
@@ -466,15 +474,22 @@ export const LECTURE_SIZE = Object.freeze({
   perRecall: 3,
   perStuck: 12,
   perImproving: 3,
-  /** Only an estimate at or under this is sent: anything bigger is a full
-   * lecture (or more), and the 30-minute rule already sizes it. */
+  /** An estimate at or under this is clearly less than a lecture: the class
+   * finishes the topic within it (`finish: true`). */
   short: 22,
+  /** An estimate above `short` and at or under this caps padding only
+   * (`finish: false`); anything bigger is a full lecture (or more), and the
+   * 30-minute rule already sizes it. */
+  cap: 29,
   /** The shortest class the estimate ever names. */
   floor: 8,
 });
 
-/** The request's `size` ({minutes}: the most this class needs, when what is
- * left of the topic is clearly less than a lecture), or undefined. */
+/** The request's `size`, or undefined: {minutes, finish}, where minutes is
+ * the most this class needs by the count and finish is true when what is left
+ * is clearly less than a lecture (the class finishes the topic within it) and
+ * false when the count is under a lecture but rough (the class may not pad
+ * past it, but may still split the topic). */
 export function lectureSize(
   topic: { depth: number; objectives: readonly unknown[] },
   series?: Pick<SeriesPayload, "left" | "lastLecture">,
@@ -482,7 +497,7 @@ export function lectureSize(
     stuck: readonly unknown[];
     improving: readonly unknown[];
   },
-): { minutes: number } | undefined {
+): LectureSize | undefined {
   const S = LECTURE_SIZE;
   let need = S.overhead;
   if (attemptRecord?.stuck.length) {
@@ -507,5 +522,6 @@ export function lectureSize(
     if (!topic.objectives.length) return undefined;
     need += S.perObjective[depth - 1] * topic.objectives.length;
   }
-  return need <= S.short ? { minutes: Math.max(need, S.floor) } : undefined;
+  if (need > S.cap) return undefined;
+  return { minutes: Math.max(need, S.floor), finish: need <= S.short };
 }

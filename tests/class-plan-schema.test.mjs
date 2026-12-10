@@ -656,6 +656,45 @@ test("lint: a class told its size that pads past it or splits the topic anyway",
     lintLectureSize({ ...older, minutes: 12 }, { minutes: 16 }),
     [],
   );
+  // finish true is the same as a size without the field.
+  assert.deepEqual(
+    lintLectureSize({ ...made, minutes: 21 }, { minutes: 16, finish: true }),
+    lintLectureSize({ ...made, minutes: 21 }, { minutes: 16 }),
+  );
+  assert.equal(
+    lintLectureSize(
+      { ...made, lastPart: false, later: ["More"], minutes: 30 },
+      { minutes: 16, finish: true },
+    ).length,
+    1,
+  );
+});
+
+test("lint: a class told a rough size (finish false) may split, but may not pad", () => {
+  const made = normalizeClassPlan({ ...plan(), part: 1, lastPart: true }).plan;
+  const rough = { minutes: 24, finish: false };
+  // Finishing the topic within the size plus the slack is fine.
+  for (const minutes of [12, 24, 28])
+    assert.deepEqual(lintLectureSize({ ...made, minutes }, rough), []);
+  // Finishing it past that is padding, as in the finish band.
+  assert.deepEqual(lintLectureSize({ ...made, minutes: 29 }, rough), [
+    "plan.minutes is 29, but what is left of this topic needs only about 24 minutes (payload.size.minutes): keep only the points the objectives need, drop any point added to fill the time, and set plan.minutes to what the remaining points take",
+  ]);
+  assert.equal(lintLectureSize({ ...made, minutes: 30 }, rough).length, 1);
+  // Splitting the topic is accepted, at any length: a first class of a
+  // split topic is a normal lecture (lintClassPlan judges a short one).
+  for (const minutes of [20, 30, 33])
+    assert.deepEqual(
+      lintLectureSize(
+        { ...made, lastPart: false, later: ["More"], minutes },
+        rough,
+      ),
+      [],
+    );
+  // A stored plan that never said whether it was the last: only its minutes.
+  const { lastPart: _l, ...older } = made;
+  assert.deepEqual(lintLectureSize({ ...older, minutes: 28 }, rough), []);
+  assert.equal(lintLectureSize({ ...older, minutes: 29 }, rough).length, 1);
 });
 
 test("lint: a board number no point states, and board layout", () => {

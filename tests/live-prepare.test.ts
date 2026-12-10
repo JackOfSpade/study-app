@@ -274,7 +274,7 @@ test("a class is planned, its figures made, and stored ready, with progress on t
   assert.equal(p.topic.name, "Queues");
 
   // A one-objective topic is told it needs a short class.
-  assert.deepEqual(p.size, { minutes: 14 });
+  assert.deepEqual(p.size, { minutes: 14, finish: true });
   assert.deepEqual(Object.keys(p).slice(-2), ["size", "curriculum"]);
 
   // What the class is planned from shows at once, before the author's lines,
@@ -1124,12 +1124,25 @@ test("the lines shown while a class is planned say only what is true of the requ
   }
 });
 
-test("a class with little left to teach is told its size, and a full topic is not", () => {
+test("a class with little left to teach is told its size, one under a lecture its cap, and a full topic neither", () => {
   // One objective: short. Five objectives: the 30-minute rule sizes it.
   assert.deepEqual(
     (classPlanPayload(topic, 1, "r1", "C", undefined) as J).size,
-    { minutes: 14 },
+    { minutes: 14, finish: true },
   );
+  // Two objectives: under a lecture by the count, so padding is capped, but
+  // the class is not told to finish the topic.
+  const two = {
+    ...topic,
+    objectives: [1, 2].map((n) => ({
+      id: `PY.T05.${n}`,
+      description: `Goal ${n}`,
+    })),
+  } as ClassroomTopic;
+  assert.deepEqual((classPlanPayload(two, 1, "r1", "C", undefined) as J).size, {
+    minutes: 24,
+    finish: false,
+  });
   const big = {
     ...topic,
     objectives: [1, 2, 3, 4, 5].map((n) => ({
@@ -1156,7 +1169,7 @@ test("a class with little left to teach is told its size, and a full topic is no
       } as J,
     },
   ) as J;
-  assert.deepEqual(reteach.size, { minutes: 16 });
+  assert.deepEqual(reteach.size, { minutes: 16, finish: true });
   // A later lecture with one item left and nothing to bring back.
   const series = {
     ...seriesPayload(2),
@@ -1179,7 +1192,7 @@ test("a class with little left to teach is told its size, and a full topic is no
     {},
     series,
   ) as J;
-  assert.deepEqual(later.size, { minutes: 12 });
+  assert.deepEqual(later.size, { minutes: 12, finish: true });
   assert.deepEqual(Object.keys(later).slice(-3), [
     "series",
     "size",

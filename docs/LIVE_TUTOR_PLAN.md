@@ -73,8 +73,9 @@ The preparing screen streams progress: the reply puts a top-level `text` field f
 planned), which the gateway's stream reader already surfaces. That first line comes only after the model's thinking
 (86 to 198 s in the first test; the CLI streams no thinking text), so the app shows its own lines about what the
 class is planned from at once, and how long the wait is (`planningLines`, `src/live-prepare.ts`). A class with
-little left to teach is sent `size: {minutes}` (`lectureSize`, `src/live-series.ts`) so it is not padded to 30
-minutes.
+less than a lecture left to teach is sent `size: {minutes, finish}` (`lectureSize`, `src/live-series.ts`) so it is
+not padded to 30 minutes: at 22 minutes or less it must finish the topic, and from 23 to 29 the estimate only caps a
+class that finishes the topic, while a topic that truly needs more may still be split.
 
 ### The live session (bridge)
 

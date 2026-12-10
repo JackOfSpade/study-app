@@ -493,23 +493,26 @@ test("seriesPayloadOf needs an earlier lecture", () => {
   assert.throws(() => seriesPayloadOf([], 2), RangeError);
 });
 
-test("a class with little left is sized short; a full topic is left to the 30-minute rule", () => {
+test("a class with little left is sized short, one under a lecture is capped, and a full topic is left to the 30-minute rule", () => {
   const topicOf = (depth: number, n: number) => ({
     depth,
     objectives: Array.from({ length: n }, (_, i) => ({ id: `o${i + 1}` })),
   });
   // A first lecture: 4 minutes to open and close, plus each objective.
-  assert.deepEqual(lectureSize(topicOf(3, 1)), { minutes: 16 });
-  assert.deepEqual(lectureSize(topicOf(1, 1)), { minutes: 14 });
-  assert.deepEqual(lectureSize(topicOf(2, 1)), { minutes: 14 });
-  // Two objectives or more are no longer clearly short.
-  assert.equal(lectureSize(topicOf(1, 2)), undefined);
-  assert.equal(lectureSize(topicOf(3, 2)), undefined);
+  assert.deepEqual(lectureSize(topicOf(3, 1)), { minutes: 16, finish: true });
+  assert.deepEqual(lectureSize(topicOf(1, 1)), { minutes: 14, finish: true });
+  assert.deepEqual(lectureSize(topicOf(2, 1)), { minutes: 14, finish: true });
+  // Two objectives are under a lecture by the count, but not clearly: the
+  // estimate caps padding without asking the class to finish the topic.
+  assert.deepEqual(lectureSize(topicOf(1, 2)), { minutes: 24, finish: false });
+  assert.deepEqual(lectureSize(topicOf(3, 2)), { minutes: 28, finish: false });
+  // Three objectives or more are a full lecture.
+  assert.equal(lectureSize(topicOf(1, 3)), undefined);
   assert.equal(lectureSize(topicOf(2, 5)), undefined);
   assert.equal(lectureSize(topicOf(2, 0)), undefined);
   // An out-of-range depth is read as the nearest one.
-  assert.deepEqual(lectureSize(topicOf(7, 1)), { minutes: 16 });
-  assert.deepEqual(lectureSize(topicOf(0, 1)), { minutes: 14 });
+  assert.deepEqual(lectureSize(topicOf(7, 1)), { minutes: 16, finish: true });
+  assert.deepEqual(lectureSize(topicOf(0, 1)), { minutes: 14, finish: true });
 
   // A later lecture: what is left plus what the last lecture brings back.
   const last = (over: Partial<SeriesPayload["lastLecture"]> = {}) =>
@@ -528,9 +531,7 @@ test("a class with little left is sized short; a full topic is left to the 30-mi
   const one = topicOf(2, 5);
   assert.deepEqual(
     lectureSize(one, { left: ["Why it is linear"], lastLecture: last() }),
-    {
-      minutes: 12,
-    },
+    { minutes: 12, finish: true },
   );
   // A partly right check and a question: 6 more minutes.
   assert.deepEqual(
@@ -544,7 +545,7 @@ test("a class with little left is sized short; a full topic is left to the 30-mi
         questions: ["Window or two pointers?"],
       }),
     }),
-    { minutes: 18 },
+    { minutes: 18, finish: true },
   );
   // Two items left and a lot to bring back is a full lecture.
   assert.equal(
@@ -566,24 +567,57 @@ test("a class with little left is sized short; a full topic is left to the 30-mi
   const record = { stuck: [{}], improving: [{}] };
   assert.deepEqual(
     lectureSize(one, { left: [], lastLecture: last() }, record),
-    {
-      minutes: 19,
-    },
+    { minutes: 19, finish: true },
   );
-  assert.deepEqual(lectureSize(one, undefined, record), { minutes: 19 });
-  assert.equal(
+  assert.deepEqual(lectureSize(one, undefined, record), {
+    minutes: 19,
+    finish: true,
+  });
+  assert.deepEqual(
     lectureSize(one, undefined, { stuck: [{}, {}], improving: [] }),
+    { minutes: 28, finish: false },
+  );
+  assert.equal(
+    lectureSize(one, undefined, { stuck: [{}, {}], improving: [{}] }),
     undefined,
   );
   // An attempt record with nothing stuck sizes the class as usual.
   assert.deepEqual(
     lectureSize(topicOf(3, 1), undefined, { stuck: [], improving: [{}] }),
-    { minutes: 16 },
+    { minutes: 16, finish: true },
   );
   // Never below the floor.
   assert.equal(LECTURE_SIZE.floor, 8);
   assert.deepEqual(
     lectureSize(one, { left: [], lastLecture: last({ questions: ["q"] }) }),
-    { minutes: 8 },
+    { minutes: 8, finish: true },
+  );
+  // The band edges: 22 finishes the topic, 23 to 29 cap padding, 30 and
+  // over are left to the 30-minute rule.
+  assert.equal(LECTURE_SIZE.short, 22);
+  assert.equal(LECTURE_SIZE.cap, 29);
+  /** A later lecture: 4 + 8 a left item + 3 a question brought back. */
+  const later = (left: number, questions: number) =>
+    lectureSize(one, {
+      left: Array.from({ length: left }, (_, i) => `item ${i}`),
+      lastLecture: last({
+        questions: Array.from({ length: questions }, (_, i) => `q${i}`),
+      }),
+    });
+  assert.deepEqual(later(2, 0), { minutes: 20, finish: true });
+  assert.deepEqual(
+    lectureSize(one, undefined, { stuck: [{}], improving: [{}, {}] }),
+    { minutes: 22, finish: true },
+  );
+  assert.deepEqual(later(2, 1), { minutes: 23, finish: false });
+  assert.deepEqual(later(2, 2), { minutes: 26, finish: false });
+  assert.deepEqual(later(3, 0), { minutes: 28, finish: false });
+  assert.deepEqual(later(2, 3), { minutes: 29, finish: false });
+  assert.equal(later(1, 6), undefined); // 30
+  assert.equal(later(2, 4), undefined); // 32
+  // A re-teach in the cap band: 4 + 12 + 3 x 3 = 25.
+  assert.deepEqual(
+    lectureSize(one, undefined, { stuck: [{}], improving: [{}, {}, {}] }),
+    { minutes: 25, finish: false },
   );
 });

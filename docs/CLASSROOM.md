@@ -116,14 +116,17 @@ when it is not, what is left to teach (`later`, 1-8 short items). A topic that f
 the last class is as short as what is left, never padded. A topic can have at most 20 classes; the twentieth is
 always the last.
 
-When what is left is clearly less than a lecture, the app says how short the class should be: the request carries
-`size: {minutes}` (`lectureSize` in `src/live-series.ts`), counted from the topic's objectives for a first class (4
-minutes to open and close plus 10 an objective, 12 at depth 3), from `series.left` plus what the last class brings
-back (points not reached, wrong or partly right checks, questions, confusions) for a later one, and from the stuck
-and improving points for a re-teach. It is sent only when the count is 22 minutes or less, so a topic of two or more
-objectives is still sized by the 30-minute rule. A plan told its size must finish the topic and stay within
-`size.minutes` plus 4; the relay asks for one correction otherwise (`lintLectureSize`), and never refuses the class
-over it on the last attempt.
+When what is left is less than a lecture by the app's count, the app says how short the class should be: the request
+carries `size: {minutes, finish}` (`lectureSize` in `src/live-series.ts`), counted from the topic's objectives for a
+first class (4 minutes to open and close plus 10 an objective, 12 at depth 3), from `series.left` plus what the last
+class brings back (points not reached, wrong or partly right checks, questions, confusions) for a later one, and from
+the stuck and improving points for a re-teach. A count of 22 minutes or less is sent with `finish: true`: what is left
+is clearly less than a lecture, so the plan must finish the topic and stay within `size.minutes` plus 4. A count of 23
+to 29 minutes (two objectives, for example) is rough, so it is sent with `finish: false` as a cap on padding only: a
+plan that finishes the topic must stay within `size.minutes` plus 4, never padded to 30, but the planner may still
+split the topic when it truly needs more than one class, and that first class is then a normal lecture. A count of 30
+or more is not sent, and the 30-minute rule sizes the class. The relay asks for one correction when a plan breaks its
+band (`lintLectureSize`), and never refuses the class over it on the last attempt.
 
 - **Where they are kept.** Class 1 is the topic's row in the `sessions` store, under the topic's key as before, so
   every class stored before lectures existed is class 1 and, having no `lastPart`, the topic's last. Class n (2 to 20) is the row `<topic key>#L<n>`; its photos are stored under that row's key, so preparing one class never
@@ -144,7 +147,10 @@ over it on the last attempt.
   first), the learner's questions, what they said when they cut the tutor off or asked to slow down or go again,
   and what they asked to have drawn. The digest is at most about 6 KB. The writer continues from what is left,
   recalls briefly what the learner got wrong, found confusing or did not reach, opens by linking back, and tailors
-  the class to the learner's questions and answers. The learner's words go only into this request.
+  the class to the learner's questions and answers. The last class's digest outranks the learner's profile and
+  note, which may predate it (a profile update that failed, ran past the wait or was cut off by a reload): a
+  misconception, gap or focus there that a check answered right in the last class covers is settled, and is not
+  taught again. The learner's words go only into this request.
 - **The tutor is told where the class stands** ("This is class 2 of this topic; earlier classes covered …", whether
   more follow, and for a re-teach that it teaches the stuck points again in full). A class that is not the last
   ends by saying what the next class takes up, without summing up the whole topic.

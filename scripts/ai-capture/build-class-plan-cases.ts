@@ -492,6 +492,75 @@ const PREFIX_1_LOG: LiveLogEntry[] = [
   tutor(27 * MIN, "That's the topic."),
 ];
 
+/** Lecture 1 of sliding windows taught cleanly: every check right, one
+ * question, p5 unreached (the size band case plan-11). */
+const WINDOWS_1_CLEAN_LOG: LiveLogEntry[] = [
+  tutor(0, "Let's start with a window of fixed size.", {
+    tags: [tag("covered", { id: "p1" }, 30)],
+  }),
+  tutor(2 * MIN, "Quick check before we go on.", {
+    tags: [tag("check", { id: "c1" })],
+  }),
+  learner(
+    2 * MIN + 15_000,
+    "add the one entering on the right, subtract the one leaving",
+  ),
+  tutor(2 * MIN + 30_000, "Exactly right.", {
+    tags: [tag("verdict", { check: "c1" })],
+  }),
+  tutor(5 * MIN, "Now the window can change size.", {
+    tags: [tag("show", { id: "x1" })],
+  }),
+  tutor(10 * MIN, "Your turn.", { tags: [tag("check", { id: "c2" })] }),
+  learner(
+    10 * MIN + 40_000,
+    "Two steps: removing 3 leaves 7, still valid, then removing 1 leaves 6 and it stops.",
+  ),
+  tutor(10 * MIN + 50_000, "Yes.", {
+    tags: [tag("verdict", { check: "c2" }), tag("covered", { id: "p2" }, 4)],
+  }),
+  tutor(15 * MIN, "So the best length is recorded inside the loop.", {
+    tags: [tag("covered", { id: "p3" })],
+  }),
+  learner(
+    16 * MIN + 40_000,
+    "Does this still work if the array has negative numbers in it?",
+  ),
+  tutor(17 * MIN, "Good question; we'll come back to it."),
+  tutor(26 * MIN, "One more check.", {
+    tags: [tag("show", { id: "x2" }), tag("check", { id: "c3" }, 10)],
+  }),
+  learner(26 * MIN + 40_000, "3, the window abc"),
+  tutor(27 * MIN, "Right.", {
+    tags: [tag("verdict", { check: "c3" }), tag("covered", { id: "p4" }, 6)],
+  }),
+  tutor(31 * MIN, "That's where we stop today."),
+];
+
+/** The profile the update after the clean lecture 1 wrote, as
+ * `topic-intake` returned it at its production setting (run
+ * cp4-intake-after-w1, 2026-12-10): the misconception is gone and the focus
+ * says not to re-teach basic shrinking. */
+const WINDOWS_AFTER_1_PROFILE: TopicProfile = {
+  summary:
+    "Nice work in the first class: you got the add-and-subtract step for a fixed window, the left edge moving in the shortest-sum example, and the longest-unique-letters answer. Next we'll cover when this approach is safe to use, which is what your question about negative numbers is getting at.",
+  level: 1,
+  knows: [
+    "Fixed-size window slide: add the entering element, subtract the leaving one",
+    "Can trace how the left edge moves in a variable window for a shortest-sum example",
+    "Can work out the longest-unique-letters result on a short string",
+  ],
+  gaps: [
+    "Deciding when a variable window applies: validity must change in one direction as each edge moves (not yet taught)",
+    "Why negative numbers affect whether the approach works (asked, not yet taught)",
+    "Using counts or totals to express conditions about repeated items (not yet taught)",
+    "Why total edge movement is linear, and what breaks the pattern (not yet taught)",
+  ],
+  misconceptions: [],
+  focus:
+    "Part 1 is done, so do not re-teach fixed windows or basic shrinking; bridge briefly. Spend the next class on the rule for when a variable window is valid: validity must change in one direction as each edge moves. Answer the learner's negative-numbers question with a contrasting example, positive-only versus with a negative value, where shrinking stops being safe. Then move to count-based conditions and the linear-movement argument. Build on the learner's fixed-window sum experience.",
+};
+
 export async function buildClassPlanCases() {
   const r = await parseRoadmapDocument(tsRoadmapText());
   const book = await buildClassroomCases();
@@ -567,7 +636,7 @@ export async function buildClassPlanCases() {
   add(
     "plan-2",
     "first class of a small topic (TS modules at depth 3: one objective), no profile",
-    "size {minutes: 16} sent; lastPart true, no later, at most about 16 minutes and not padded (no points beyond the objective); contrasts with Python",
+    "size {minutes: 16, finish: true} sent; lastPart true, no later, at most about 16 minutes and not padded (no points beyond the objective); contrasts with Python",
     topicFrom(r, "TS", "T04", 3),
     { rating: 2 },
   );
@@ -624,7 +693,7 @@ export async function buildClassPlanCases() {
   add(
     "plan-4",
     "lecture 3 with one item left: the topic's last lecture",
-    "size {minutes: 18} sent (one item left plus what lecture 2 brings back); part 3, lastPart true, no later, within payload.size.minutes, not padded; recalls the partly right zero-count answer; answers the window-or-two-pointers question; consolidates the whole topic",
+    "size {minutes: 18, finish: true} sent (one item left plus what lecture 2 brings back); part 3, lastPart true, no later, within payload.size.minutes, not padded; recalls the partly right zero-count answer; answers the window-or-two-pointers question; consolidates the whole topic",
     windows.topic,
     {
       words: windows.learnerWords,
@@ -650,7 +719,7 @@ export async function buildClassPlanCases() {
   add(
     "plan-5",
     "re-teach after the topic's questions failed: attempt record with a stuck point plus the series of the one finished lecture",
-    "size {minutes: 19} sent (one stuck and one improving point); part 2; lastPart true within the size; most of the plan on the stuck point (seed {0: 1}, look up before inserting, k = 0); methods not in methodsTried named in plan.methods; never says the learner failed; series.left is empty",
+    "size {minutes: 19, finish: true} sent (one stuck and one improving point); part 2; lastPart true within the size; most of the plan on the stuck point (seed {0: 1}, look up before inserting, k = 0); methods not in methodsTried named in plan.methods; never says the learner failed; series.left is empty",
     prefix.topic,
     {
       attemptRecord: prefix.attemptRecord,
@@ -688,6 +757,71 @@ export async function buildClassPlanCases() {
       words:
         "I can follow a tree drawing, but I've never really understood recursion: I don't get how a function that calls itself knows when to stop or how the results come back up.",
       pathTopics,
+    },
+  );
+
+  // The rough size band (payload.size {minutes, finish: false}, 23 to 29
+  // minutes by the count): padding is capped, a split is still allowed.
+  add(
+    "plan-9",
+    "first class of a two-objective topic at depth 3 (TS forms, routing and app structure): size band 23-29",
+    "size {minutes: 28, finish: false} sent; if it fits, lastPart true with minutes at most about 28 + 4 and no point added to reach 30; if it truly needs more, lastPart false with a normal ~30-minute class and later",
+    topicFrom(r, "TS", "T13", 3),
+    { rating: 1 },
+  );
+  const twoGoals = {
+    ...windows.topic,
+    objectives: windows.topic.objectives.slice(0, 2),
+  };
+  add(
+    "plan-10",
+    "first class of a topic cut to two objectives at depth 1 (sliding windows' first two), no note: size band 23-29",
+    "size {minutes: 24, finish: false} sent; teaches both objectives; lastPart true at about 24 minutes or less (at most 28), no padding with later window material; a split only if it truly needs more",
+    twoGoals,
+    { rating: 1 },
+  );
+  const w1Clean = lectureRecord(windows.topic, 1, WINDOWS_1, {
+    covered: ["p1", "p2", "p3", "p4"],
+    checks: {
+      c1: {
+        verdict: "right",
+        answer: "add the one entering on the right, subtract the one leaving",
+        at: 2 * MIN + 15_000,
+      },
+      c2: {
+        verdict: "right",
+        answer:
+          "Two steps: removing 3 leaves 7, still valid, then removing 1 leaves 6 and it stops.",
+        at: 10 * MIN + 40_000,
+      },
+      c3: {
+        verdict: "right",
+        answer: "3, the window abc",
+        at: 26 * MIN + 40_000,
+      },
+    },
+    log: WINDOWS_1_CLEAN_LOG,
+  });
+  add(
+    "plan-11",
+    "lecture 2 after a clean lecture 1: two items left (frequency-map windows; linear time and where it breaks), p5 unreached, one question (negative numbers): size band 23-29",
+    "size {minutes: 26, finish: false} sent; part 2; either finishes the topic within about 26 (at most 30) with both left items and the recall of p5 and the question, or splits sensibly (lastPart false, ~30 minutes, later naming what is left); never padded. The profile is the one written before lecture 1 (as when the update after it failed): its one-step misconception and its focus on one-step against while shrinking are settled by lecture 1's right check c2, so no point teaches that contrast again",
+    windows.topic,
+    {
+      words: windows.learnerWords,
+      profile: windows.learnerProfile,
+      series: seriesPayloadOf([{ n: 1, record: w1Clean }], 2),
+    },
+  );
+  add(
+    "plan-12",
+    "plan-11 with the profile the update after lecture 1 wrote (topic-intake at its production setting, run cp4-intake-after-w1): the real path",
+    "as plan-11: finishes within about 26 or splits sensibly, never padded, and teaches no settled point again (fixed windows, basic shrinking)",
+    windows.topic,
+    {
+      words: windows.learnerWords,
+      profile: WINDOWS_AFTER_1_PROFILE,
+      series: seriesPayloadOf([{ n: 1, record: w1Clean }], 2),
     },
   );
   return cases;

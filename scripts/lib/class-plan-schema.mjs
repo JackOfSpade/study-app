@@ -823,22 +823,28 @@ export function lintClassPlan(plan) {
 export const LECTURE_SIZE_SLACK = 4;
 
 /**
- * The soft problems of a plan against the request's `size` ({minutes}: the
- * app's estimate of the most a class needs when what is left of its topic is
- * clearly less than a lecture; src/live-series.ts, lectureSize): a class that
- * splits off another class anyway, or that finishes the topic in more than
- * `size.minutes` plus LECTURE_SIZE_SLACK. Each is one sentence the model can
- * act on; empty when the request has no size or the plan keeps to it. A
- * caller treats them as hard on a first attempt and tolerates them on the
- * last, like lintClassPlan's.
+ * The soft problems of a plan against the request's `size` ({minutes,
+ * finish}: the app's estimate of the most a class needs when what is left of
+ * its topic is less than a lecture; src/live-series.ts, lectureSize). With
+ * `finish` true (or absent, as in requests written before the field), what
+ * is left is clearly less than a lecture: a class that splits off another
+ * class anyway, or that finishes the topic in more than `size.minutes` plus
+ * LECTURE_SIZE_SLACK, is named. With `finish` false the estimate is rough and
+ * caps padding only: a class that splits the topic is accepted (the 30-minute
+ * rule then sizes it), and one that finishes the topic is held to the same
+ * cap. Each is one sentence the model can act on; empty when the request has
+ * no size or the plan keeps to it. A caller treats them as hard on a first
+ * attempt and tolerates them on the last, like lintClassPlan's.
  */
 export function lintLectureSize(plan, size) {
   const budget = size?.minutes;
   if (!Number.isInteger(budget) || budget < 1) return [];
-  if (plan.lastPart === false)
+  if (plan.lastPart === false) {
+    if (size.finish === false) return [];
     return [
       `plan.lastPart is false, but what is left of this topic needs only about ${budget} minutes (payload.size.minutes): finish the topic in this class, set plan.lastPart to true and write no plan.later`,
     ];
+  }
   if (plan.minutes > budget + LECTURE_SIZE_SLACK)
     return [
       `plan.minutes is ${plan.minutes}, but what is left of this topic needs only about ${budget} minutes (payload.size.minutes): keep only the points the objectives need, drop any point added to fill the time, and set plan.minutes to what the remaining points take`,

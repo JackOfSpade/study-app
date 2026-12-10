@@ -2,7 +2,7 @@
   "generate": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
@@ -12,12 +12,12 @@
       "src/ai.ts": "333e50b5bc31eaca607645405ebbe5bbf4dc726849d4994dccb82b2b35cbf856",
       "src/career-profile.ts": "e1abdb74ab70ced2ab6f125cb1c52824ced58b86525955a0c7f4d29820ae7f2f"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "tutor": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
@@ -32,12 +32,12 @@
       "src/question-parts.ts": "5328a178443526ad39accef1ea734dd085a8894029700215d8909c7e5c547492",
       "src/drawing-images.ts": "0d3b26f316c7460557b1e529bd36b5b52c03b00d893cec9f39d03b50a5888279"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "assess": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
@@ -50,32 +50,32 @@
       "src/learning-assessment.ts": "9c3ac9100674cd6ae01fb252b975e40ca561b0813c73e159198b138f2966b790",
       "src/drawing-images.ts": "0d3b26f316c7460557b1e529bd36b5b52c03b00d893cec9f39d03b50a5888279"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "reconcile-roadmap": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/roadmap-edits.mjs": "584ca6b4489f00ba12224ba87e2caa38db3ddf9307dff85d46eed80d3d49da28",
       "src/roadmap-adoption.ts": "301757d89aa7e780b72748e2e111aa5cca987859e5bdee549859e3d5a43a878b"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "review-environment": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "src/ai.ts": "333e50b5bc31eaca607645405ebbe5bbf4dc726849d4994dccb82b2b35cbf856",
       "src/environment-review.ts": "9c471b441007851703b44b1b69313903d8d3fe1ae2715de6d20d3a2a5d7fe26d"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "lesson": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/lesson-policy.mjs": "4d9900dc8b3528317962d8d338728e125f64e6243b0616068d5a023235b0d32d",
       "scripts/lib/lesson-schema.mjs": "6b1e5c8adfb319254842ae0086ef046803a0314cc410b9f1116e7ed0e67c47f1",
@@ -84,12 +84,12 @@
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
       "src/lesson.ts": "07332e38491ad040a9bd78ccc85f0e3b204f920d87e85f7f8ec4c5633a42dec8"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "lesson-chat": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/lesson-policy.mjs": "4d9900dc8b3528317962d8d338728e125f64e6243b0616068d5a023235b0d32d",
       "scripts/lib/lesson-schema.mjs": "6b1e5c8adfb319254842ae0086ef046803a0314cc410b9f1116e7ed0e67c47f1",
@@ -98,12 +98,12 @@
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
       "src/lesson.ts": "07332e38491ad040a9bd78ccc85f0e3b204f920d87e85f7f8ec4c5633a42dec8"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "classroom": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -113,12 +113,12 @@
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
       "src/classroom.ts": "e825b9d234eeda9ef71c33aa46ce1db48d1198c4815830e21bc06b4d6ab966a2"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "classroom-turn": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -129,12 +129,12 @@
       "src/classroom.ts": "e825b9d234eeda9ef71c33aa46ce1db48d1198c4815830e21bc06b4d6ab966a2",
       "src/classroom-player.ts": "30fc5c9daecc6625a8b99c01abe3965cc5c3c0f5c5354d7109b0972216a51786"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "classroom-figure": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -142,15 +142,15 @@
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
-      "scripts/lib/class-plan-schema.mjs": "8c2848acdb21008af42224e8839634352e0ab02bc98b4b5d19311293e377f039",
+      "scripts/lib/class-plan-schema.mjs": "6789a1741613c9593be6f0ca49ccbace1725f7b93f34c061d61676e34d723677",
       "src/classroom-figures.ts": "9ce6d996f9115fcf414ec05ef3b54acbf31a3a18138bf7009d2cc2e9d2fc0bcf"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "classroom-picture": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -163,12 +163,12 @@
       "scripts/picture-route.mjs": "3930ec2f8460864f3af67a816245632e89d1a1a307d44063769fbde08e61f086",
       "src/classroom-figures.ts": "9ce6d996f9115fcf414ec05ef3b54acbf31a3a18138bf7009d2cc2e9d2fc0bcf"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "class-plan": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -176,17 +176,17 @@
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
-      "scripts/lib/class-plan-schema.mjs": "8c2848acdb21008af42224e8839634352e0ab02bc98b4b5d19311293e377f039",
+      "scripts/lib/class-plan-schema.mjs": "6789a1741613c9593be6f0ca49ccbace1725f7b93f34c061d61676e34d723677",
       "src/classroom.ts": "e825b9d234eeda9ef71c33aa46ce1db48d1198c4815830e21bc06b4d6ab966a2",
       "src/live-prepare.ts": "1e10c38e13d1e8ec83e4e727dbd3542385ff0783ccf4e0591d503ce21f5fc522",
-      "src/live-series.ts": "0557c0863cccfd20b047bc426399ae8ece0a0004982d12991cf61f0a12deefc1"
+      "src/live-series.ts": "ebc63a6a875eeeb79725bdd3af03a5deef7b175ab03481d9c74643b7627ef80f"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "class-exhibit": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
       "scripts/lib/classroom-schema.mjs": "4d41e58bf95e7dfcf1dfc4acc575cc0e44ab86a92e64e7a84090a870f34af015",
@@ -194,16 +194,16 @@
       "scripts/lib/study-question-policy.mjs": "53318e7960411331fa1bf764eaf37184e1292b143453e1eb0805bafa3f06b602",
       "scripts/lib/board-schema.mjs": "efbfcb78334e142c454476a1a9761878fddb77f2c6372f21651afcfeb474bff4",
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
-      "scripts/lib/class-plan-schema.mjs": "8c2848acdb21008af42224e8839634352e0ab02bc98b4b5d19311293e377f039",
+      "scripts/lib/class-plan-schema.mjs": "6789a1741613c9593be6f0ca49ccbace1725f7b93f34c061d61676e34d723677",
       "src/classroom-figures.ts": "9ce6d996f9115fcf414ec05ef3b54acbf31a3a18138bf7009d2cc2e9d2fc0bcf",
       "src/live-exhibit.ts": "548585cec6c2ec4380f26ecfaedc13ac3983b55717c813ec2d216e33220ada25"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "topic-intake": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/topic-intake.mjs": "bb0cbedb17db870ed92c072dd30d4de06767751cdf2f681c64fb6a06508476ef",
       "scripts/lib/classroom-policy.mjs": "174c3c00d86298e8667886899b99ee932c9de2e6959299dca355c96242692a43",
@@ -214,22 +214,22 @@
       "scripts/lib/svg-safe.mjs": "5ce1698fb527e3802ad5b10ef65162a680b81ba7d749eb59c2e67e1c3617e45f",
       "src/classroom-intake.ts": "a1ad9b560ae3e73e89dd6d9becd36cac74dec8de77e2264dee7c0c45290e436d"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "cheat-sheet": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/cheat-sheet-schema.mjs": "45b949a20eb30db65dd774ab4e13945af65e9d6377deda575369ed0432355227",
       "src/cheat-sheet.ts": "17e1877de0d710066dc16fe7d8d416d7354def7ca4c01ae9ce87315f9a89ff90"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   },
   "plan-path": {
     "files": {
       "scripts/claude-gateway.mjs": "ee9cb6f4776212a5ff5f87fd84ef49be0fe2a344035f7f60cbc2bc321c0418d0",
-      "scripts/lib/ai-contracts.mjs": "c77b073ea90880c25642b63ad293b55456d1119e46d4d0050ab5c5a2abf3a45b",
+      "scripts/lib/ai-contracts.mjs": "07ae1338b6c041edf562dcb1c6da14b52fd2d2f40a7c07d4a590505e3ac3f534",
       "scripts/lib/is-record.mjs": "47f9d815d79e529a4bbfc29483e28c35600b1b5c44d8396bb36534c150257e18",
       "scripts/lib/path-plan.mjs": "d36f7f5af1b8e08a65456faf59109679fc4a70e01e847758b815f66a18b78aed",
       "src/path-planner.ts": "5845cd11ee3a66496d569f43a5fd2da8a10e62ac6174da95f2cdf96db2a2ff55",
@@ -237,6 +237,6 @@
       "src/path-route.ts": "0f707f50b4f1a8aaae5661220232a2db4d8369623dea920978836442a20d9dd2",
       "src/learning-path.ts": "6acf7fdb5039a3ad27f8a4d582f030544ef6037386c86293d361dfe50826685c"
     },
-    "triaged": "2026-12-09"
+    "triaged": "2026-12-10"
   }
 }
