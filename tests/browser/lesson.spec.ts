@@ -107,6 +107,23 @@ test("a recorded gap offers a lesson, which is written and shown with its notice
   expect(typeof sent.gapId).toBe("string");
 });
 
+test("once the lesson is read, the provenance banner and the stays-open sentence go", async ({
+  page,
+}) => {
+  const study = await mockClaudeStudy(page);
+  await readyLesson(page, study);
+  const footerNote = page.locator("#lesson-footer-note");
+  await expect(page.locator("#lesson-notice")).toBeVisible();
+  await expect(page.locator("#lesson-notice")).toHaveText(NOTICE);
+  await expect(footerNote).toContainText(
+    "This gap stays open until a question shows you have it.",
+  );
+  await page.locator("#lesson-read").click();
+  await expect(page.locator("#lesson-read")).toHaveText("Read");
+  await expect(page.locator("#lesson-notice")).toBeHidden();
+  await expect(footerNote).not.toContainText("stays open until a question");
+});
+
 test("the step-through figure advances with its buttons and with the arrow keys", async ({
   page,
 }) => {
@@ -188,6 +205,10 @@ test("the tutor chat answers, points at a section, and a failed reply retries", 
   await expect(
     page.locator("#lesson-messages [data-lesson-suggest]"),
   ).toHaveCount(3);
+  // The blurb about the chat shows only until the chat has messages.
+  const blurb = page.locator("#lesson-chat-blurb");
+  await expect(blurb).toBeVisible();
+  await expect(blurb).toContainText("Ask anything about this lesson.");
   study.replyChat(() => ({
     text: "Look at the **last** check.",
     section: "check",
@@ -198,6 +219,7 @@ test("the tutor chat answers, points at a section, and a failed reply retries", 
   await expect(input).toHaveValue("");
   const human = page.locator("#lesson-messages .message.human");
   await expect(human).toContainText("Where do I practise this?");
+  await expect(blurb).toBeHidden();
   const tutor = page.locator("#lesson-messages .message.tutor");
   await expect(tutor).toContainText("Look at the last check.");
   expect(study.chatCalls()).toHaveLength(1);

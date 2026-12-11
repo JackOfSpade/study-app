@@ -130,7 +130,11 @@ import {
 } from "./learning-path";
 import { roadmapTrack, roadmapTracks, type TrackId } from "./tracks";
 import { createIntake } from "./classroom-intake";
-import { createKnowBlocks, intakeDialogState } from "./classroom-intake-view";
+import {
+  createKnowBlocks,
+  intakeDialogState,
+  intakeHeading,
+} from "./classroom-intake-view";
 import { topicQuestion } from "./topic-questions";
 import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
@@ -932,14 +936,65 @@ function refreshKnow() {
         list.innerHTML = know.html(pendingIntake, "dialog");
         know.restore(list, focus);
       }
+      applyIntakeHeading();
       return;
     }
     // Cleared before the dialog's asynchronous close event can fire.
     pendingIntake = undefined;
     pendingIntakeTopic = undefined;
-    document.querySelector<HTMLDialogElement>("#rate-topics")?.close();
-    if (intakeContinues) studySession.requestNext();
+    pendingIntakeQuestion = undefined;
+    playIntakeCompletion(intakeContinues);
   }
+}
+/** The ask/detail of the topic the dialog is open on. */
+let pendingIntakeQuestion: { ask: string; detail: string } | undefined;
+let completionTimer: ReturnType<typeof setTimeout> | undefined;
+/** How long the completion view stays before the dialog closes itself. */
+const COMPLETION_MS = 900;
+/** The dialog's title and detail follow the note: the detail paragraph shows
+ * only while the note box does, and the tutor's follow-up is the title. */
+function applyIntakeHeading() {
+  if (!pendingIntake || !pendingIntakeQuestion) return;
+  const heading = intakeHeading({
+    note: intake.note(pendingIntake),
+    editing: know.editing(pendingIntake),
+    ask: pendingIntakeQuestion.ask,
+    detail: pendingIntakeQuestion.detail,
+  });
+  setText("#rate-topics-title", heading.title);
+  const detail = $("#rate-topics-detail");
+  detail.textContent = heading.detail ?? "";
+  detail.hidden = heading.detail === undefined;
+}
+function clearIntakeCompletion() {
+  if (completionTimer !== undefined) clearTimeout(completionTimer);
+  completionTimer = undefined;
+  const dialog = document.querySelector<HTMLElement>("#rate-topics");
+  dialog?.removeAttribute("data-done");
+  dialog?.querySelector("#rate-topics-done")?.remove();
+}
+/** A short check-mark view once the intake settled, then the dialog closes
+ * itself and Start next goes on (only when Start next opened the dialog).
+ * Escape during it may close the dialog early; the timer still continues. */
+function playIntakeCompletion(continues: boolean) {
+  const dialog = $<HTMLDialogElement>("#rate-topics");
+  clearIntakeCompletion();
+  const done = document.createElement("div");
+  done.id = "rate-topics-done";
+  done.innerHTML =
+    `<svg class="rate-topics-check" viewBox="0 0 52 52" aria-hidden="true" focusable="false">` +
+    `<circle class="rate-topics-check-circle" cx="26" cy="26" r="23"></circle>` +
+    `<path class="rate-topics-check-mark" d="M15 27 l8 8 l15 -17"></path></svg>` +
+    `<p role="status">Got it</p>`;
+  dialog.querySelector(".rate-topics-card")?.append(done);
+  dialog.setAttribute("data-done", "");
+  completionTimer = setTimeout(() => {
+    completionTimer = undefined;
+    dialog.removeAttribute("data-done");
+    done.remove();
+    if (dialog.open) dialog.close();
+    if (continues) studySession.requestNext();
+  }, COMPLETION_MS);
 }
 /** Whether a settled intake dialog goes on to Start next (it was opened by
  * Start next) or only closes (opened from the home's "Update what you know
@@ -1310,14 +1365,23 @@ $<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
 const NEW_TO_TOPIC = "I'm new to this topic.";
 function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const key = topicKey(topic);
+  clearIntakeCompletion();
   intakeContinues = continues;
   intakeSubmitted = false;
   pendingIntake = key;
   pendingIntakeTopic = topic;
+  pendingIntakeQuestion = topicQuestion(key, topic.name);
+  // An already-read note with no follow-up: the update dialog opens straight
+  // on an empty note box.
+  const existing = intake.note(key);
+  if (
+    existing?.state === "ready" &&
+    existing.profile &&
+    !existing.profile.followUp
+  )
+    know.edit(key);
   $("#rate-topics-close").hidden = !pendingIntakeState().closable;
-  const question = topicQuestion(key, topic.name);
-  setText("#rate-topics-title", question.ask);
-  setText("#rate-topics-detail", question.detail);
+  applyIntakeHeading();
   const list = $("#rate-topics-list");
   list.innerHTML = know.html(key, "dialog");
   const dialog = $<HTMLDialogElement>("#rate-topics");

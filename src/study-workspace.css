@@ -925,11 +925,8 @@ dialog.rate-topics {
   line-height: 1.6;
 }
 #rate-topics .know-status,
-#rate-topics .know-summary,
 #rate-topics .know-legacy,
 #rate-topics .know-note,
-#rate-topics .know-words,
-#rate-topics .know-question,
 #rate-topics .know-label {
   font-size: 15px;
   line-height: 1.5;
@@ -956,6 +953,60 @@ dialog.rate-topics {
 #rate-topics-close {
   background: transparent;
   color: var(--muted);
+}
+/* The completion view: shown for a moment once the note is settled. */
+#rate-topics-done {
+  display: none;
+}
+#rate-topics[data-done] #rate-topics-done {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 24px 0;
+}
+#rate-topics[data-done] #rate-topics-title,
+#rate-topics[data-done] #rate-topics-detail,
+#rate-topics[data-done] #rate-topics-list,
+#rate-topics[data-done] .rate-topics-actions {
+  display: none;
+}
+#rate-topics-done p {
+  margin: 0;
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 600;
+}
+.rate-topics-check {
+  width: 72px;
+  height: 72px;
+  fill: none;
+  stroke: var(--study-success);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.rate-topics-check-circle {
+  stroke-dasharray: 145;
+  stroke-dashoffset: 145;
+  animation: rate-topics-draw 450ms ease-out forwards;
+}
+.rate-topics-check-mark {
+  stroke-dasharray: 40;
+  stroke-dashoffset: 40;
+  animation: rate-topics-draw 300ms ease-out 300ms forwards;
+}
+@keyframes rate-topics-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rate-topics-check-circle,
+  .rate-topics-check-mark {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
 }
 /* The adaptive route (docs/LEARNING_PATH.md §9). */
 .learning-route-change {

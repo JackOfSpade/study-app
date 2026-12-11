@@ -34,6 +34,55 @@ import {
 const MIC_MUTED_KEY = "study:classroom-mic-muted";
 /** How long the "your mic is off" hint stays up. */
 const MIC_HINT_MS = 4000;
+/** How long a notice (a line the learner only needs to read once) stays up. */
+export const NOTICE_SHOWN_MS = 6000;
+
+/** Shows each distinct notice text once, for NOTICE_SHOWN_MS, then never
+ * again for the life of the gate. A different new text shows again. */
+export function createNoticeGate(
+  onExpire: () => void,
+  ms: number = NOTICE_SHOWN_MS,
+  setTimer: (fn: () => void, ms: number) => unknown = (fn, d) =>
+    setTimeout(fn, d),
+  clearTimer: (id: unknown) => void = (id) =>
+    clearTimeout(id as ReturnType<typeof setTimeout>),
+) {
+  const shown = new Set<string>();
+  let active = "";
+  let timer: unknown;
+  let stopped = false;
+  function stop() {
+    if (timer !== undefined) clearTimer(timer);
+    timer = undefined;
+  }
+  return {
+    /** The text to display now for the notice the state asks for. */
+    show(text: string): string {
+      if (stopped) return "";
+      if (text === "") {
+        stop();
+        active = "";
+        return "";
+      }
+      if (text === active) return text;
+      stop();
+      active = "";
+      if (shown.has(text)) return "";
+      shown.add(text);
+      active = text;
+      timer = setTimer(() => {
+        timer = undefined;
+        active = "";
+        if (!stopped) onExpire();
+      }, ms);
+      return text;
+    },
+    destroy() {
+      stopped = true;
+      stop();
+    },
+  };
+}
 export const MIC_UNAVAILABLE = "Microphone unavailable — you can still type.";
 export const MIC_MUTED_HINT =
   "Are you talking? Your mic is off. Unmute to speak.";
@@ -555,6 +604,11 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   );
   stageWrap.append(stage, pausedEl, speakingEl);
   const notice = make("p", "classroom-notice");
+  // Each distinct notice text shows once, for NOTICE_SHOWN_MS.
+  const noticeGate = createNoticeGate(() => {
+    notice.textContent = "";
+    notice.hidden = true;
+  });
 
   // Side panel
   const side = make("aside", "classroom-side");
@@ -631,7 +685,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   answerText.rows = 3;
   answerText.setAttribute("aria-label", "Your answer");
   const answerSend = control("Send answer", "Answer", "classroom-send", () => {
-    sendOnce(() => player?.answerCheck(answerText.value));
+    sendOnce(async () => {
+      await player?.answerCheck(answerText.value);
+      if (!last?.error) markSent();
+    });
   });
   const checkSkip = control(
     "Skip this question",
@@ -671,6 +728,12 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   );
   side.append(historyEl, listeningEl, statusEl, check, composer);
 
+  /** The key-press hint is read once: after the first send that went through
+   * it is hidden (still in the page, so aria-describedby keeps pointing at it). */
+  function markSent() {
+    composerHint.hidden = true;
+  }
+
   /** Runs one send at a time: a second Enter or click while the first is
    * still in flight does nothing. */
   function sendOnce(run: () => Promise<unknown> | undefined) {
@@ -709,6 +772,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   function deliver(text: string) {
     sendOnce(async () => {
       const taken = await player?.ask(text);
+      if (taken) markSent();
       if (taken || destroyed) return;
       const draft = composerText.value;
       composerText.value = draft.trim() ? `${text}\n${draft}` : text;
@@ -1531,13 +1595,20 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
           b.type = "button";
           b.setAttribute("aria-label", `Answer: ${o.text}`);
           b.addEventListener("click", () => {
-            void player?.answerCheck({ choice: o.id });
+            void Promise.resolve(player?.answerCheck({ choice: o.id })).then(
+              () => {
+                if (!last?.error) markSent();
+              },
+              () => undefined,
+            );
           });
           return b;
         }),
       );
       answerText.value = "";
     }
+    // Once there is a verdict the choices are no longer needed on screen.
+    choices.hidden = spec?.verdict !== undefined;
     const open = state.phase === "check";
     for (const b of choices.querySelectorAll("button"))
       b.disabled = !open || state.thread;
@@ -1658,7 +1729,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       else el.setAttribute("aria-hidden", "true");
     });
 
-    notice.textContent = state.notice ?? opts.voiceNote ?? "";
+    notice.textContent = noticeGate.show(state.notice ?? opts.voiceNote ?? "");
     notice.hidden = notice.textContent === "";
 
     renderPanel(state, prev);
@@ -2047,6 +2118,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       if (destroyed) return;
       releaseMic();
       clearTimeout(micHintTimer);
+      noticeGate.destroy();
       document.removeEventListener("visibilitychange", onVisibility);
       destroyed = true;
       audio.pause();

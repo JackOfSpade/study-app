@@ -50,6 +50,9 @@ const TEST_BLOCKED =
 const STAYS_OPEN = "This gap stays open until a question shows you have it.";
 const CLOSED = "This gap is closed. The lesson stays here to reread.";
 
+/** How long the "figures left out" note stays after it is first shown. */
+const DROPPED_NOTE_MS = 6000;
+
 const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
 export function createLessonSurface(host: LessonSurfaceHost) {
@@ -67,6 +70,33 @@ export function createLessonSurface(host: LessonSurfaceHost) {
   const testButton = $<HTMLButtonElement>("#lesson-test");
   const rewriteButton = $<HTMLButtonElement>("#lesson-rewrite");
   const footer = $("#lesson-footer");
+  const notice = $("#lesson-notice");
+  const chatBlurb = $("#lesson-chat-blurb");
+
+  /** Lessons whose "figures left out" note has had its time: it stays gone. */
+  const droppedExpired = new Set<string>();
+  let droppedTimer: ReturnType<typeof setTimeout> | undefined;
+  let droppedTimerGap: string | undefined;
+  function clearDroppedTimer() {
+    if (droppedTimer !== undefined) clearTimeout(droppedTimer);
+    droppedTimer = undefined;
+    droppedTimerGap = undefined;
+  }
+  /** Whether the note shows now; the first time it does, its timer starts. */
+  function droppedNoteShows(gapId: string) {
+    if (droppedExpired.has(gapId)) return false;
+    if (droppedTimerGap !== gapId) {
+      clearDroppedTimer();
+      droppedTimerGap = gapId;
+      droppedTimer = setTimeout(() => {
+        droppedTimer = undefined;
+        droppedTimerGap = undefined;
+        droppedExpired.add(gapId);
+        if (openGap === gapId) render();
+      }, DROPPED_NOTE_MS);
+    }
+    return true;
+  }
 
   let openGap: string | undefined;
   /** Where focus returns when the lesson closes: the gap's button in the map's
@@ -152,6 +182,7 @@ export function createLessonSurface(host: LessonSurfaceHost) {
     keepDraft();
     openGap = undefined;
     testNote = undefined;
+    clearDroppedTimer();
     unmount();
     delete workspace.dataset.lesson;
     slot.hidden = true;
@@ -221,7 +252,11 @@ export function createLessonSurface(host: LessonSurfaceHost) {
           : []),
         '<button type="button" class="quiet" data-lesson-action="retry">Try again</button>',
       );
-    if (rec?.state === "ready" && rec.dropped?.length) {
+    if (
+      rec?.state === "ready" &&
+      rec.dropped?.length &&
+      droppedNoteShows(gap.id)
+    ) {
       const n = rec.dropped.length;
       parts.push(
         `<p class="muted">${n} ${plural(n, "figure", "figures")} could not be shown and ${plural(n, "was", "were")} left out.</p>`,
@@ -302,13 +337,16 @@ export function createLessonSurface(host: LessonSurfaceHost) {
       : host.questionOpen()
         ? TEST_BLOCKED
         : host.canTest(gap);
+    const read = !!rec.readAt;
+    // Said once: the sentence about the gap staying open goes once the lesson
+    // is read. Nothing else in this view shows that the gap is closed (the
+    // list's badge says only "Lesson read"), so CLOSED stays.
     const note = [
-      closed ? CLOSED : STAYS_OPEN,
+      closed ? CLOSED : read ? undefined : STAYS_OPEN,
       why,
       !closed && testNote !== why ? testNote : undefined,
     ];
     setText("#lesson-footer-note", note.filter(Boolean).join(" "));
-    const read = !!rec.readAt;
     readButton.classList.toggle("is-read", read);
     readButton.setAttribute("aria-disabled", String(read));
     setNodeText(readButton, read ? "Read" : "Done reading");
@@ -405,6 +443,7 @@ export function createLessonSurface(host: LessonSurfaceHost) {
   function renderChat(gap: KnowledgeGapRecord, lesson: LessonDoc | undefined) {
     const rec = lessons.record(gap.id);
     if (!rec || !lesson) return;
+    chatBlurb.hidden = rec.chat.length > 0;
     const fresh = chat.gap !== gap.id;
     if (fresh) {
       chat.gap = gap.id;
@@ -511,10 +550,14 @@ export function createLessonSurface(host: LessonSurfaceHost) {
     const rec = lessons.record(gap.id);
     const lesson = allowed ? rec?.lesson : undefined;
     setText("#lesson-title", lesson?.title ?? gap.facet.description);
+    notice.hidden = !!rec?.readAt;
     renderStatus(gap, allowed, reason);
     layout.hidden = !lesson;
     if (lesson) renderBody(gap);
     else if (mounted) unmount();
+    // The lesson's own header repeats the AI notice: it goes once read too.
+    for (const el of body.querySelectorAll<HTMLElement>(".lesson-notice"))
+      el.hidden = !!rec?.readAt;
     renderFooter(gap, allowed);
     renderChat(gap, lesson);
   }

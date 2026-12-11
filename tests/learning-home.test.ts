@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { initialLearner } from "../src/learner";
-import { learningHomeHtml, tsTrackChanged } from "../src/learning-home";
+import {
+  ROUTE_CHANGE_MS,
+  learningHomeHtml,
+  resetRouteChangeShown,
+  routeChangeClock,
+  routeChangeTimeLeft,
+  tsTrackChanged,
+} from "../src/learning-home";
 import {
   enableLearningPath,
   pathObjectives,
@@ -196,4 +203,134 @@ test("the Next line names the class due when a topic's later class is next", asy
   const due = home({ key: current.key, n: 2 });
   assert.match(due, /· class 2 ·/);
   assert.doesNotMatch(due, /a quick test first/);
+});
+
+/** Runs `body` with an injectable clock and a clean first-shown memory. */
+async function withRouteClock(
+  body: (
+    setNow: (ms: number) => void,
+    home: (message?: string) => string,
+    l: ReturnType<typeof initialLearner>,
+    rec: StudyRecord,
+  ) => void,
+) {
+  const { r, l } = await setup();
+  const keys = pathSteps(r, "full")
+    .filter((s) => s.kind === "topic")
+    .map((s) => s.key);
+  l.learningPath!.route = { order: keys, testFirst: [], at, change: "First." };
+  const rec = record(l);
+  const original = routeChangeClock.now;
+  let now = 1_000_000;
+  routeChangeClock.now = () => now;
+  resetRouteChangeShown();
+  try {
+    body(
+      (ms) => {
+        now = ms;
+      },
+      (message) => {
+        if (message !== undefined) l.learningPath!.route!.change = message;
+        return learningHomeHtml(rec, r, "home", today, opts);
+      },
+      l,
+      rec,
+    );
+  } finally {
+    routeChangeClock.now = original;
+    resetRouteChangeShown();
+  }
+}
+
+const CHANGE = /<p class="learning-route-change" role="status">First\.<\/p>/;
+
+test("a stored route-change message shows for 8 seconds from its first paint, then is omitted", async () => {
+  await withRouteClock((setNow, home) => {
+    setNow(1_000_000);
+    assert.match(home(), CHANGE);
+    setNow(1_000_000 + ROUTE_CHANGE_MS - 1);
+    assert.match(home(), CHANGE);
+    setNow(1_000_000 + ROUTE_CHANGE_MS);
+    assert.doesNotMatch(home(), /learning-route-change/);
+    // It does not come back on a later paint.
+    setNow(1_000_000 + ROUTE_CHANGE_MS * 5);
+    assert.doesNotMatch(home(), /learning-route-change/);
+  });
+});
+
+test("the route-change window starts at the first paint, not at the record's time", async () => {
+  await withRouteClock((setNow, home) => {
+    // Nothing painted for a long while: the window has not begun.
+    setNow(5_000_000);
+    assert.equal(ROUTE_CHANGE_MS, 8000);
+    assert.match(home(), CHANGE);
+    setNow(5_000_000 + 7_999);
+    assert.match(home(), CHANGE);
+  });
+});
+
+test("a different route-change message gets its own window", async () => {
+  await withRouteClock((setNow, home) => {
+    setNow(1_000_000);
+    assert.match(home(), CHANGE);
+    setNow(1_000_000 + ROUTE_CHANGE_MS + 1);
+    assert.doesNotMatch(home(), /learning-route-change/);
+    assert.match(home("Second."), />Second\.<\/p>/);
+    setNow(1_000_000 + ROUTE_CHANGE_MS + 2);
+    assert.match(home("Second."), />Second\.<\/p>/);
+  });
+});
+
+test("the planning line is unchanged by the route-change window and does not start it", async () => {
+  const { r, l } = await setup();
+  l.learningPath!.route = {
+    order: pathSteps(r, "full")
+      .filter((s) => s.kind === "topic")
+      .map((s) => s.key),
+    testFirst: [],
+    at,
+    change: "Planned.",
+  };
+  const original = routeChangeClock.now;
+  let now = 10;
+  routeChangeClock.now = () => now;
+  resetRouteChangeShown();
+  try {
+    const planning = () =>
+      learningHomeHtml(record(l), r, "home", today, {
+        ...opts,
+        plan: "planning",
+      });
+    assert.match(planning(), /Updating your route from your latest results…/);
+    assert.doesNotMatch(planning(), /Planned\./);
+    now = 10 + ROUTE_CHANGE_MS * 2;
+    // Planning never painted the message, so its window starts now.
+    assert.match(
+      learningHomeHtml(record(l), r, "home", today, opts),
+      />Planned\.<\/p>/,
+    );
+    assert.match(planning(), /Updating your route from your latest results…/);
+  } finally {
+    routeChangeClock.now = original;
+    resetRouteChangeShown();
+  }
+});
+
+test("routeChangeTimeLeft counts down a painted message and the learner record is untouched", async () => {
+  await withRouteClock((setNow, home, l, rec) => {
+    const before = JSON.stringify(l);
+    setNow(1_000_000);
+    assert.equal(routeChangeTimeLeft(rec), undefined, "not painted yet");
+    home();
+    setNow(1_000_000 + 3_000);
+    assert.equal(routeChangeTimeLeft(rec), ROUTE_CHANGE_MS - 3_000);
+    setNow(1_000_000 + ROUTE_CHANGE_MS + 1);
+    home();
+    assert.equal(
+      routeChangeTimeLeft(rec),
+      undefined,
+      "expired: nothing is left to show",
+    );
+    assert.equal(JSON.stringify(l), before);
+  });
 });

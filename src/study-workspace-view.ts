@@ -3,6 +3,7 @@ import { localDate } from "./learner";
 import {
   START_NEXT_BUTTON,
   learningHomeHtml,
+  routeChangeTimeLeft,
   type HomeView,
   type LectureDue,
   type PlanStatus,
@@ -13,6 +14,9 @@ import {
   workspaceQuestion,
   workspaceSelectedQuestion,
 } from "./study-workspace";
+
+/** How long the "Learning result received and saved." line stays. */
+const SAVE_RESULT_MS = 4000;
 
 interface WorkspaceViewState {
   studyRecord: StudyRecord;
@@ -51,6 +55,30 @@ export function createStudyWorkspaceView(
   const saveRetry = root.querySelector<HTMLElement>("#study-save-retry")!;
   const saveStatus = root.querySelector<HTMLElement>("#study-save-status")!;
   let writtenHtml = "";
+  /** Questions whose success line has had its time: it stays gone. */
+  const saveExpired = new Set<string>();
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let saveTimerFor: string | undefined;
+  let routeTimer: ReturnType<typeof setTimeout> | undefined;
+  function clearSaveTimer() {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = undefined;
+    saveTimerFor = undefined;
+  }
+  /** Repaints once the stored route-change message is due to go. */
+  function scheduleRouteChange(studyRecord: StudyRecord) {
+    if (routeTimer !== undefined) clearTimeout(routeTimer);
+    routeTimer = undefined;
+    const left = routeChangeTimeLeft(studyRecord);
+    if (left === undefined) return;
+    routeTimer = setTimeout(
+      () => {
+        routeTimer = undefined;
+        render();
+      },
+      Math.max(left, 0) + 1,
+    );
+  }
   let homeView: HomeView = "home";
   /** Where focus goes after the next rewrite, when the clicked button is gone. */
   let focusAfter: string | undefined;
@@ -161,6 +189,7 @@ export function createStudyWorkspaceView(
     // One lookup per render: it scans every saved question.
     const current = workspaceQuestion(studyRecord);
     renderHome(studyRecord);
+    scheduleRouteChange(studyRecord);
     // The path's home replaces the old gap list (docs/LEARNING_PATH.md §1).
     root.toggleAttribute(
       "data-path",
@@ -216,8 +245,37 @@ export function createStudyWorkspaceView(
     }
     reviewRetry.hidden = assessment?.status !== "review-required";
     saveRetry.hidden = !saveError;
-    const received =
-      workspaceSelectedQuestion(studyRecord)?.state === "consumed";
+    const received = selected?.state === "consumed";
+    // The success line is shown for a few seconds from when it first appears
+    // for a question; a review that needs attention stays until handled.
+    const attention = assessment?.status === "review-required";
+    // A pending assessment is still changing, so its line stays until settled.
+    const pending = assessment?.status === "pending";
+    const quietable =
+      !!received && !saving && !saveError && !attention && !pending;
+    const questionId = selected?.id;
+    if (quietable && questionId && !saveExpired.has(questionId)) {
+      if (saveTimerFor !== questionId) {
+        clearSaveTimer();
+        saveTimerFor = questionId;
+        saveTimer = setTimeout(() => {
+          saveTimer = undefined;
+          saveTimerFor = undefined;
+          saveExpired.add(questionId);
+          render();
+        }, SAVE_RESULT_MS);
+      }
+    } else clearSaveTimer();
+    const quiet = quietable && !!questionId && saveExpired.has(questionId);
+    const savedText = `Learning result received and saved.${
+      assessment?.status === "pending"
+        ? " Progress assessment is pending."
+        : assessment?.status === "review-required"
+          ? " Progress review needs attention; retry below."
+          : assessment?.status === "applied"
+            ? " Progress assessment validated and saved."
+            : ""
+    }`;
     setNodeText(
       saveStatus,
       saveError ||
@@ -225,19 +283,14 @@ export function createStudyWorkspaceView(
           ? received
             ? "Saving learning result…"
             : "Saving study session…"
-          : received
-            ? `Learning result received and saved.${
-                assessment?.status === "pending"
-                  ? " Progress assessment is pending."
-                  : assessment?.status === "review-required"
-                    ? " Progress review needs attention; retry below."
-                    : assessment?.status === "applied"
-                      ? " Progress assessment validated and saved."
-                      : ""
-              }`
+          : received && !quiet
+            ? savedText
             : ""),
     );
-    saveStatus.classList.toggle("saved", !!received && !saving && !saveError);
+    saveStatus.classList.toggle(
+      "saved",
+      !!received && !saving && !saveError && !quiet,
+    );
   }
   /** Shows the open question in place of the home. */
   function showQuestion() {

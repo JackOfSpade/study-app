@@ -309,6 +309,10 @@ export const LIVE_SLIDE_RECORDED = "Your tutor made a new slide here.";
 export const LIVE_SLIDE_STOP = "Stop making it";
 export const LIVE_SLIDE_PUT_AWAY = "Put away";
 export const LIVE_SLIDE_NEW = "New";
+/** How long a made slide's "New" label stays before it is taken away. */
+export const LIVE_SLIDE_NEW_MS = 8000;
+/** How long the "voice is off" notice stays; the voice button is the lasting cue. */
+export const LIVE_VOICE_NOTICE_MS = 6000;
 /** Said when the card turns into the slide. */
 export const liveSlideShown = (title: string | undefined) =>
   title ? `New slide: ${title}` : "New slide";
@@ -617,7 +621,11 @@ interface StageItem {
   el: HTMLElement;
   title: HTMLElement;
   /** A made slide's "New" label and "Put away", on its title row. */
-  tools?: { el: HTMLElement; putAway: HTMLButtonElement };
+  tools?: {
+    el: HTMLElement;
+    badge: HTMLElement;
+    putAway: HTMLButtonElement;
+  };
   /** The card of a slide being made, while it is one. */
   card?: {
     key: string;
@@ -718,10 +726,12 @@ export function mountLiveView(
   const pausedEl = make("div", "classroom-paused");
   pausedEl.hidden = true;
   pausedEl.setAttribute("aria-hidden", "true");
-  pausedEl.append(
-    make("span", "classroom-paused-title", "Paused"),
-    make("span", "classroom-paused-hint", "Press Space to resume"),
+  const pausedHint = make(
+    "span",
+    "classroom-paused-hint",
+    "Press Space to resume",
   );
+  pausedEl.append(make("span", "classroom-paused-title", "Paused"), pausedHint);
   const speakingEl = make("div", "classroom-speaking");
   speakingEl.hidden = true;
   const bars = make("span", "classroom-bars");
@@ -831,6 +841,14 @@ export function mountLiveView(
     verdictEl,
   );
   let checkKey = "";
+  // Text that is read once goes away once it has been read or acted on.
+  let pausedBefore = false;
+  let pauseCount = 0;
+  let voiceNoticeStarted = false;
+  let voiceNoticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Slides whose "New" label ran out: it does not come back for them. */
+  const newBadgeExpired = new Set<string>();
+  const newBadgeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let choiceButtons: HTMLButtonElement[] = [];
   let lastVerdict: string | undefined;
 
@@ -873,6 +891,8 @@ export function mountLiveView(
         if (ok) {
           composerText.value = "";
           growBox(composerText);
+          // The learner has seen how it works: the hint is not needed again.
+          composerHint.hidden = true;
         } else setText(composerNote, last?.error ?? LIVE_SEND_FAILED);
         syncComposer();
         // A read-only box keeps its focus in a browser; this is for the rest.
@@ -1492,6 +1512,14 @@ export function mountLiveView(
     }
   }
 
+  /** Takes the voice notice away for the rest of the view. */
+  function endVoiceNotice() {
+    if (voiceNoticeTimer !== undefined) clearTimeout(voiceNoticeTimer);
+    voiceNoticeTimer = undefined;
+    setText(notice, "");
+    setHidden(notice, true);
+  }
+
   /** The "New" label and "Put away" of a made slide, on its title row. */
   function syncTools(item: StageItem, exhibit: LiveViewExhibit) {
     if (!exhibit.made) {
@@ -1513,9 +1541,23 @@ export function mountLiveView(
       });
       el.append(badge, putAway);
       item.el.insertBefore(el, item.body);
-      item.tools = { el, putAway };
+      item.tools = { el, badge, putAway };
     }
     setHidden(item.tools.el, false);
+    const id = exhibit.id;
+    if (newBadgeExpired.has(id)) setHidden(item.tools.badge, true);
+    else if (!newBadgeTimers.has(id) && !destroyed) {
+      // First shown now: the label goes after a while and stays gone.
+      newBadgeTimers.set(
+        id,
+        setTimeout(() => {
+          newBadgeTimers.delete(id);
+          newBadgeExpired.add(id);
+          const tools = items.get(id)?.tools;
+          if (tools) setHidden(tools.badge, true);
+        }, LIVE_SLIDE_NEW_MS),
+      );
+    }
     setHidden(item.tools.putAway, !exhibit.made.canPutAway);
     if (exhibit.made.canPutAway) item.tools.putAway.disabled = false;
   }
@@ -1841,7 +1883,8 @@ export function mountLiveView(
     }
     setText(checkPrompt, spec.prompt ?? "");
     setHidden(checkPrompt, !spec.prompt);
-    setHidden(choices, spec.kind !== "choice");
+    // Once it is answered the choices are done with; the verdict stays.
+    setHidden(choices, spec.kind !== "choice" || !!spec.verdict);
     const box = spec.kind === "short" && !spec.verdict;
     setHidden(answerText, !box);
     setHidden(checkRow, !box);
@@ -1986,11 +2029,14 @@ export function mountLiveView(
     setAttr(voiceButton, "aria-pressed", String(!sounding));
     voiceButton.disabled = !voice.available;
     voiceButton.title = voice.name ? `Voice: ${voice.name}` : "";
-    setText(
-      notice,
-      voice.available ? "" : "Voice off: the class goes on in captions.",
-    );
-    setHidden(notice, voice.available);
+    if (voice.available) {
+      if (voiceNoticeStarted) endVoiceNotice();
+    } else if (!voiceNoticeStarted) {
+      voiceNoticeStarted = true;
+      setText(notice, "Voice off: the class goes on in captions.");
+      setHidden(notice, false);
+      voiceNoticeTimer = setTimeout(endVoiceNotice, LIVE_VOICE_NOTICE_MS);
+    }
 
     renderMic(state);
   }
@@ -2015,6 +2061,10 @@ export function mountLiveView(
     renderControls(state);
 
     const paused = state.replay ? false : phase === "paused";
+    if (paused && !pausedBefore) pauseCount++;
+    pausedBefore = paused;
+    // "Press Space to resume" is for the first pause only.
+    setHidden(pausedHint, pauseCount > 1);
     setHidden(pausedEl, !paused);
     root.classList.toggle("is-paused", paused);
     setHidden(
@@ -2154,6 +2204,10 @@ export function mountLiveView(
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      if (voiceNoticeTimer !== undefined) clearTimeout(voiceNoticeTimer);
+      voiceNoticeTimer = undefined;
+      for (const t of newBadgeTimers.values()) clearTimeout(t);
+      newBadgeTimers.clear();
       marksLayer?.destroy();
       stage.removeEventListener("click", onStageChange);
       stage.removeEventListener("keyup", onStageChange);

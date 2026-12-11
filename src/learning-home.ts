@@ -75,6 +75,45 @@ export interface LectureDue {
   n: number;
 }
 
+/** How long a stored route-change message shows from its first paint. */
+export const ROUTE_CHANGE_MS = 8000;
+
+/** The time source for the route-change message; tests replace `now`. */
+export const routeChangeClock = { now: (): number => Date.now() };
+
+/** Each route-change message and when it was first painted in this page
+ * session. In memory only: the learner's record is never touched. */
+const routeChangeFirstShown = new Map<string, number>();
+
+/** Forgets every first-shown time (for tests). */
+export function resetRouteChangeShown() {
+  routeChangeFirstShown.clear();
+}
+
+/** Whether the message is still inside its window. With `paint` the first
+ * call for a message starts the window. */
+function routeChangeLive(message: string, paint: boolean) {
+  const now = routeChangeClock.now();
+  let first = routeChangeFirstShown.get(message);
+  if (first === undefined) {
+    if (!paint) return false;
+    first = now;
+    routeChangeFirstShown.set(message, first);
+  }
+  return now - first < ROUTE_CHANGE_MS;
+}
+
+/** Milliseconds until the route-change message painted for this record goes,
+ * or undefined when none is showing. For scheduling the repaint. */
+export function routeChangeTimeLeft(g: StudyRecord): number | undefined {
+  const message = g.study.learner?.learningPath?.route?.change;
+  if (!message || !routeChangeLive(message, false)) return undefined;
+  return (
+    ROUTE_CHANGE_MS -
+    (routeChangeClock.now() - routeChangeFirstShown.get(message)!)
+  );
+}
+
 /** What the route planner is doing, for the home's status line. */
 export type PlanStatus = "idle" | "planning" | "failed";
 
@@ -106,7 +145,7 @@ function homeHtml(
   const change =
     plan === "planning"
       ? `<p class="learning-route-change" role="status">Updating your route from your latest results…</p>`
-      : route?.change
+      : route?.change && routeChangeLive(route.change, true)
         ? `<p class="learning-route-change" role="status">${esc(route.change)}</p>`
         : "";
   const know =

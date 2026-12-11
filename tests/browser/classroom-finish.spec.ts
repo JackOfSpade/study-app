@@ -67,6 +67,7 @@ test("the finished class shows how the checks went, what to work on first and th
   await expect(choice).toBeEnabled({ timeout: 60_000 });
   await choice.click();
   await expect(page.locator(".classroom-verdict")).toBeVisible();
+  await expect(page.locator(".classroom-choices")).toBeHidden();
   await page.locator(".classroom-continue").click();
 
   const finished = page.locator(".classroom-finished");

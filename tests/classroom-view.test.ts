@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  NOTICE_SHOWN_MS,
   SPEEDS,
+  createNoticeGate,
   createAudioSpeaker,
   createSilentSpeaker,
   micHandLowering,
@@ -180,4 +182,70 @@ test("a hand the mic asked for while a slide loads is withdrawn, not the learner
   assert.equal(micHandLowering(at, mic), "lower");
   assert.equal(micHandLowering(at, { ...mic, learnerAsked: true }), undefined);
   assert.equal(micHandLowering(at, { ...mic, raisedByMic: false }), undefined);
+});
+
+test("a notice shows for about six seconds, once, then never again", () => {
+  const c = fakeClock();
+  let expired = 0;
+  const gate = createNoticeGate(
+    () => expired++,
+    NOTICE_SHOWN_MS,
+    c.setTimer,
+    c.clearTimer,
+  );
+  assert.equal(NOTICE_SHOWN_MS, 6000);
+  assert.equal(gate.show("Voice off"), "Voice off");
+  // Renders in between keep showing it and do not restart the clock.
+  c.advance(3000);
+  assert.equal(gate.show("Voice off"), "Voice off");
+  c.advance(2999);
+  assert.equal(expired, 0);
+  c.advance(1);
+  assert.equal(expired, 1);
+  assert.equal(gate.show("Voice off"), "", "hidden after its time");
+  // The same text never comes back, even after it went away and returned.
+  assert.equal(gate.show(""), "");
+  assert.equal(gate.show("Voice off"), "");
+  assert.equal(c.pending(), 0);
+});
+
+test("a different notice text shows again for its own six seconds", () => {
+  const c = fakeClock();
+  let expired = 0;
+  const gate = createNoticeGate(
+    () => expired++,
+    NOTICE_SHOWN_MS,
+    c.setTimer,
+    c.clearTimer,
+  );
+  assert.equal(gate.show("A"), "A");
+  c.advance(2000);
+  // A new text replaces the first and gets a full six seconds.
+  assert.equal(gate.show("B"), "B");
+  c.advance(5999);
+  assert.equal(expired, 0);
+  assert.equal(gate.show("B"), "B");
+  c.advance(1);
+  assert.equal(expired, 1);
+  assert.equal(gate.show("A"), "", "A was already shown");
+  assert.equal(gate.show("C"), "C");
+  assert.equal(c.pending(), 1);
+});
+
+test("destroying the notice gate clears its timer", () => {
+  const c = fakeClock();
+  let expired = 0;
+  const gate = createNoticeGate(
+    () => expired++,
+    NOTICE_SHOWN_MS,
+    c.setTimer,
+    c.clearTimer,
+  );
+  gate.show("A");
+  assert.equal(c.pending(), 1);
+  gate.destroy();
+  assert.equal(c.pending(), 0);
+  c.advance(NOTICE_SHOWN_MS * 2);
+  assert.equal(expired, 0);
+  assert.equal(gate.show("B"), "");
 });

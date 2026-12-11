@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createKnowBlocks,
   intakeDialogState,
+  intakeHeading,
 } from "../src/classroom-intake-view";
 import type { NoteRecord, TopicProfile } from "../src/classroom-types";
 
@@ -55,7 +56,7 @@ test("a reading that failed keeps the dialog open but lets the learner leave", (
 });
 
 test("the update dialog opens on a read note and closes only after the learner sent something", () => {
-  // "Add more" and "Cancel" only redraw: nothing was sent.
+  // Opening on the note box only redraws: nothing was sent.
   assert.deepEqual(state({ continues: false }), {
     close: false,
     closable: true,
@@ -102,4 +103,78 @@ test("a failed reading says why, escaped", () => {
   // With no recorded reason the sentence stands alone.
   notes["PY:T02"] = note({ state: "failed" });
   assert.match(know.html("PY:T02", "dialog"), /be read yet\.</);
+});
+
+const host = (notes: Record<string, NoteRecord>) => ({
+  notes: () => notes,
+  ratings: () => ({}),
+  canRead: () => true,
+  submit() {},
+  retry() {},
+  answer() {},
+});
+
+test("a read note renders no recap, no 'What you wrote' and no Add more or Cancel", () => {
+  const know = createKnowBlocks(host({ "PY:T02": read }), () => {});
+  const html = know.html("PY:T02", "dialog");
+  assert.doesNotMatch(html, /know-summary/);
+  assert.doesNotMatch(html, /You know the basics\./);
+  assert.doesNotMatch(html, /What you wrote/);
+  assert.doesNotMatch(html, /know-words/);
+  assert.doesNotMatch(html, /data-know-act="more"/);
+  assert.doesNotMatch(html, /data-know-act="cancel"/);
+  assert.doesNotMatch(html, /<textarea/);
+});
+
+test("edit() shows the note box and Continue over a read note, without Cancel", () => {
+  const know = createKnowBlocks(host({ "PY:T02": read }), () => {});
+  assert.equal(know.editing("PY:T02"), false);
+  know.edit("PY:T02");
+  assert.equal(know.editing("PY:T02"), true);
+  const html = know.html("PY:T02", "dialog");
+  assert.match(html, /<textarea[^>]*class="know-text"/);
+  assert.match(html, /data-know-act="save"[^>]*>Continue</);
+  assert.doesNotMatch(html, /data-know-act="cancel"/);
+  assert.doesNotMatch(html, /data-know-act="new"/);
+});
+
+test("a note with a follow-up renders the answer box but not the question text", () => {
+  const asking = note({ profile: { ...profile, followUp: "Which part?" } });
+  const know = createKnowBlocks(host({ "PY:T02": asking }), () => {});
+  const html = know.html("PY:T02", "dialog");
+  assert.doesNotMatch(html, /know-question/);
+  assert.doesNotMatch(html, /Which part\?/);
+  assert.match(html, />Your answer</);
+  assert.match(html, /data-know-act="answer"/);
+  assert.match(html, /data-know-act="skip"/);
+});
+
+test("the heading: detail only with the note box, the follow-up as the title", () => {
+  const ask = "What do you know about Lists?";
+  const detail = "Write what you know.";
+  const asking = note({ profile: { ...profile, followUp: "Which part?" } });
+  // No note, or editing a read note: the note box is showing.
+  assert.deepEqual(
+    intakeHeading({ note: undefined, editing: false, ask, detail }),
+    { title: ask, detail },
+  );
+  assert.deepEqual(intakeHeading({ note: read, editing: true, ask, detail }), {
+    title: ask,
+    detail,
+  });
+  // A follow-up becomes the title and the detail goes.
+  assert.deepEqual(
+    intakeHeading({ note: asking, editing: false, ask, detail }),
+    { title: "Which part?", detail: undefined },
+  );
+  // Pending, failed, sent: the title stays, the detail goes.
+  for (const n of [
+    note({ state: "pending" }),
+    note({ state: "failed", error: "x" }),
+    read,
+  ])
+    assert.deepEqual(intakeHeading({ note: n, editing: false, ask, detail }), {
+      title: ask,
+      detail: undefined,
+    });
 });

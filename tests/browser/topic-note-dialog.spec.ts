@@ -33,7 +33,7 @@ async function startPath(page: Page) {
   });
 }
 
-test("updating a read note: Add more opens the note box and Cancel returns, without closing the dialog", async ({
+test("updating a read note opens on the note box and closes after a completion animation", async ({
   page,
 }) => {
   test.setTimeout(90_000);
@@ -61,30 +61,25 @@ test("updating a read note: Add more opens the note box and Cancel returns, with
   await page.locator("#study-map-peek").click();
   await page.locator(".learning-know").click();
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator(".know-summary")).toBeVisible();
-  await expect(page.locator("#rate-topics-close")).toBeVisible();
-
-  await dialog.getByRole("button", { name: "Add more" }).click();
-  await expect(dialog).toBeVisible();
+  // It opens straight on the note box: no recap, no "Add more".
   const box = dialog.locator("textarea.know-text");
   await expect(box).toBeVisible();
-  await expect(box).toBeFocused();
-  await dialog.getByRole("button", { name: "Cancel" }).click();
-  await expect(dialog).toBeVisible();
-  await expect(box).toHaveCount(0);
+  await expect(dialog.locator(".know-summary")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Add more" })).toHaveCount(0);
+  await expect(page.locator("#rate-topics-close")).toBeVisible();
 
   // Sending more is what the dialog waits for: it closes once that is read.
   const read = study.intakeCalls().length;
-  await dialog.getByRole("button", { name: "Add more" }).click();
   await box.fill("Also generics, a little.");
   await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(study.intakeCalls().length).toBeGreaterThan(read);
 
-  // Reopened, it shows the read note again, not a leftover note box.
+  // Reopened, it shows the note box again, empty.
   await page.locator(".learning-know").click();
-  await expect(dialog.locator(".know-summary")).toBeVisible();
-  await expect(box).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(box).toBeVisible();
+  await expect(box).toHaveValue("");
   await page.locator("#rate-topics-close").click();
   await expect(dialog).toBeHidden();
 });

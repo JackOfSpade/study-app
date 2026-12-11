@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 import { createLiveAudio } from "../src/live-audio";
 import {
   LIVE_ANSWER_FAILED,
@@ -13,6 +13,7 @@ import {
   LIVE_SLIDE_FAILED,
   LIVE_SLIDE_MAKING,
   LIVE_SLIDE_NEW,
+  LIVE_SLIDE_NEW_MS,
   LIVE_SLIDE_PUT_AWAY,
   LIVE_SLIDE_READY,
   LIVE_SLIDE_READY_NOTE,
@@ -25,6 +26,7 @@ import {
   LIVE_STATUS,
   LIVE_TYPING_EVERY_MS,
   LIVE_USE_SLIDES,
+  LIVE_VOICE_NOTICE_MS,
   liveClock,
   liveNextClassWaitingLabel,
   mountLiveView,
@@ -2214,3 +2216,245 @@ test(
       assert.equal(words.includes(jargon), false, jargon);
   }),
 );
+
+// ---------------------------------------------------------------------------
+// Text that is read once goes away once it has been read or acted on
+// ---------------------------------------------------------------------------
+
+/** Runs a test with the timers faked, so nothing waits for real. */
+const withFakeTimers =
+  (run: (m: Mounted) => void | Promise<void>) => async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      await withView(run)();
+    } finally {
+      mock.timers.reset();
+    }
+  };
+
+test(
+  "the composer hint goes after the first message the class took, and stays gone",
+  withView((m) => {
+    m.view.render(state());
+    const hint = m.one("classroom-hint");
+    assert.equal(hint.hidden, false);
+    const box = m.composer();
+    assert.equal(box.getAttribute("aria-describedby"), hint.id);
+    box.value = "Why a queue?";
+    box.dispatch("input");
+    m.key("Enter", box);
+    assert.deepEqual(m.calls, [["say", "Why a queue?"]]);
+    assert.equal(hint.hidden, true);
+    m.view.render(state({ phase: "paused" }));
+    m.view.render(state());
+    assert.equal(hint.hidden, true, "it does not come back");
+  }),
+);
+
+test("the composer hint stays while the class has not taken a message", () => {
+  const m = mounted({ onSay: () => false });
+  try {
+    m.view.render(state());
+    const box = m.composer();
+    box.value = "Hello";
+    box.dispatch("input");
+    m.key("Enter", box);
+    assert.equal(box.value, "Hello", "refused: the text is kept");
+    assert.equal(m.one("classroom-hint").hidden, false);
+  } finally {
+    m.restore();
+  }
+});
+
+test(
+  "'Press Space to resume' shows on the first pause only; 'Paused' stays",
+  withView((m) => {
+    const hint = m.one("classroom-paused-hint");
+    const shell = m.one("classroom-paused");
+    const title = m.one("classroom-paused-title");
+    m.view.render(state({ phase: "paused" }));
+    assert.equal(shell.hidden, false);
+    assert.equal(title.textContent, "Paused");
+    assert.equal(hint.textContent, "Press Space to resume");
+    assert.equal(hint.hidden, false);
+    // Another render of the same pause keeps it.
+    m.view.render(state({ phase: "paused", elapsedMs: 70_000 }));
+    assert.equal(hint.hidden, false);
+
+    m.view.render(state());
+    assert.equal(shell.hidden, true);
+    m.view.render(state({ phase: "paused" }));
+    assert.equal(shell.hidden, false);
+    assert.equal(title.textContent, "Paused");
+    assert.equal(title.hidden, false);
+    assert.equal(hint.hidden, true, "the second pause has no hint");
+  }),
+);
+
+test(
+  "after a verdict the choices are hidden; the next check has them again",
+  withView((m) => {
+    const check = {
+      id: "c1",
+      kind: "choice" as const,
+      prompt: "Which end does a queue remove from?",
+      options: [
+        { id: "a", text: "The front" },
+        { id: "b", text: "The back" },
+      ],
+    };
+    m.view.render(state({ phase: "check", check }));
+    const choices = m.one("classroom-choices");
+    assert.equal(visible(choices), true);
+    assert.equal(m.byClass("classroom-choice").length, 2);
+
+    m.view.render(
+      state({ phase: "teaching", check: { ...check, verdict: "right" } }),
+    );
+    assert.equal(choices.hidden, true);
+    assert.equal(visible(m.one("classroom-verdict")), true);
+    assert.equal(m.one("classroom-verdict").textContent, "Right");
+    assert.equal(visible(m.one("classroom-check-prompt")), true);
+
+    const next = {
+      ...check,
+      id: "c2",
+      options: [
+        { id: "a", text: "Yes" },
+        { id: "b", text: "No" },
+      ],
+    };
+    m.view.render(state({ phase: "check", check: next }));
+    assert.equal(visible(choices), true);
+    assert.deepEqual(
+      m.byClass("classroom-choice").map((b) => b.textContent),
+      ["Yes", "No"],
+    );
+    assert.equal(m.one("classroom-verdict").hidden, true);
+  }),
+);
+
+const noVoice = { on: true, available: false };
+
+test(
+  "the voice-off notice shows for six seconds, once, and stays hidden after",
+  withFakeTimers((m) => {
+    const notice = m.one("classroom-notice");
+    m.view.render(state());
+    assert.equal(notice.hidden, true, "voice works: nothing to say");
+
+    m.view.render(state({ voice: noVoice }));
+    assert.equal(notice.hidden, false);
+    assert.equal(
+      notice.textContent,
+      "Voice off: the class goes on in captions.",
+    );
+    // More renders do not start the clock again.
+    mock.timers.tick(LIVE_VOICE_NOTICE_MS - 1);
+    m.view.render(state({ voice: noVoice }));
+    assert.equal(notice.hidden, false, "just before the six seconds");
+    mock.timers.tick(1);
+    assert.equal(notice.hidden, true);
+    assert.equal(notice.textContent, "");
+    assert.equal(
+      m.one("classroom-mute").disabled,
+      true,
+      "the button is the lasting cue",
+    );
+
+    // Back and gone again: it is not shown a second time.
+    m.view.render(state());
+    m.view.render(state({ voice: noVoice }));
+    assert.equal(notice.hidden, true);
+    mock.timers.tick(LIVE_VOICE_NOTICE_MS * 2);
+    assert.equal(notice.hidden, true);
+  }),
+);
+
+test(
+  "the voice-off notice does not come back when voice returns before it ran out",
+  withFakeTimers((m) => {
+    const notice = m.one("classroom-notice");
+    m.view.render(state({ voice: noVoice }));
+    assert.equal(notice.hidden, false);
+    mock.timers.tick(2000);
+    m.view.render(state());
+    assert.equal(notice.hidden, true);
+    m.view.render(state({ voice: noVoice }));
+    assert.equal(notice.hidden, true);
+  }),
+);
+
+test("destroying the view clears the voice-off notice timer", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const m = mounted();
+  try {
+    m.view.render(state({ voice: noVoice }));
+    const notice = m.one("classroom-notice");
+    assert.equal(notice.hidden, false);
+    m.view.destroy();
+    // Were the timer still pending it would hide the notice now.
+    mock.timers.tick(LIVE_VOICE_NOTICE_MS);
+    assert.equal(notice.hidden, false);
+  } finally {
+    m.restore();
+    mock.timers.reset();
+  }
+});
+
+const madeSlide = (id: string): LiveViewExhibit => ({
+  ...exhibit(id, `slide ${id}`),
+  made: { canPutAway: true },
+});
+
+test(
+  "the 'New' label goes eight seconds after it was first shown and does not return",
+  withFakeTimers((m) => {
+    m.view.render(state({ shown: [madeSlide("y1")] }));
+    const badge = () => m.one("live-slide-new");
+    assert.equal(visible(badge()), true);
+    assert.equal(badge().textContent, LIVE_SLIDE_NEW);
+    mock.timers.tick(LIVE_SLIDE_NEW_MS - 1);
+    // A render in between does not restart the eight seconds.
+    m.view.render(state({ shown: [madeSlide("y1")], elapsedMs: 70_000 }));
+    assert.equal(visible(badge()), true, "just before the eight seconds");
+    mock.timers.tick(1);
+    assert.equal(visible(badge()), false);
+    assert.ok(m.button(LIVE_SLIDE_PUT_AWAY), "Put away stays");
+
+    m.view.render(
+      state({ shown: [madeSlide("y1")], elapsedMs: 80_000, covered: 3 }),
+    );
+    assert.equal(visible(badge()), false, "it does not come back");
+    // The slide leaves and returns: its label has been seen already.
+    m.view.render(state({ shown: [] }));
+    m.view.render(state({ shown: [madeSlide("y1")] }));
+    assert.equal(
+      m.byClass("live-slide-new").every((b) => !visible(b)),
+      true,
+    );
+
+    // Another slide has a label of its own, and its own eight seconds.
+    m.view.render(state({ shown: [madeSlide("y1"), madeSlide("y2")] }));
+    const fresh = m.byClass("live-slide-new").filter(visible);
+    assert.equal(fresh.length, 1);
+    mock.timers.tick(LIVE_SLIDE_NEW_MS);
+    assert.equal(m.byClass("live-slide-new").filter(visible).length, 0);
+  }),
+);
+
+test("destroying the view clears the 'New' label timers", () => {
+  mock.timers.enable({ apis: ["setTimeout"] });
+  const m = mounted();
+  try {
+    m.view.render(state({ shown: [madeSlide("y1")] }));
+    const badge = m.one("live-slide-new");
+    assert.equal(badge.hidden, false);
+    m.view.destroy();
+    mock.timers.tick(LIVE_SLIDE_NEW_MS);
+    assert.equal(badge.hidden, false, "a pending timer would have hidden it");
+  } finally {
+    m.restore();
+    mock.timers.reset();
+  }
+});

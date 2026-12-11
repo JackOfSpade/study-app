@@ -129,6 +129,12 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
     "Good question: the line moves one person at a time.",
   );
   expect(study.classroomTurnCalls()[0].payload.kind).toBe("question");
+  // The key hint is read once: hidden after the first send, still described.
+  await expect(page.locator(".classroom-hint")).toBeHidden();
+  await expect(page.locator("#classroom-question")).toHaveAttribute(
+    "aria-describedby",
+    "classroom-question-hint",
+  );
 
   // The short check: answer, then see the verdict.
   const answer = page.getByLabel("Your answer");
@@ -147,6 +153,8 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
   await expect(choice).toBeEnabled();
   await choice.click();
   await expect(page.locator(".classroom-verdict")).toBeVisible();
+  // With a verdict the choices are gone; only the verdict and Continue stay.
+  await expect(page.locator(".classroom-choices")).toBeHidden();
   await page.locator(".classroom-continue").click();
 
   // Finished: the class leaves the record as it was.
@@ -192,7 +200,7 @@ const PROFILE = {
   focus: "Start with the details.",
 };
 
-test("the tutor's follow-up question is answered in order and then the summary stands alone", async ({
+test("the tutor's follow-up question becomes the dialog title and is answered in order", async ({
   page,
 }) => {
   const study = await mockClaudeStudy(page);
@@ -208,8 +216,10 @@ test("the tutor's follow-up question is answered in order and then the summary s
   await panel.getByRole("button", { name: "Continue", exact: true }).click();
 
   // The dialog stays open while the tutor asks its follow-up question.
-  const question = panel.locator(".know-question");
-  await expect(question).toHaveText("Which part feels least clear?");
+  await expect(page.locator("#rate-topics-title")).toHaveText(
+    "Which part feels least clear?",
+  );
+  await expect(page.locator("#rate-topics-detail")).toBeHidden();
   const answer = panel.getByLabel("Your answer");
   await expect(answer).toBeVisible();
   await expect(panel).toBeVisible();

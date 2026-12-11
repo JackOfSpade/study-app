@@ -42,10 +42,11 @@ const NOTE_MAX = 2000;
  * What the topic question dialog does after a refresh. It closes once the
  * intake it is waiting for has finished: Start next's dialog (`continues`)
  * always waits for one, the home's "Update what you know about this topic"
- * dialog opens on a note that is already read, so it waits only once the
- * learner has sent something from it. Close is offered on the update dialog,
- * and on Start next's dialog only while the reading has failed: the note is
- * saved, and the next Start next goes on from it.
+ * dialog opens on its note box over a note that is already read, so it waits
+ * only once the learner has sent something from it. Close is offered on the
+ * update dialog, and on Start next's dialog only while the reading has
+ * failed: the note is saved, and the next Start next goes on from it. The
+ * caller plays a short completion view before it actually closes.
  */
 export function intakeDialogState(o: {
   note: Pick<NoteRecord, "state" | "profile"> | undefined;
@@ -63,6 +64,25 @@ export function intakeDialogState(o: {
     close: settled && (o.continues || o.submitted),
     closable: !o.continues || o.note?.state === "failed",
   };
+}
+
+/**
+ * The dialog's title and detail paragraph. While the note box is showing the
+ * dialog's own question and detail name it. Once the tutor asks a follow-up,
+ * that question is the title and the static detail is hidden (undefined);
+ * while the note is pending, failed or sent the detail is hidden too.
+ */
+export function intakeHeading(o: {
+  note: Pick<NoteRecord, "state" | "profile"> | undefined;
+  editing: boolean;
+  ask: string;
+  detail: string;
+}): { title: string; detail: string | undefined } {
+  if (!o.note || o.editing) return { title: o.ask, detail: o.detail };
+  const followUp =
+    o.note.state === "ready" ? o.note.profile?.followUp : undefined;
+  if (followUp) return { title: followUp, detail: undefined };
+  return { title: o.ask, detail: undefined };
 }
 
 export type KnowBlocks = ReturnType<typeof createKnowBlocks>;
@@ -118,7 +138,7 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
           ? `<button type="button" id="rate-topics-new" class="know-button quiet" data-know-act="new" data-know-key="${esc(key)}">This is all new to me</button>`
           : "";
       parts.push(
-        `<div class="know-row">${action(key, "save", "Continue")}${brandNew}${note ? action(key, "cancel", "Cancel", "quiet") : ""}</div>`,
+        `<div class="know-row">${action(key, "save", "Continue")}${brandNew}</div>`,
       );
       if (!host.canRead() && !note) parts.push(status(NO_INTAKE_CAPABILITY));
       else parts.push(status(""));
@@ -138,7 +158,6 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
       );
     } else if (profile) {
       parts.push(status(""));
-      parts.push(`<p class="know-summary">${esc(profile.summary)}</p>`);
       if (!host.canRead())
         parts.push(`<p class="know-note">${esc(NO_INTAKE_CAPABILITY)}</p>`);
     } else if (!host.canRead()) {
@@ -149,23 +168,12 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
         `<div class="know-row">${action(key, "retry", "Retry")}</div>`,
       );
     }
-    const words = note.conversation.filter((t) => t.role === "learner");
-    parts.push(
-      `<details class="know-words"><summary>What you wrote</summary>${words
-        .map((t) => `<p>${esc(t.text)}</p>`)
-        .join("")}</details>`,
-    );
     if (note.state === "ready" && profile?.followUp) {
       parts.push(
-        `<p class="know-question">${esc(profile.followUp)}</p>`,
         textbox(scope, key, "answer", "Your answer"),
         `<div class="know-row">${action(key, "answer", "Answer")}${action(key, "skip", "Skip", "quiet")}</div>`,
       );
     }
-    if (note.state !== "pending")
-      parts.push(
-        `<div class="know-row">${action(key, "more", "Add more", "quiet")}</div>`,
-      );
     return `<div class="know-block" data-know-block="${esc(key)}">${parts.join("")}</div>`;
   }
 
@@ -259,18 +267,8 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
         }
         case "new":
           drafts.delete(ctl(key, "note"));
-          host.markNew?.(key);
-          return;
-        case "more":
-          adding.add(key);
-          refresh();
-          focusCtl(container, ctl(key, "note"));
-          return;
-        case "cancel":
           adding.delete(key);
-          drafts.delete(ctl(key, "note"));
-          refresh();
-          focusCtl(container, ctl(key, "more"));
+          host.markNew?.(key);
           return;
         case "retry":
           host.retry(key);
@@ -299,5 +297,16 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
     });
   }
 
-  return { html, recommended, capture, restore, bind };
+  /** Shows the note box for a topic whose note already exists (the update
+   * dialog opens on it). Submitting clears it. */
+  function edit(key: string) {
+    adding.add(key);
+  }
+
+  /** Whether the note box is showing for a topic that already has a note. */
+  function editing(key: string): boolean {
+    return adding.has(key);
+  }
+
+  return { html, recommended, capture, restore, bind, edit, editing };
 }
