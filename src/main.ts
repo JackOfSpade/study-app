@@ -947,24 +947,19 @@ function refreshKnow() {
   }
 }
 /** The ask/detail of the topic the dialog is open on. */
-let pendingIntakeQuestion: { ask: string; detail: string } | undefined;
+let pendingIntakeQuestion: { ask: string } | undefined;
 let completionTimer: ReturnType<typeof setTimeout> | undefined;
 /** How long the completion view stays before the dialog closes itself. */
 const COMPLETION_MS = 900;
-/** The dialog's title and detail follow the note: the detail paragraph shows
- * only while the note box does, and the tutor's follow-up is the title. */
+/** The dialog title is the topic prompt, or the tutor's one follow-up. */
 function applyIntakeHeading() {
   if (!pendingIntake || !pendingIntakeQuestion) return;
   const heading = intakeHeading({
     note: intake.note(pendingIntake),
     editing: know.editing(pendingIntake),
     ask: pendingIntakeQuestion.ask,
-    detail: pendingIntakeQuestion.detail,
   });
   setText("#rate-topics-title", heading.title);
-  const detail = $("#rate-topics-detail");
-  detail.textContent = heading.detail ?? "";
-  detail.hidden = heading.detail === undefined;
 }
 function clearIntakeCompletion() {
   if (completionTimer !== undefined) clearTimeout(completionTimer);
@@ -1028,11 +1023,6 @@ const know = createKnowBlocks(
       const topic = topicByKey(key);
       intakeSubmitted = true;
       if (topic) void intake.answer(topic, text);
-    },
-    markNew: (key) => {
-      const topic = topicByKey(key);
-      intakeSubmitted = true;
-      if (topic) void intake.submit(topic, NEW_TO_TOPIC);
     },
   },
   refreshKnow,
@@ -1362,7 +1352,6 @@ $<HTMLDialogElement>("#rate-topics").addEventListener("close", () => {
   pendingIntake = undefined;
   pendingIntakeTopic = undefined;
 });
-const NEW_TO_TOPIC = "I'm new to this topic.";
 function openIntakeDialog(topic: ClassroomTopic, continues = true) {
   const key = topicKey(topic);
   clearIntakeCompletion();

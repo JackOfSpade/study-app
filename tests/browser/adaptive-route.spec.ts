@@ -54,7 +54,7 @@ async function topicNote(page: Page) {
   const title = page.locator("#rate-topics-title");
   await expect(title).toHaveText(/\?$/);
   await expect(title).not.toContainText("tutor", { ignoreCase: true });
-  await expect(page.locator("#rate-topics-detail")).toBeVisible();
+  await expect(page.locator("#rate-topics-detail")).toHaveCount(0);
   await expect(page.locator("#rate-topics-close")).toBeHidden();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
@@ -168,10 +168,13 @@ test("the path starts fresh: a question left open from before it is discarded an
   // Nothing pops up on its own; Start next asks for the topic's note.
   await expect(page.locator("#rate-topics")).toBeHidden();
   const dialog = await topicNote(page);
-  await expect(dialog.locator("#rate-topics-new")).toHaveText(
-    "This is all new to me",
-  );
-  await dialog.locator("#rate-topics-new").click();
+  await expect(dialog.locator("#rate-topics-new")).toHaveCount(0);
+  await dialog
+    .getByRole("textbox", {
+      name: await page.locator("#rate-topics-title").innerText(),
+    })
+    .fill("I'm new to this topic.");
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(dialog).toBeHidden();
   // The first step is a class, not the discarded question.
   await expect.poll(() => study.classroomCalls().length).toBeGreaterThan(0);

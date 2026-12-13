@@ -23,32 +23,22 @@ test("every topic has exactly one question and nothing else does", () => {
   );
 });
 
-test("every question is a plain question that does not repeat the title", () => {
+test("every topic has one concise open-ended question and no description", () => {
   for (const { key, title } of topics) {
     const q = TOPIC_QUESTIONS[key];
     assert.ok(q.ask.endsWith("?"), `${key} ask ends with a question mark`);
-    assert.ok(q.detail.includes("?"), `${key} detail asks something`);
-    assert.ok(
-      q.detail.endsWith("?"),
-      `${key} detail ends with its follow-up question`,
-    );
-    for (const text of [q.ask, q.detail]) {
-      assert.doesNotMatch(text, /tutor/i, `${key} mentions a tutor`);
-      assert.ok(!text.includes("e.g."), `${key} uses e.g.`);
-    }
+    assert.deepEqual(Object.keys(q), ["ask"], `${key} has no description`);
+    assert.doesNotMatch(q.ask, /tutor|e\.g\./i, `${key} stays learner-facing`);
     assert.ok(
       !q.ask.toLowerCase().includes(title.toLowerCase()),
       `${key} ask repeats the curriculum title`,
     );
-    assert.ok(
-      !q.detail.toLowerCase().includes(title.toLowerCase()),
-      `${key} detail repeats the curriculum title`,
-    );
-    assert.ok(
-      q.detail.length >= 120 && q.detail.length <= 420,
-      `${key} detail is ${q.detail.length} characters`,
-    );
     assert.ok(q.ask.length <= 100, `${key} ask is ${q.ask.length} characters`);
+    assert.doesNotMatch(
+      q.ask,
+      /how comfortable/i,
+      `${key} avoids vague comfort`,
+    );
   }
 });
 
@@ -60,7 +50,7 @@ test("every ask is distinct", () => {
 test("topicQuestion returns the entry for a known key", () => {
   assert.equal(
     topicQuestion("PY:T01", "ignored").ask,
-    "How comfortable are you writing Python and checking that it really works?",
+    "What do you know about choosing data structures, runtime, correctness, and testing?",
   );
   assert.equal(topicQuestion("TS:T14", "ignored"), TOPIC_QUESTIONS["TS:T14"]);
 });
@@ -68,7 +58,6 @@ test("topicQuestion returns the entry for a known key", () => {
 test("topicQuestion builds a fallback from the name for an unknown key", () => {
   assert.deepEqual(topicQuestion("ZZ:T99", "Graph theory basics"), {
     ask: "What do you already know about graph theory basics?",
-    detail: "What have you used it for, and which parts feel new or unclear?",
   });
   assert.equal(
     topicQuestion("toString", "Odd key").ask,

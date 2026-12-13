@@ -2,6 +2,8 @@ export interface TopicProfile {
   summary: string;
   level: 0 | 1 | 2 | 3;
   knows: string[];
+  /** Class evidence, separate from the learner's own claims; not mastery. */
+  demonstrated: string[];
   gaps: string[];
   misconceptions: string[];
   focus: string;
@@ -25,6 +27,10 @@ export declare const INTAKE_LIMITS: {
     readonly text: readonly [number, number];
   };
   readonly misconceptions: {
+    readonly items: number;
+    readonly text: readonly [number, number];
+  };
+  demonstrated: {
     readonly items: number;
     readonly text: readonly [number, number];
   };

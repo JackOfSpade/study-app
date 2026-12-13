@@ -13,6 +13,8 @@ export const TAG_NAMES = Object.freeze([
   "show",
   "hide",
   "covered",
+  "practice",
+  "exchange",
   "check",
   "verdict",
   "mark",

@@ -722,7 +722,7 @@ test("the brief's endings and tag rules agree with SLIDES only when slides are o
     assert.match(tags, /the ids y1, y2 and so on given under SLIDES/);
     assert.match(
       tags,
-      /The tags that close what was just said \(covered, verdict, wait, continue, end-class\) go after the sentence they belong to\. The tags that open what comes next \(show, hide, check, slide\) go before it\./,
+      /The tags that close what was just said \(covered, practice, exchange, verdict, wait, continue, end-class\) go after the sentence they belong to\. The tags that open what comes next \(show, hide, check, slide\) go before it\./,
     );
     // SLIDES places <slide> before its sentence and <wait for> last, as TAGS says.
     assert.match(section(on), /Write the tag right before a sentence/);

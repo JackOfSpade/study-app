@@ -44,17 +44,13 @@ async function startNextIntake(page: Page) {
   const title = page.locator("#rate-topics-title");
   await expect(title).toHaveText(/\?$/);
   await expect(title).not.toContainText("tutor", { ignoreCase: true });
-  await expect(page.locator("#rate-topics-detail")).toBeVisible();
-  await expect(page.locator("#rate-topics-detail")).toContainText("?");
   await expect(dialog).not.toContainText("Before each topic, write what");
   await expect(dialog.locator("textarea.know-text")).toHaveCount(1);
   await expect(dialog.locator("textarea.know-text")).toHaveAttribute(
     "aria-labelledby",
-    "rate-topics-title rate-topics-detail",
+    "rate-topics-title",
   );
-  await expect(page.locator("#rate-topics-new")).toHaveText(
-    "This is all new to me",
-  );
+  await expect(page.locator("#rate-topics-new")).toHaveCount(0);
   return dialog;
 }
 
@@ -219,7 +215,7 @@ test("the tutor's follow-up question becomes the dialog title and is answered in
   await expect(page.locator("#rate-topics-title")).toHaveText(
     "Which part feels least clear?",
   );
-  await expect(page.locator("#rate-topics-detail")).toBeHidden();
+  await expect(page.locator("#rate-topics-detail")).toHaveCount(0);
   const answer = panel.getByLabel("Your answer");
   await expect(answer).toBeVisible();
   await expect(panel).toBeVisible();

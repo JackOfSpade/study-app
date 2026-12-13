@@ -369,6 +369,7 @@ test("a turn streams sentences and tags in order, then its measurements", async 
     firstSayMs: 400,
     mode: "turn",
     outcome: "accepted",
+    classId: "class",
   });
   // Nothing the learner, the plan or the tutor said reaches the log.
   const logged = JSON.stringify(rows);

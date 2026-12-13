@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { PRODUCTION_EFFORTS } from "./claude-gateway.mjs";
 import { HttpInputError, readJsonBody } from "./http-json.mjs";
@@ -57,6 +57,7 @@ const PATHS = new Set([
   "/api/live/close",
   "/api/live/beat",
 ]);
+const DIAGNOSTICS_PATH = "/api/live/diagnostics";
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,120}$/;
 const SESSION_ID = /^[0-9a-f-]{36}$/;
 const SMALL_BODY = 2_000;
@@ -178,6 +179,7 @@ export function createLiveRoute({
 } = {}) {
   const limits = { ...LIVE_LIMITS, ...limitOverrides };
   const logUsage = usageSink(usageLog);
+  const usageByClass = new Map();
   /** @type {Map<string, any>} */
   const sessions = new Map();
   /** Ids of sessions a newer class closed, each with the time it is
@@ -211,7 +213,7 @@ export function createLiveRoute({
    * end less the call's own duration), as every reader of the log expects. */
   function row(session, mode, outcome, measured = {}) {
     const usage = measured.usage ?? {};
-    logUsage({
+    const usageRow = {
       v: 1,
       at: new Date(
         measured.startedAt ?? now() - (measured.durationMs ?? 0),
@@ -243,7 +245,13 @@ export function createLiveRoute({
       // (cost only, no token counts) or, failing that, read to its end.
       ...(measured.interrupted ? { aborted: true } : {}),
       outcome,
-    });
+      classId: session.classId,
+    };
+    logUsage(usageRow);
+    const rows = usageByClass.get(session.classId) ?? [];
+    rows.push(usageRow);
+    if (rows.length > 500) rows.splice(0, rows.length - 500);
+    usageByClass.set(session.classId, rows);
   }
 
   function touch(session) {
@@ -629,6 +637,55 @@ export function createLiveRoute({
   return {
     async route(req, res) {
       const path = (req.url ?? "").split("?")[0];
+      if (path === DIAGNOSTICS_PATH) {
+        if (req.method !== "GET") {
+          send(res, 405, {
+            error: "Method not allowed",
+            code: "LIVE_BAD_INPUT",
+          });
+          return true;
+        }
+        const url = new URL(req.url ?? path, "http://127.0.0.1");
+        const classId = url.searchParams.get("classId");
+        const requestRefs = url.searchParams.getAll("requestRef");
+        if (typeof classId !== "string" || !REQUEST_ID.test(classId)) {
+          send(res, 400, {
+            error: "classId is invalid.",
+            code: "LIVE_BAD_INPUT",
+          });
+          return true;
+        }
+        if (requestRefs.some((ref) => !/^[a-f0-9]{64}$/.test(ref))) {
+          send(res, 400, {
+            error: "requestRef is invalid.",
+            code: "LIVE_BAD_INPUT",
+          });
+          return true;
+        }
+        let rows = usageByClass.get(classId) ?? [];
+        if (typeof usageLog === "string") {
+          try {
+            rows = readFileSync(usageLog, "utf8")
+              .split("\n")
+              .filter(Boolean)
+              .flatMap((line) => {
+                try {
+                  const entry = JSON.parse(line);
+                  return entry?.classId === classId ||
+                    requestRefs.includes(entry?.requestRef)
+                    ? [entry]
+                    : [];
+                } catch {
+                  return [];
+                }
+              });
+          } catch {
+            // A missing local usage file means no rows are available yet.
+          }
+        }
+        send(res, 200, { classId, rows });
+        return true;
+      }
       if (!PATHS.has(path)) return false;
       if (req.method !== "POST") {
         send(res, 405, { error: "Method not allowed", code: "LIVE_BAD_INPUT" });

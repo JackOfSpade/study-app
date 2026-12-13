@@ -118,8 +118,9 @@ const blockLines = () =>
 /** The plan as the model is told it. Numbers come from the limits above so
  * the prompt and the validator cannot drift apart. */
 export const CLASS_PLAN_FORMAT = [
-  `The lesson plan is one JSON object: {"v":${CLASS_PLAN_VERSION},"title":string 3-100 characters,"summary":string up to 300,"minutes":integer ${L.minutes[0]}-${L.minutes[1]},"part":integer ${L.part[0]}-${L.part[1]}, this class's number among the topic's classes (payload.series.part, or 1 when there is no payload.series),"lastPart":boolean, true when this class finishes teaching what the topic's objectives need and false when another class must follow,"later"?:[${L.later[0]}-${L.later[1]} strings of 1-${L.laterChars}: what the topic's next classes still have to teach, in teaching order; written when lastPart is false and never when it is true],"methods":[1-6 distinct teaching methods the plan is built around, each one of ${CLASSROOM_METHODS.join(", ")}],"detours"?:[at most ${L.detours} of {"topic":the key from payload.pathTopics of the earlier topic the skill belongs to,"skill":string 1-200 naming the skill,"point":the id of the point that teaches it}: every missing earlier skill the class teaches as a short detour, one entry per topic; never the class's own topic; omit it when there is no detour or no payload.pathTopics],"points":[${L.points[0]}-${L.points[1]} points, in teaching order],"exhibits":[${L.exhibits[0]}-${L.exhibits[1]} exhibits],"checks":[${L.checks[0]}-${L.checks[1]} checks]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
+  `The lesson plan is one JSON object: {"v":${CLASS_PLAN_VERSION},"title":string 3-100 characters,"summary":string up to 300,"minutes":integer ${L.minutes[0]}-${L.minutes[1]},"part":integer ${L.part[0]}-${L.part[1]}, this class's number among the topic's classes (payload.series.part, or 1 when there is no payload.series),"lastPart":boolean, true when this class finishes teaching what the topic's objectives need and false when another class must follow,"later"?:[${L.later[0]}-${L.later[1]} strings of 1-${L.laterChars}: what the topic's next classes still have to teach, in teaching order; written when lastPart is false and never when it is true],"priorObjectives"?:array of exact objective ids omitted based on prior class evidence,"methods":[1-6 distinct teaching methods the plan is built around, each one of ${CLASSROOM_METHODS.join(", ")}],"detours"?:[at most ${L.detours} of {"topic":the key from payload.pathTopics of the earlier topic the skill belongs to,"skill":string 1-200 naming the skill,"point":the id of the point that teaches it}: every missing earlier skill the class teaches as a short detour, one entry per topic; never the class's own topic; omit it when there is no detour or no payload.pathTopics],"points":[${L.points[0]}-${L.points[1]} points, in teaching order],"exhibits":[${L.exhibits[0]}-${L.exhibits[1]} exhibits],"checks":[${L.checks[0]}-${L.checks[1]} checks]}. No other top-level key: never write knowledge, complete, outcome, help, mastery, findings, closes or resolved.`,
   `The plan is what a tutor teaches from, live, in their own words. Write no narration, no script and no sentences to read aloud anywhere in it: only what must be true, what to show and what to ask.`,
+  `Optional priorObjectives is an array of exact ids from payload.topic.objectives for objectives omitted from the teaching points because prior class evidence directly demonstrates them. It records the evidence used to route this class; it is not a mastery claim. Omit it when no objective is left out for this reason.`,
   `A point is {"id":string,"goal":string 1-${L.goalChars} saying what the learner can do or explain once the point is taught,"facts":[${L.facts[0]}-${L.facts[1]} strings of 1-${L.factChars}: the statements to teach, each one checked and true on its own],"example"?:string 1-${L.exampleChars}, a worked example with its real values and its result,"misconceptions"?:[at most ${L.misconceptions} strings of 1-${L.misconceptionChars}: a wrong belief a learner is likely to hold, and what is true instead],"exhibits":[0-${L.exhibitsPerPoint} exhibit ids, the visuals this point is taught with, in the order they are shown],"check"?:the id of the one check asked once this point is taught}. Point ids are "p1", "p2", "p3" and so on in teaching order; exhibit ids are "x1", "x2" and so on; check ids are "c1", "c2" and so on. Every id is unique.`,
   `An exhibit is {"id":string,"title"?:string 1-${L.exhibitTitleChars},"block":one block}: one visual, made before the class and put on screen by its id. It is for code (hard to follow when only spoken) and for figures that show a concept (board, table, steps, a free-form svg, or at most ${L.photos} real photographs). A prose or callout exhibit is only a short label or key term of at most ${L.labelChars} characters, never full sentences. Every exhibit is named by at least one point, and an exhibit never shows the answer to a check before that check is asked.`,
   `A check is {"id":string} plus one of two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (lowercase letters, digits and hyphens, starts with a letter, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is the answer key: everything a fully right answer says, in your own words, exact enough to judge an answer against. Every check is named by exactly one point.`,
@@ -149,6 +150,7 @@ const TOPLEVEL = [
   "part",
   "lastPart",
   "later",
+  "priorObjectives",
   "methods",
   "detours",
   "points",
@@ -484,6 +486,31 @@ export function normalizeClassPlan(raw, options = {}) {
       );
     return undefined;
   });
+  const rawPriorObjectives = own(raw, "priorObjectives");
+  const priorObjectives = given(rawPriorObjectives)
+    ? guard("plan.priorObjectives", () => {
+        const ids = listOf(rawPriorObjectives, "priorObjectives", 1, 100);
+        const seen = new Set();
+        return ids.map((id) => {
+          if (
+            typeof id !== "string" ||
+            id.length > 80 ||
+            !/^[A-Za-z0-9][A-Za-z0-9:._-]*$/.test(id)
+          )
+            throw bad("each prior objective must be a topic objective id");
+          if (seen.has(id)) throw bad(`prior objective ${id} is listed twice`);
+          if (
+            Array.isArray(options.objectiveIds) &&
+            !options.objectiveIds.includes(id)
+          )
+            throw bad(
+              `prior objective ${id} is not in payload.topic.objectives`,
+            );
+          seen.add(id);
+          return id;
+        });
+      })
+    : undefined;
 
   // Exhibits. `declared` holds every id that was written, usable or not, so a
   // point naming a broken exhibit is not also told the exhibit does not exist.
@@ -723,6 +750,7 @@ export function normalizeClassPlan(raw, options = {}) {
     ...(part === undefined ? {} : { part }),
     ...(lastPart === undefined ? {} : { lastPart }),
     ...(later === undefined ? {} : { later }),
+    ...(priorObjectives?.length ? { priorObjectives } : {}),
     methods,
     ...(detours?.length ? { detours } : {}),
     points,

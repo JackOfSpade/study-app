@@ -74,7 +74,7 @@ function topicFinder(r: Roadmap) {
 /** The question the learner is answering, as the dialog shows it. */
 const questionOf = (key: string) => {
   const q = TOPIC_QUESTIONS[key];
-  return q ? `${q.ask} ${q.detail}` : undefined;
+  return q?.ask;
 };
 
 /** A stub profile the "earlier reading" returns; never judged. */
@@ -397,6 +397,73 @@ export async function buildIntakeCases() {
         "the skipped check changes nothing",
         "level stays 1",
         "focus updated for the next class: half-open bounds invariant and sort-by-start merging",
+      ],
+    });
+  }
+
+  {
+    const key = "PY:T10";
+    const h = harness(() =>
+      stubProfile({
+        summary: "You are learning how tree traversal orders its visits.",
+        level: 1,
+        knows: [],
+        gaps: ["Explain why each node is visited once."],
+        misconceptions: [],
+        focus: "Use a small tree and contrast the two recursive calls.",
+      }),
+    );
+    await h.intake.submit(
+      topic(key),
+      "I know the root starts the traversal, but I mix up what happens in each branch.",
+    );
+    await h.intake.afterClass(topic(key), {
+      title: "Walking a binary tree",
+      checks: [
+        {
+          prompt: "What order does in-order traversal visit?",
+          goal: "Explain the order of an in-order traversal.",
+          verdict: "partly",
+          answer: "Left subtree, node, right subtree.",
+        },
+      ],
+      points: [
+        {
+          goal: "Explain the order of an in-order traversal.",
+          result: "partly-demonstrated",
+          response: "Left, then root; I forgot the right subtree.",
+        },
+      ],
+      practices: [
+        {
+          goal: "Explain the order of an in-order traversal.",
+          prompt:
+            "In this three-node tree, what is visited after the left leaf?",
+          response: "The root, then the right leaf.",
+          feedback: "Right, that completes the order.",
+        },
+      ],
+      observations: [
+        {
+          goal: "Explain the order of an in-order traversal.",
+          prompt: "Why might this node appear twice?",
+          response: "I thought both recursive branches restart at the root.",
+          feedback: "Each call starts from the child it receives.",
+        },
+      ],
+      dialogue: [],
+      questions: [],
+    });
+    keep("intake-20", h.calls.at(-1)?.payload, {
+      stress:
+        "class evidence includes a partial check, point-linked targeted practice, and a learner misconception tagged to a specific point",
+      question: questionOf(key),
+      expect: [
+        "the learner's own words remain distinct from class evidence",
+        "the practice response can support the point only from the response itself, not tutor praise",
+        "the tagged exchange identifies a mistaken model about recursive calls and guides the next explanation",
+        "the profile keeps the unresolved order gap unless the response clearly resolves it",
+        "demonstrated is not a mastery claim",
       ],
     });
   }

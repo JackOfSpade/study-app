@@ -223,6 +223,7 @@ export const CLASS_PLAN_POLICY =
   CLASS_PLAN_SERIES +
   SHARED.profile +
   SHARED.bridge +
+  "Use payload.learnerProfile.demonstrated as prior class evidence, not self-report. When it directly and specifically matches a topic objective and there is no newer contrary evidence in gaps, misconceptions, series.lastLecture or attemptRecord, omit that objective from this class's teaching points and list its exact id in plan.priorObjectives. Do not replace it with a recap or a check, and do not generalize evidence to related objectives. If the match is partial or uncertain, plan only the unresolved part and a brief check if its result would change the teaching. priorObjectives records the earlier evidence used to route this class; it is not a new or permanent mastery claim. " +
   "Spend the plan on payload.learnerProfile.gaps. " +
   SHARED.profileUse +
   SHARED.style +
@@ -293,7 +294,7 @@ const sameTitle = (a, b) => {
 };
 const contracts = {
   "topic-intake":
-    "Turn a learner's free-text notes on one roadmap topic into a profile the class is tailored to. payload.topic is {track,id,name,depth,objectives:[{id,description}]}; payload.conversation is [{role:'learner'|'tutor',text}] oldest first (the learner's notes, and any earlier tutor follow-up questions with the learner's answers); payload.classResult, when present, is {title,checks:[{prompt,verdict}],questions,part?,lastPart?,notReached?} from a class already taught, where part and lastPart (present when the topic is taught in several classes) say which class of the topic it was and whether it was the last, and notReached lists the goals of the points it did not reach; payload.previous, when present, is the earlier profile to update. Follow payload.intakePolicy. Return {requestId,profile}: copy requestId exactly; profile is {summary,level,knows,gaps,misconceptions,focus,followUp?} where summary is 1-400 characters addressed to the learner, level is 0|1|2|3, knows and gaps are at most 6 strings and misconceptions at most 4 (each 1-200 characters), focus is 1-600 characters of instructions to the class writer, and followUp (1-300 characters, one short question) is allowed whenever payload.classResult is absent, including after earlier tutor questions. No other key. The profile records nothing: it is never evidence of mastery, credit or a visit.",
+    "Turn a learner's free-text notes on one roadmap topic into a profile the class is tailored to. payload.topic is {track,id,name,depth,objectives:[{id,description}]}; payload.conversation is [{role:'learner'|'tutor',text}] oldest first (the learner's notes and, at most, one earlier tutor follow-up question with its answer); payload.classResult, when present, is {title,checks:[{prompt,verdict,goal?,answer?}],points?:[{goal,result,response?}],dialogue?:[{prompt,response,feedback?}],practices?:[{goal,prompt,response,feedback?}],observations?:[{goal,prompt,response,feedback?}],questions,part?,lastPart?,notReached?} from a class already taught. Each point records a covered goal and its evidence; result is demonstrated|partly-demonstrated|not-demonstrated|taught. dialogue contains at most six recent, unscored live-class exchanges. practices contains up to three point-linked targeted practice prompts, the learner's response, and optional tutor feedback; it carries no score. observations contains up to six point-linked learner responses with the related tutor prompt and optional feedback; it is an unscored signal. part and lastPart (present when the topic is taught in several classes) say which class it was and whether it was the last; notReached lists goals the class did not reach. payload.previous, when present, is the earlier profile to update. Follow payload.intakePolicy. Return {requestId,profile}: copy requestId exactly; profile is {summary,level,knows,demonstrated,gaps,misconceptions,focus,followUp?} where summary is 1-400 characters addressed to the learner, level is 0|1|2|3, knows and gaps are at most 6 strings and misconceptions at most 4 (each 1-200 characters), demonstrated is at most 6 strings of at most 300 characters naming points supported by class evidence, focus is 1-600 characters of instructions to the class writer, and followUp (1-300 characters, one short question) is allowed only before any tutor follow-up appears in payload.conversation and when payload.classResult is absent. No other key. The profile records nothing: it is never evidence of mastery, credit or a visit.",
   classroom: CLASSROOM_POLICY,
   "cheat-sheet": CHEAT_SHEET_POLICY,
   "plan-path":
@@ -1094,6 +1095,13 @@ export function validateAnswer(job, answer, { final, layoutFinal } = {}) {
         // rather than losing the class; the app reads the reply the same way.
         plan = normalizeClassPlan(answer.plan, {
           ...(own ? { topic: own } : {}),
+          ...(Array.isArray(p.topic?.objectives)
+            ? {
+                objectiveIds: p.topic.objectives.map(
+                  (objective) => objective.id,
+                ),
+              }
+            : {}),
           final: final === true,
         }).plan;
       } catch (error) {

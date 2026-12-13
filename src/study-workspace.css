@@ -907,12 +907,6 @@ dialog.rate-topics {
   font-weight: 600;
   line-height: 1.3;
 }
-#rate-topics-detail {
-  margin: 0 0 20px;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1.6;
-}
 #rate-topics .know-block {
   gap: 12px;
   margin: 0;
@@ -966,7 +960,6 @@ dialog.rate-topics {
   padding: 24px 0;
 }
 #rate-topics[data-done] #rate-topics-title,
-#rate-topics[data-done] #rate-topics-detail,
 #rate-topics[data-done] #rate-topics-list,
 #rate-topics[data-done] .rate-topics-actions {
   display: none;

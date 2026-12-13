@@ -14,6 +14,7 @@ export const INTAKE_LIMITS = Object.freeze({
   knows: Object.freeze({ items: 6, text: Object.freeze([1, 200]) }),
   gaps: Object.freeze({ items: 6, text: Object.freeze([1, 200]) }),
   misconceptions: Object.freeze({ items: 4, text: Object.freeze([1, 200]) }),
+  demonstrated: Object.freeze({ items: 6, text: Object.freeze([1, 300]) }),
   focus: Object.freeze([1, 600]),
   followUp: Object.freeze([1, 300]),
   conversation: Object.freeze([1, 40]),
@@ -28,6 +29,7 @@ const KEYS = [
   "summary",
   "level",
   "knows",
+  "demonstrated",
   "gaps",
   "misconceptions",
   "focus",
@@ -71,8 +73,7 @@ function list(value, label, { items, text: range }) {
 }
 
 /** Rebuilds a topic profile field by field. `payload` is the request the
- * profile answers: a follow-up question is allowed whenever no class result is
- * present, however many the tutor has asked before.
+ * profile answers: at most one follow-up is allowed before teaching.
  * Throws with a reason the model can act on. */
 export function normalizeTopicProfile(value, payload) {
   if (!plain(value)) throw bad("The profile must be a JSON object");
@@ -91,6 +92,11 @@ export function normalizeTopicProfile(value, payload) {
     );
   profile.level = level;
   profile.knows = list(own(value, "knows"), "knows", INTAKE_LIMITS.knows);
+  profile.demonstrated = list(
+    own(value, "demonstrated") ?? [],
+    "demonstrated",
+    INTAKE_LIMITS.demonstrated,
+  );
   profile.gaps = list(own(value, "gaps"), "gaps", INTAKE_LIMITS.gaps);
   profile.misconceptions = list(
     own(value, "misconceptions"),
@@ -101,12 +107,16 @@ export function normalizeTopicProfile(value, payload) {
   // null is how a model writes "no question"; treat it as absent.
   const followUp = own(value, "followUp") ?? undefined;
   if (followUp !== undefined) {
+    const question = text(followUp, "followUp", INTAKE_LIMITS.followUp);
     const request = plain(payload) ? payload : {};
     if (request.classResult !== undefined)
       throw bad(
         "Remove followUp: once a class result is present, update the profile from it and ask nothing more",
       );
-    profile.followUp = text(followUp, "followUp", INTAKE_LIMITS.followUp);
+    const alreadyAsked =
+      Array.isArray(request.conversation) &&
+      request.conversation.some((turn) => plain(turn) && turn.role === "tutor");
+    if (!alreadyAsked) profile.followUp = question;
   }
   return profile;
 }

@@ -63,11 +63,19 @@ One call, Opus high (the content must be sound; this is the old `classroom` call
   (see Lectures below), `methods`, optional `detours`.
 - `points[]` (3-12): `{id, goal, facts[] (the verified statements to teach), example?, misconceptions[]?, exhibits[]
 (exhibit ids), check? (check id)}`.
+- Optional `priorObjectives[]`: exact objective ids omitted from this class because prior class evidence directly
+  demonstrated them. The validator checks that every id belongs to the requested topic.
 - `exhibits[]`: `{id, title?, block}` where `block` is one of today's lesson blocks (prose, callout, code, table,
   steps, board, svg, photo). Validation, the figure pass (`classroom-figure`, `classroom-picture`) and `safeSvg` are
   reused unchanged. `svg` briefs now ask for an id on every labelled part.
 - `checks[]` (2-5): today's `short` / `choice` shapes with answer keys.
 - Limits and linting mirror `classroom-schema.mjs`; the plan is capped at 48,000 bytes.
+
+The plan spends its points on the objectives still needed by this learner. If `learnerProfile.demonstrated` directly
+supports an objective and no newer evidence shows a gap or misconception, the plan may leave that objective out.
+Evidence is point-specific: a demonstration of one objective does not remove related objectives. If an already-planned
+point is clearly supported by the same prior evidence, the live tutor may mark it demonstrated and skip its teaching
+and check. The check is stored as skipped, never correct; the prior learner evidence remains distinct from self-report.
 
 The preparing screen streams progress: the reply puts a top-level `text` field first (one line per point as it is
 planned), which the gateway's stream reader already surfaces. That first line comes only after the model's thinking
@@ -107,17 +115,19 @@ class that finishes the topic, while a topic that truly needs more may still be 
 
 Plain spoken sentences with inline tags, no JSON:
 
-| Tag                                                  | Meaning                                                                          |
-| ---------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `<show id="x1"/>`                                    | put exhibit x1 on the stage (replaces or adds; `<hide id/>` removes)             |
-| `<covered id="p3"/>`                                 | point p3 has been taught (counted only when the sentence carrying it was spoken) |
-| `<check id="c2"/>`                                   | open check c2; the tutor's next words ask it                                     |
-| `<verdict check="c2" value="right\|partly\|wrong"/>` | the judgement of the learner's answer                                            |
-| `<mark .../>`                                        | draw on the slide (below)                                                        |
-| `<board>…ops…</board>`                               | draw on the scratch board (existing board ops, validated by `normalizeChange`)   |
-| `<wait s="20"/>`                                     | stop and wait for the learner (clamped 5-300 s)                                  |
-| `<continue/>`                                        | nothing to wait for; the app asks for the next stretch                           |
-| `<end-class/>`                                       | the class is over (honoured after the farewell is spoken)                        |
+| Tag                                                  | Meaning                                                                                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `<show id="x1"/>`                                    | put exhibit x1 on the stage (replaces or adds; `<hide id/>` removes)                                                        |
+| `<covered id="p3"/>`                                 | point p3 has been taught (counted only when the sentence carrying it was spoken)                                            |
+| `<practice id="p3"/>`                                | the preceding targeted practice question is for point p3; its response and tutor feedback are retained as unscored evidence |
+| `<exchange id="p3"/>`                                | link the learner's latest response and the tutor's current feedback to point p3, without scoring it                         |
+| `<check id="c2"/>`                                   | open check c2; the tutor's next words ask it                                                                                |
+| `<verdict check="c2" value="right\|partly\|wrong"/>` | the judgement of the learner's answer                                                                                       |
+| `<mark .../>`                                        | draw on the slide (below)                                                                                                   |
+| `<board>…ops…</board>`                               | draw on the scratch board (existing board ops, validated by `normalizeChange`)                                              |
+| `<wait s="20"/>`                                     | stop and wait for the learner (clamped 5-300 s)                                                                             |
+| `<continue/>`                                        | nothing to wait for; the app asks for the next stretch                                                                      |
+| `<end-class/>`                                       | the class is over (honoured after the farewell is spoken)                                                                   |
 
 A stretch is at most about 60 spoken words. Unknown tags and unknown ids are dropped and reported to the tutor once.
 Spoken text passes the existing `spokenCodeSlips` check per sentence; a failing sentence is dropped, not re-asked.
@@ -203,9 +213,11 @@ finishedAt?, voiceId, hand, covered[], checks{}, log[]}` where `log` entries are
 as data (shows, marks, board changes) at character offsets. Replay walks the log with the same player and overlay.
 Stored decks are untouched and still open in the scripted player. Classes remain outside the learner's save.
 
-After each class, `topic-intake`'s `classResult` receives covered points, points not reached, check verdicts, the
-learner's questions and, for a topic in several classes, the class number and whether it was the last; the path
-planner is asked to replan after the profile update of the topic's last class lands.
+After each class, `topic-intake`'s `classResult` receives covered points, points not reached, check verdicts, up to
+three point-linked targeted practice prompts with the learner's response and the tutor's next feedback, up to six
+point-linked unscored exchanges, recent unscored dialogue and the learner's questions. For a topic in several
+classes it also receives the class number and whether it was the last; the path planner is asked to replan after the
+profile update of the topic's last class lands.
 
 Slides made during the class (added 2026-12-09): the tutor can ask for a new slide with `<slide>` whenever it judges
 one helps, with no limit on how many (the learner's decision, 2026-12-09; it was three a class at first); the relay's

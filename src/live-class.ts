@@ -84,6 +84,8 @@ import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, NoteRecord, Rating } from "./classroom-types";
 import { createVoiceClient } from "./classroom-voice";
 import type { VoiceClient } from "./classroom-voice";
+import { download } from "./dom";
+import { isRecord } from "./records";
 import { failedAfterClass, liveSeriesStatus } from "./learning-flow";
 import type { LiveSeriesStatus } from "./learning-flow";
 import {
@@ -1573,6 +1575,18 @@ export function createLiveClass(host: LiveClassHost) {
    * accepted once, so none of the live class's refusals apply to it. */
   const tagContext = (of: Books = books, recorded = !!replay) => ({
     points: (plan?.points ?? []).map((p) => p.id),
+    practiced: (record?.log ?? []).flatMap((entry) =>
+      entry.role === "tutor"
+        ? (entry.tags ?? [])
+            .filter((tag) => tag.name === "practice" && tag.attrs.id)
+            .map((tag) => tag.attrs.id)
+        : [],
+    ),
+    checkForPoint: Object.fromEntries(
+      (plan?.points ?? []).flatMap((point) =>
+        point.check ? [[point.id, point.check]] : [],
+      ),
+    ),
     exhibits: readyExhibits,
     checks: (plan?.checks ?? []).map((c) => c.id),
     shown: of.shown,
@@ -1721,12 +1735,30 @@ export function createLiveClass(host: LiveClassHost) {
           // The tutor is getting somewhere: not a monologue going nowhere.
           if (real) noEndings = 0;
         }
+        if (reading.reason === "demonstrated") {
+          const check = plan?.points.find(
+            (point) => point.id === reading.id,
+          )?.check;
+          if (check && !to.checks[check]) {
+            if (to.openCheck === check) leaveCheck(to);
+            else if (!replay)
+              to.checks[check] = { verdict: "skipped", at: clock() };
+          }
+        }
         // Teaching has moved past the open check: what comes next may give
         // its answer away, so it can no longer be answered or judged.
         if (to.openCheck && pastCheck(reading.id, to.openCheck)) {
           if (real) problems.push(checkLeftProblem(to.openCheck));
           leaveCheck(to);
         }
+        break;
+      case "practice":
+        // The marker is retained in the transcript; it has no class-state
+        // effect. The intake handoff pairs it with the learner's next turn.
+        break;
+      case "exchange":
+        // The marker links the latest learner response to this point; it
+        // adds evidence without judging the response.
         break;
       case "check":
         if (to.openCheck !== reading.id) {
@@ -4050,7 +4082,7 @@ export function createLiveClass(host: LiveClassHost) {
       p,
       books.checks,
       learnerQuestions(questions),
-      { n, covered: books.covered },
+      { n, covered: books.covered, log: record.log },
     );
     const mine = seq;
     finishSaved = saved;
@@ -4327,7 +4359,7 @@ export function createLiveClass(host: LiveClassHost) {
     // The transcript holds what the opener said: not told a second time.
     openerSaid = "";
     const requestId = newId();
-    const classId = newId();
+    const classId = record?.classId ?? record?.requestId ?? newId();
     const opened = await client.open(
       {
         requestId,
@@ -4868,6 +4900,94 @@ export function createLiveClass(host: LiveClassHost) {
       onCancel: cancel,
       onRetry: () => retry?.(),
       onReplay: () => startReplay(0),
+      onDiagnostics: () => {
+        if (!record) return;
+        const lesson = structuredClone(record);
+        const classId = lesson.classId ?? lesson.requestId;
+        void (async () => {
+          const query = new URLSearchParams({ classId });
+          try {
+            for (const requestId of [
+              lesson.requestId,
+              ...(lesson.figureRequestIds ?? []),
+            ]) {
+              const digest = await crypto.subtle.digest(
+                "SHA-256",
+                new TextEncoder().encode(requestId),
+              );
+              const requestRef = Array.from(new Uint8Array(digest), (byte) =>
+                byte.toString(16).padStart(2, "0"),
+              ).join("");
+              query.append("requestRef", requestRef);
+            }
+          } catch {
+            // The lesson still downloads if browser hashing is unavailable.
+          }
+          let usage: unknown[] = [];
+          let visualAssets: {
+            id: string;
+            mediaType: string;
+            base64: string;
+          }[] = [];
+          let visualsError: string | undefined;
+          try {
+            const pictureIds = lesson.plan
+              ? livePictureIds(lesson.plan, lesson.made ?? [])
+              : [];
+            const pictures = await host.store.loadPictures(pictureIds);
+            visualAssets = await Promise.all(
+              [...pictures].map(async ([id, blob]) => {
+                const bytes = new Uint8Array(await blob.arrayBuffer());
+                let binary = "";
+                for (let at = 0; at < bytes.length; at += 0x8000)
+                  binary += String.fromCharCode(
+                    ...bytes.subarray(at, at + 0x8000),
+                  );
+                return {
+                  id,
+                  mediaType: blob.type || "application/octet-stream",
+                  base64: btoa(binary),
+                };
+              }),
+            );
+          } catch (error) {
+            visualsError = String(error).slice(0, 200);
+          }
+          try {
+            const response = await fetch(`/api/live/diagnostics?${query}`);
+            if (response.ok) {
+              const body: unknown = await response.json();
+              if (isRecord(body) && Array.isArray(body.rows)) usage = body.rows;
+            }
+          } catch {
+            // The class record remains useful when the local relay is closed.
+          }
+          download(
+            `lesson-diagnostics-${lesson.key}.json`,
+            JSON.stringify(
+              {
+                schema: "study-app.lesson-diagnostics",
+                schemaVersion: 1,
+                exportedAt: new Date().toISOString(),
+                lesson,
+                usage,
+                visualAssets,
+                ...(visualsError ? { visualsError } : {}),
+                limits: {
+                  voiceAudio:
+                    "not recorded; recognized learner text is in the class log",
+                  thinkingSummary:
+                    "Not captured. The app uses Claude Code CLI; Anthropic documents summarized thinking for the Messages API, and I found no official CLI setting for it.",
+                  rejectedDrafts:
+                    "Raw rejected model drafts are not retained; their attempt usage is included when logged.",
+                },
+              },
+              null,
+              2,
+            ),
+          );
+        })();
+      },
       onSeek: seek,
       onInterrupt: interrupt,
       onTyping: typing,

@@ -34,6 +34,7 @@ const brief = (extra = {}) => ({
       summary: "You know loops and lists.",
       level: 1,
       knows: ["loops", "list indexing"],
+      demonstrated: ["Can explain how list indexing works"],
       gaps: ["why the range halves"],
       misconceptions: ["the list need not be sorted"],
       focus: "Bridge from linear search.",
@@ -72,6 +73,8 @@ test("the tutor's brief names every tag and ends with the READY demand", () => {
     '<show id="x1"/>',
     '<hide id="x1"/>',
     '<covered id="p3"/>',
+    '<practice id="p3"/>',
+    '<exchange id="p3"/>',
     '<check id="c2"/>',
     '<verdict check="c2" value="right"/>',
     '<wait s="20"/>',
@@ -92,7 +95,7 @@ test("the tutor's brief names every tag and ends with the READY demand", () => {
     },
   });
   stream.push(
-    'Look. <show id="x1"/> Here. <covered id="p3"/> <check id="c2"/> Now? <verdict check="c2" value="right"/> <hide id="x1"/> Go. <wait s="20"/> <continue/> Bye. <end-class/>',
+    'Look. <show id="x1"/> Here. <covered id="p3"/> Try this. <practice id="p3"/> <exchange id="p3"/> <check id="c2"/> Now? <verdict check="c2" value="right"/> <hide id="x1"/> Go. <wait s="20"/> <continue/> Bye. <end-class/>',
   );
   stream.end();
   assert.deepEqual(seen.sort(), [
@@ -100,7 +103,9 @@ test("the tutor's brief names every tag and ends with the READY demand", () => {
     "continue",
     "covered",
     "end-class",
+    "exchange",
     "hide",
+    "practice",
     "show",
     "verdict",
     "wait",
@@ -114,6 +119,18 @@ test("the brief teaches each standing rule", () => {
     /only technical statements you may give as settled/,
     /say that you are not sure/,
     /Skip or merely bridge what the learner shows they already know/,
+    /After every learner response, reassess what the remaining class needs/,
+    /Choose the next useful step: repair a specific obstacle that blocks later material first/,
+    /Match the next example or representation to the specific obstacle/,
+    /Reorder only if the point's prerequisites have been taught, and return to every remaining point/,
+    /Do not repeat a covered point unless later evidence shows a gap/,
+    /Do not pause for a diagnostic questionnaire/,
+    /A point supported by the learner's prior class evidence may be omitted from teaching/,
+    /reason="demonstrated"/,
+    /at most one small, fresh, low-stakes practice prompt/,
+    /if the reply is wrong or incomplete, explain the exact missing step a different way/,
+    /bridge forward without another proof question/,
+    /If it is ambiguous, explain conservatively instead of turning the exchange into another test/,
     /slow down and explain again in a different way/,
     /answer it directly and first/,
     /at most about 60 spoken words/,
@@ -123,6 +140,7 @@ test("the brief teaches each standing rule", () => {
     /judge strictly against the answer key/,
     /those lines decide/,
     /picking the correct option is right/,
+    /Hand work to the learner where it advances the lesson/,
     /value="skipped"\/> with its id right after that sentence/,
     /cannot be opened again/,
     /\[open check: c2\] means check c2 is open/,
@@ -149,6 +167,11 @@ test("the brief carries the class, the learner and the plan as given", () => {
   assert.ok(text.includes("planned to last about 12 minutes"));
   assert.ok(text.includes('a female voice called "Ada"'));
   assert.ok(text.includes("Says they know: loops | list indexing"));
+  assert.ok(
+    text.includes(
+      "Previously demonstrated in class (evidence, not proof): Can explain how list indexing works",
+    ),
+  );
   assert.ok(text.includes("Gaps: why the range halves"));
   assert.ok(text.includes("Misconceptions: the list need not be sorted"));
   assert.ok(text.includes("How to teach them: Bridge from linear search."));
@@ -342,9 +365,12 @@ test("a class written after a failed test re-teaches the stuck points in full", 
   assert.match(again, /Open by linking back to them, briefly/);
   assert.match(
     again,
-    /answered the topic's test questions, and some points did not hold\. This class teaches what they were stuck on again, in full, from the lesson plan below/,
+    /answered the topic's test questions, and some points did not hold\. This class teaches unresolved points from the lesson plan in full/,
   );
-  assert.match(again, /Teach every point of the plan fully/);
+  assert.match(
+    again,
+    /skip a point only when the learner's prior class evidence directly demonstrates that exact point/,
+  );
   assert.ok(again.includes("- This is the topic's last class."));
   // Only exactly true counts; anything else reads as an ordinary class.
   for (const reteach of [false, "yes", 1, undefined])
@@ -359,7 +385,7 @@ test("a class written after a failed test re-teaches the stuck points in full", 
   );
   assert.match(
     one,
-    /This class teaches what they were stuck on again, in full/,
+    /This class teaches unresolved points from the lesson plan in full/,
   );
   assert.equal(
     tutorInstructions(brief({ lecture: { part: 1, last: true } })),
@@ -376,9 +402,9 @@ test("a first class written again after a failed test never speaks of earlier cl
     assert.doesNotMatch(text, /earlier classes/i);
     assert.match(
       text,
-      /The learner has already been taught this topic and answered its test questions, and some points did not hold\. This class teaches what they were stuck on again, in full/,
+      /The learner has already been taught this topic and answered its test questions, and some points did not hold\. This class teaches unresolved points from the lesson plan in full/,
     );
-    assert.match(text, /never say the learner got anything wrong/);
+    assert.match(text, /Never say the learner got anything wrong/);
   }
   // A later class keeps its own wording.
   const later = tutorInstructions(
@@ -818,6 +844,48 @@ test("every tag reads to its action", () => {
     kind: "covered",
     id: "p2",
   });
+  assert.deepEqual(interpretTag(tag("practice", { id: "p2" }), ctx()), {
+    kind: "practice",
+    id: "p2",
+  });
+  assert.match(
+    interpretTag(tag("practice", { id: "p2" }), ctx({ openCheck: "c1" }))
+      .problem,
+    /still open/,
+  );
+  assert.match(
+    interpretTag(tag("practice", { id: "p2" }), ctx({ practiced: ["p2"] }))
+      .problem,
+    /already had its targeted practice/,
+  );
+  assert.deepEqual(interpretTag(tag("exchange", { id: "p2" }), ctx()), {
+    kind: "exchange",
+    id: "p2",
+  });
+  assert.match(
+    interpretTag(tag("exchange", { id: "p2" }), ctx({ openCheck: "c1" }))
+      .problem,
+    /already recorded separately/,
+  );
+  assert.deepEqual(
+    interpretTag(
+      tag("covered", { id: "p2", reason: "demonstrated" }),
+      ctx({ checkForPoint: { p2: "c1" } }),
+    ),
+    { kind: "covered", id: "p2", reason: "demonstrated" },
+  );
+  assert.match(
+    interpretTag(
+      tag("covered", { id: "p2", reason: "demonstrated" }),
+      ctx({ checkForPoint: { p2: "c1" }, openCheck: "c1" }),
+    ).problem,
+    /already open for p2/,
+  );
+  assert.match(
+    interpretTag(tag("covered", { id: "p2", reason: "unsupported" }), ctx())
+      .problem,
+    /reason may only be "demonstrated"/,
+  );
   assert.deepEqual(interpretTag(tag("check", { id: "c1" }), ctx()), {
     kind: "check",
     id: "c1",

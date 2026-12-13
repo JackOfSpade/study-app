@@ -1297,6 +1297,15 @@ export function createClaudeGateway({
           durationMs: measured.durationMs ?? null,
           apiDurationMs: measured.apiDurationMs ?? null,
           firstTextMs: measured.firstTextMs ?? null,
+          ...(["class-plan", "classroom-figure", "classroom-picture"].includes(
+            operation,
+          ) && typeof payload?.requestId === "string"
+            ? {
+                requestRef: createHash("sha256")
+                  .update(payload.requestId)
+                  .digest("hex"),
+              }
+            : {}),
           ...(operation === "tutor" ||
           operation === "assess" ||
           operation === "classroom-picture"

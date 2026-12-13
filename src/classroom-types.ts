@@ -96,6 +96,8 @@ export interface TopicProfile {
   summary: string;
   level: Rating;
   knows: string[];
+  /** Points the learner has demonstrated in class; not a mastery claim. */
+  demonstrated?: string[];
   gaps: string[];
   misconceptions: string[];
   focus: string;

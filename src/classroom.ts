@@ -1326,7 +1326,7 @@ export function createClassroom(host: ClassroomHost) {
   }
 
   /** A labelled text box with the intake's own limit. */
-  function field(id: string, label: string, detail?: string) {
+  function field(id: string, label: string) {
     const wrap = make("div", "classroom-intake-field");
     const name = make("label", "classroom-intake-label", label);
     name.htmlFor = id;
@@ -1334,8 +1334,7 @@ export function createClassroom(host: ClassroomHost) {
     area.id = id;
     area.rows = 4;
     area.maxLength = 2000;
-    if (detail) wrap.append(name, make("p", "classroom-intake-detail", detail));
-    else wrap.append(name);
+    wrap.append(name);
     wrap.append(area);
     return { wrap, area };
   }
@@ -1352,11 +1351,7 @@ export function createClassroom(host: ClassroomHost) {
   /** The first step of a class on a topic without a note. */
   function showIntakeStep(t: ClassroomTopic, mine: number) {
     const question = topicQuestion(topicKey(t), t.name);
-    const { wrap, area } = field(
-      "classroom-intake-note",
-      question.ask,
-      question.detail,
-    );
+    const { wrap, area } = field("classroom-intake-note", question.ask);
     const status = make("p", "classroom-error");
     status.setAttribute("role", "status");
     const row = make("div", "classroom-row");
@@ -1364,14 +1359,10 @@ export function createClassroom(host: ClassroomHost) {
       button("Start the class", "classroom-action", () => {
         const words = area.value.trim();
         if (!words) {
-          status.textContent =
-            "Write a few words first, or skip to be taught from the basics.";
+          status.textContent = "Write a few words about what you know so far.";
           return;
         }
         void readNote(t, mine, () => host.intake.submit(t, words));
-      }),
-      button("This is all new to me", "classroom-action", () => {
-        void generate(t, rating, undefined, mine);
       }),
     );
     showBox([wrap, status, row]);

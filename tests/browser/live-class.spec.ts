@@ -378,6 +378,9 @@ test("a live class from one click: prepared, taught, interrupted, checked, finis
     .payload.classResult;
   expect(result.title).toBe("How a queue works");
   expect(result.questions).toEqual(["Which end do items leave from?"]);
+  // The learner interrupted before hearing a complete tutor prompt; don't
+  // send the unheard remainder as context to the profile update.
+  expect(result.dialogue ?? []).toEqual([]);
 
   // The recording shows the same exhibit and never reaches the tutor.
   const turnsBefore = live.notes.length;

@@ -327,6 +327,8 @@ test("the classroom prompts use the learner's profile when it is present", () =>
   assert.ok(CLASSROOM_POLICY.includes("payload.learnerWords"));
   assert.ok(CLASSROOM_POLICY.includes("supersedes payload.rating"));
   assert.ok(CLASSROOM_TURN_POLICY.includes("payload.learnerProfile"));
+  assert.ok(CLASSROOM_TURN_POLICY.includes("demonstrated as a separate"));
+  assert.ok(CLASSROOM_POLICY.includes("skip its redundant check"));
   assert.deepEqual(taskProfile("classroom-turn").stableKeys.slice(-2), [
     "learnerProfile",
     "learnerStyle",

@@ -73,19 +73,17 @@ const boardWithStrayNumber = () => ({
   },
 });
 
-// The prompts of the scripted class as they stood before the lesson plan was
-// added (2026-12-09): SHA-256 and UTF-8 length of taskInstructions(op, {}).
-// The lesson plan quotes passages of the class policy; adding it must not
-// move a byte of what these four calls send. A deliberate rewording of one of
-// them updates its line here, and is triaged like any prompt change.
+// The scripted-class prompt baselines: SHA-256 and UTF-8 length of
+// taskInstructions(op, {}). A deliberate policy rewording updates its line
+// here and is triaged like any other prompt change.
 const BEFORE: Record<string, [number, string]> = {
   classroom: [
-    25049,
-    "ee966b1049e1c27b10194916f875ea3702526b7072268259699fa4f6eefade44",
+    25221,
+    "32947a525a244bd7a1db373a97d0a283a870e4e790399f79a864200ac98cb8ad",
   ],
   "classroom-turn": [
-    7936,
-    "2e21dafca72eff221381a4c00efe88273a6d5617b12a5250a3692323c3e5b4ef",
+    8061,
+    "ba04faa248140763776934f17d0bc6830f0ca911dc04dd5b65eecd1f38aecda0",
   ],
   "classroom-figure": [
     3050,
@@ -99,7 +97,7 @@ const BEFORE: Record<string, [number, string]> = {
   ],
 };
 
-test("the scripted class's prompts are byte-identical to before the lesson plan existed", () => {
+test("the scripted class prompt baselines match their recorded digests", () => {
   for (const [operation, [bytes, sha]] of Object.entries(BEFORE)) {
     const text: string = taskInstructions(operation, {});
     assert.equal(Buffer.byteLength(text), bytes, `${operation} length`);
@@ -111,23 +109,20 @@ test("the scripted class's prompts are byte-identical to before the lesson plan 
   }
 });
 
-// The lesson plan's own prompt as it stood before slides could be made in a
-// class (class-exhibit, 2026-12-09): that call quotes the same class-policy
-// passages and the plan's block lines, and must not move a byte of this one.
-// Moved on purpose twice since, each time in the plan's own policy only and
-// never in the shared passages: the lecture size (payload.size, 2026-12-09)
-// added 771 bytes, its second band (payload.size.finish false for a rough
-// estimate of 23 to 29 minutes, 2026-12-09) 448 more, and the rule that the
-// last lecture outranks a profile written before it (2026-12-10) 314 more.
-const PLAN_BEFORE: [number, string] = [
-  28304,
-  "9acb3a2ce5ab15e03a72da2ccf8f085b5796187f7514b94dd8a3aca70048c21e",
+// The class-plan prompt baseline, kept independently of the scripted class
+// because it composes shared class rules with its own planning policy.
+const PLAN_BASELINE: [number, string] = [
+  29419,
+  "b737a009eaab767a5bc9745ed525d02f2785a9793f0dd08dcda4e6968993feb3",
 ];
 
-test("the lesson plan's prompt is byte-identical to before made slides existed", () => {
+test("the lesson plan prompt matches its recorded digest", () => {
   const text: string = taskInstructions("class-plan", {});
-  assert.equal(Buffer.byteLength(text), PLAN_BEFORE[0]);
-  assert.equal(createHash("sha256").update(text).digest("hex"), PLAN_BEFORE[1]);
+  assert.equal(Buffer.byteLength(text), PLAN_BASELINE[0]);
+  assert.equal(
+    createHash("sha256").update(text).digest("hex"),
+    PLAN_BASELINE[1],
+  );
 });
 
 test("class-plan is an operation with its own opening, policy and format", () => {
@@ -532,15 +527,20 @@ test("topic-intake describes a class taught in several, and plan-path a topic st
   const intake: string = taskInstructions("topic-intake", {});
   assert.match(
     intake,
-    /\{title,checks:\[\{prompt,verdict\}\],questions,part\?,lastPart\?,notReached\?\}/,
+    /\{title,checks:\[\{prompt,verdict,goal\?,answer\?\}\],points\?:\[\{goal,result,response\?\}\],dialogue\?:\[\{prompt,response,feedback\?\}\],practices\?:\[\{goal,prompt,response,feedback\?\}\],observations\?:\[\{goal,prompt,response,feedback\?\}\],questions,part\?,lastPart\?,notReached\?\}/,
   );
   assert.match(
     intake,
-    /notReached lists the goals of the points it did not reach/,
+    /profile is \{summary,level,knows,demonstrated,gaps,misconceptions,focus,followUp\?\}/,
   );
+  assert.match(intake, /notReached lists goals the class did not reach/);
   for (const rule of [
     /payload\.classResult\.lastPart is false when more classes of the topic follow/,
     /payload\.classResult\.notReached lists the goals of the points the class did not reach/,
+    /payload\.classResult\.dialogue holds up to six recent, unscored live-class exchanges/,
+    /payload\.classResult\.practices holds up to three targeted, point-linked practice prompts/,
+    /payload\.classResult\.observations holds up to six point-linked learner responses/,
+    /Tutor feedback is context, never proof that the learner was right/,
     /keep it as a gap to teach, never evidence the learner knows it or lacks it/,
     /When lastPart is false, never set level to 3/,
   ])

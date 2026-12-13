@@ -28,16 +28,26 @@ export const INTAKE_LIMITS = {
   summary: 400,
   list: 6,
   misconceptions: 4,
+  demonstrated: 6,
+  evidenceGoal: 300,
+  evidenceResponse: 500,
+  dialoguePrompt: 400,
+  dialogueResponse: 500,
+  dialogueFeedback: 400,
+  practices: 3,
+  observations: 6,
   item: 300,
   focus: 600,
   followUp: 300,
   checks: 5,
   questions: 6,
+  dialogue: 6,
   question: 500,
   title: 200,
   prompt: 400,
   words: 4000,
   notReached: 6,
+  points: 12,
 };
 
 export const NO_INTAKE_CAPABILITY =
@@ -45,8 +55,41 @@ export const NO_INTAKE_CAPABILITY =
 
 export interface ClassResult {
   title: string;
-  checks: { prompt: string; verdict: CheckVerdict }[];
+  checks: {
+    prompt: string;
+    verdict: CheckVerdict;
+    goal?: string;
+    answer?: string;
+  }[];
   questions: string[];
+  /** Point-level classroom evidence, kept separate from self-reported `knows`. */
+  points?: {
+    goal: string;
+    result:
+      "demonstrated" | "partly-demonstrated" | "not-demonstrated" | "taught";
+    response?: string;
+  }[];
+  /** A few recent unscored tutor-learner exchanges from a live class. */
+  dialogue?: {
+    prompt: string;
+    response: string;
+    feedback?: string;
+  }[];
+  /** Targeted, point-linked practice and the learner's response. The tutor's
+   * feedback is context, never a correctness verdict. */
+  practices?: {
+    goal: string;
+    prompt: string;
+    response: string;
+    feedback?: string;
+  }[];
+  /** Point-linked, unscored learner responses tagged by the live tutor. */
+  observations?: {
+    goal: string;
+    prompt: string;
+    response: string;
+    feedback?: string;
+  }[];
   /** Only for a live class taught in more than one lecture
    * (src/live-series.ts): this lecture's number... */
   part?: number;
@@ -76,6 +119,11 @@ function profileProblem(value: unknown): string | undefined {
   if (!text(value.summary, INTAKE_LIMITS.summary, 1)) return "summary";
   if (!isRating(value.level)) return "level";
   if (!list(value.knows, INTAKE_LIMITS.list)) return "knows";
+  if (
+    value.demonstrated !== undefined &&
+    !list(value.demonstrated, INTAKE_LIMITS.demonstrated)
+  )
+    return "demonstrated";
   if (!list(value.gaps, INTAKE_LIMITS.list)) return "gaps";
   if (!list(value.misconceptions, INTAKE_LIMITS.misconceptions))
     return "misconceptions";
@@ -96,6 +144,9 @@ export function cleanProfile(value: unknown): TopicProfile | undefined {
     summary: value.summary as string,
     level: value.level as TopicProfile["level"],
     knows: [...(value.knows as string[])],
+    ...(Array.isArray(value.demonstrated)
+      ? { demonstrated: [...(value.demonstrated as string[])] }
+      : {}),
     gaps: [...(value.gaps as string[])],
     misconceptions: [...(value.misconceptions as string[])],
     focus: value.focus as string,
@@ -105,14 +156,20 @@ export function cleanProfile(value: unknown): TopicProfile | undefined {
 
 /** The profile of a `topic-intake` reply. Throws, in plain words, when the
  * reply is for another request or any field is malformed. */
-export function acceptProfile(reply: unknown, requestId: string): TopicProfile {
+export function acceptProfile(
+  reply: unknown,
+  requestId: string,
+  conversation: readonly NoteTurn[] = [],
+): TopicProfile {
   if (!isRecord(reply) || reply.requestId !== requestId)
     throw new Error("The reply was not for this note.");
   const problem = profileProblem(reply.profile);
   const profile = cleanProfile(reply.profile);
   if (problem || !profile)
     throw new Error(`The tutor's reading was not usable (${problem}).`);
-  return profile;
+  return profile.followUp && conversation.some((turn) => turn.role === "tutor")
+    ? withoutFollowUp(profile)
+    : profile;
 }
 
 /** The learner's own entries, oldest first, joined for the class request. */
@@ -201,7 +258,110 @@ export function intakePayload(
               .map((c) => ({
                 prompt: c.prompt.slice(0, INTAKE_LIMITS.prompt),
                 verdict: c.verdict,
+                ...(c.goal
+                  ? { goal: c.goal.slice(0, INTAKE_LIMITS.evidenceGoal) }
+                  : {}),
+                ...(c.answer
+                  ? {
+                      answer: c.answer.slice(0, INTAKE_LIMITS.evidenceResponse),
+                    }
+                  : {}),
               })),
+            ...(classResult.points?.length
+              ? {
+                  points: classResult.points
+                    .slice(0, INTAKE_LIMITS.points)
+                    .map((point) => ({
+                      goal: point.goal.slice(0, INTAKE_LIMITS.evidenceGoal),
+                      result: point.result,
+                      ...(point.response
+                        ? {
+                            response: point.response.slice(
+                              0,
+                              INTAKE_LIMITS.evidenceResponse,
+                            ),
+                          }
+                        : {}),
+                    })),
+                }
+              : {}),
+            ...(classResult.dialogue?.length
+              ? {
+                  dialogue: classResult.dialogue
+                    .slice(-INTAKE_LIMITS.dialogue)
+                    .map((exchange) => ({
+                      prompt: exchange.prompt.slice(
+                        0,
+                        INTAKE_LIMITS.dialoguePrompt,
+                      ),
+                      response: exchange.response.slice(
+                        0,
+                        INTAKE_LIMITS.dialogueResponse,
+                      ),
+                      ...(exchange.feedback
+                        ? {
+                            feedback: exchange.feedback.slice(
+                              0,
+                              INTAKE_LIMITS.dialogueFeedback,
+                            ),
+                          }
+                        : {}),
+                    })),
+                }
+              : {}),
+            ...(classResult.practices?.length
+              ? {
+                  practices: classResult.practices
+                    .slice(-INTAKE_LIMITS.practices)
+                    .map((practice) => ({
+                      goal: practice.goal.slice(0, INTAKE_LIMITS.evidenceGoal),
+                      prompt: practice.prompt.slice(
+                        0,
+                        INTAKE_LIMITS.dialoguePrompt,
+                      ),
+                      response: practice.response.slice(
+                        0,
+                        INTAKE_LIMITS.dialogueResponse,
+                      ),
+                      ...(practice.feedback
+                        ? {
+                            feedback: practice.feedback.slice(
+                              0,
+                              INTAKE_LIMITS.dialogueFeedback,
+                            ),
+                          }
+                        : {}),
+                    })),
+                }
+              : {}),
+            ...(classResult.observations?.length
+              ? {
+                  observations: classResult.observations
+                    .slice(-INTAKE_LIMITS.observations)
+                    .map((observation) => ({
+                      goal: observation.goal.slice(
+                        0,
+                        INTAKE_LIMITS.evidenceGoal,
+                      ),
+                      prompt: observation.prompt.slice(
+                        0,
+                        INTAKE_LIMITS.dialoguePrompt,
+                      ),
+                      response: observation.response.slice(
+                        0,
+                        INTAKE_LIMITS.dialogueResponse,
+                      ),
+                      ...(observation.feedback
+                        ? {
+                            feedback: observation.feedback.slice(
+                              0,
+                              INTAKE_LIMITS.dialogueFeedback,
+                            ),
+                          }
+                        : {}),
+                    })),
+                }
+              : {}),
             questions: classResult.questions
               .slice(0, INTAKE_LIMITS.questions)
               .map((q) => q.slice(0, INTAKE_LIMITS.question)),
@@ -299,7 +459,7 @@ export function createIntake(host: IntakeHost) {
           }),
         );
         if (tokens.get(key) !== token) return notes[key];
-        const profile = acceptProfile(reply, requestId);
+        const profile = acceptProfile(reply, requestId, note.conversation);
         const done: NoteRecord = {
           ...note,
           profile,
@@ -453,9 +613,11 @@ export function liveClassResultOf(
     checks: readonly { id: string; prompt: string }[];
     part?: number;
     lastPart?: boolean;
-    points?: readonly { id: string; goal: string }[];
+    points?: readonly { id: string; goal: string; check?: string }[];
   },
-  checks: Readonly<Record<string, { verdict: LiveVerdict } | undefined>>,
+  checks: Readonly<
+    Record<string, { verdict: LiveVerdict; answer?: string } | undefined>
+  >,
   questions: readonly string[],
   lecture: {
     /** The lecture's number (its key's, from `lectureOfKey`); the plan's
@@ -463,11 +625,184 @@ export function liveClassResultOf(
     n?: number;
     /** Ids of the points the class taught (the record's `covered`). */
     covered?: readonly string[];
+    /** The saved class transcript, used to retain the learner's own words
+     * when they demonstrate a point before its planned check. */
+    log?: readonly {
+      role: "tutor" | "learner" | "note";
+      text: string;
+      tags?: readonly {
+        name: string;
+        attrs: Record<string, string>;
+        at: number;
+      }[];
+      cut?: number;
+      opener?: boolean;
+    }[];
   } = {},
 ): ClassResult {
   const n = lecture.n ?? plan.part ?? 1;
   const last = isLastLecture(plan);
   const covered = lecture.covered ? new Set(lecture.covered) : undefined;
+  const demonstrated = new Map<string, string>();
+  let latestLearnerResponse = "";
+  for (const entry of lecture.log ?? []) {
+    if (entry.role === "learner") latestLearnerResponse = entry.text;
+    if (entry.role !== "tutor") continue;
+    for (const tag of entry.tags ?? []) {
+      if (
+        tag.name === "covered" &&
+        tag.attrs.reason === "demonstrated" &&
+        tag.attrs.id
+      )
+        demonstrated.set(
+          tag.attrs.id,
+          latestLearnerResponse.replace(/\s+/g, " ").trim(),
+        );
+    }
+  }
+  const checksById = new Map<
+    string,
+    { prompt: string; verdict: CheckVerdict; answer?: string }
+  >(
+    plan.checks.map((check) => {
+      const saved = checks[check.id];
+      return [
+        check.id,
+        {
+          prompt: check.prompt.slice(0, INTAKE_LIMITS.prompt),
+          verdict: !saved
+            ? "skipped"
+            : saved.verdict === "wrong"
+              ? "not-yet"
+              : saved.verdict,
+          ...(saved?.answer
+            ? {
+                answer: saved.answer.slice(0, INTAKE_LIMITS.evidenceResponse),
+              }
+            : {}),
+        },
+      ];
+    }),
+  );
+  const dialogue: NonNullable<ClassResult["dialogue"]> = [];
+  const practices: NonNullable<ClassResult["practices"]> = [];
+  const observations: NonNullable<ClassResult["observations"]> = [];
+  let pendingPractice: { id: string; prompt: string } | undefined;
+  let pendingPracticeFeedback = -1;
+  let observationPrompt = "";
+  let observationResponse = "";
+  let observationWasCheck = false;
+  let latestTutorText = "";
+  let latestTutorComplete = false;
+  let pendingFeedback = -1;
+  let openCheck: string | undefined;
+  for (const entry of lecture.log ?? []) {
+    if (entry.role === "tutor") {
+      if (entry.opener) continue;
+      // A practice marker must be followed by the learner's response. If the
+      // tutor speaks again first, do not attach a later answer to that prompt.
+      if (pendingPractice) pendingPractice = undefined;
+      const heard = entry.text
+        .slice(
+          0,
+          Math.min(
+            entry.text.length,
+            Math.max(0, entry.cut ?? entry.text.length),
+          ),
+        )
+        .replace(/\s+/g, " ")
+        .trim();
+      const complete =
+        entry.cut === undefined || entry.cut >= entry.text.length;
+      if (heard && complete && pendingFeedback >= 0) {
+        dialogue[pendingFeedback].feedback = heard.slice(
+          0,
+          INTAKE_LIMITS.dialogueFeedback,
+        );
+        pendingFeedback = -1;
+      }
+      if (heard && complete && pendingPracticeFeedback >= 0) {
+        practices[pendingPracticeFeedback].feedback = heard.slice(
+          0,
+          INTAKE_LIMITS.dialogueFeedback,
+        );
+        pendingPracticeFeedback = -1;
+      }
+      latestTutorText = heard;
+      latestTutorComplete = complete;
+      for (const tag of entry.tags ?? []) {
+        if (tag.name === "check" && tag.attrs.id) openCheck = tag.attrs.id;
+        if (tag.name === "practice" && tag.attrs.id) {
+          const point = plan.points?.find((one) => one.id === tag.attrs.id);
+          const end = Math.min(
+            entry.text.length,
+            Math.max(0, entry.cut ?? entry.text.length),
+            Math.max(0, tag.at),
+          );
+          const prompt = entry.text.slice(0, end).replace(/\s+/g, " ").trim();
+          pendingPractice =
+            point && prompt ? { id: point.id, prompt } : undefined;
+        }
+        if (
+          tag.name === "exchange" &&
+          tag.attrs.id &&
+          observationResponse &&
+          observationPrompt &&
+          !observationWasCheck
+        ) {
+          const point = plan.points?.find((one) => one.id === tag.attrs.id);
+          if (point)
+            observations.push({
+              goal: point.goal.slice(0, INTAKE_LIMITS.evidenceGoal),
+              prompt: observationPrompt.slice(-INTAKE_LIMITS.dialoguePrompt),
+              response: observationResponse.slice(
+                0,
+                INTAKE_LIMITS.dialogueResponse,
+              ),
+              ...(heard
+                ? { feedback: heard.slice(0, INTAKE_LIMITS.dialogueFeedback) }
+                : {}),
+            });
+          observationResponse = "";
+        }
+        if (
+          tag.name === "verdict" &&
+          tag.attrs.check &&
+          tag.attrs.check === openCheck
+        )
+          openCheck = undefined;
+      }
+      continue;
+    }
+    if (entry.role !== "learner") continue;
+    const response = entry.text.replace(/\s+/g, " ").trim();
+    observationPrompt = latestTutorText;
+    observationResponse = response;
+    observationWasCheck = !!openCheck;
+    if (pendingPractice && response) {
+      const point = plan.points?.find((one) => one.id === pendingPractice?.id);
+      if (point) {
+        practices.push({
+          goal: point.goal.slice(0, INTAKE_LIMITS.evidenceGoal),
+          prompt: pendingPractice.prompt.slice(-INTAKE_LIMITS.dialoguePrompt),
+          response: response.slice(0, INTAKE_LIMITS.dialogueResponse),
+        });
+        pendingPracticeFeedback = practices.length - 1;
+      }
+      pendingPractice = undefined;
+    }
+    if (latestTutorText && latestTutorComplete && response && !openCheck) {
+      dialogue.push({
+        prompt: latestTutorText.slice(-INTAKE_LIMITS.dialoguePrompt),
+        response: response.slice(0, INTAKE_LIMITS.dialogueResponse),
+      });
+      pendingFeedback = dialogue.length - 1;
+    } else {
+      pendingFeedback = -1;
+    }
+    latestTutorText = "";
+    latestTutorComplete = false;
+  }
   const notReached = covered
     ? (plan.points ?? [])
         .filter((p) => !covered.has(p.id) && p.goal.trim())
@@ -477,12 +812,59 @@ export function liveClassResultOf(
   return {
     title: plan.title.slice(0, INTAKE_LIMITS.title),
     checks: plan.checks.slice(0, INTAKE_LIMITS.checks).map((check) => {
-      const verdict = checks[check.id]?.verdict ?? "skipped";
+      const result = checksById.get(check.id)!;
+      const point = plan.points?.find((one) => one.check === check.id);
       return {
-        prompt: check.prompt.slice(0, INTAKE_LIMITS.prompt),
-        verdict: verdict === "wrong" ? "not-yet" : verdict,
+        prompt: result.prompt,
+        verdict: result.verdict,
+        ...(point ? { goal: point.goal.slice(0, INTAKE_LIMITS.item) } : {}),
+        ...(result.answer ? { answer: result.answer } : {}),
       };
     }),
+    ...(covered
+      ? {
+          points: (plan.points ?? [])
+            .filter((point) => covered.has(point.id))
+            .slice(0, INTAKE_LIMITS.points)
+            .map((point) => {
+              const priorResponse = demonstrated.get(point.id);
+              const check = point.check
+                ? checksById.get(point.check)
+                : undefined;
+              const result = priorResponse
+                ? "demonstrated"
+                : check?.verdict === "right"
+                  ? "demonstrated"
+                  : check?.verdict === "partly"
+                    ? "partly-demonstrated"
+                    : check?.verdict === "not-yet"
+                      ? "not-demonstrated"
+                      : "taught";
+              const response = priorResponse || check?.answer || undefined;
+              return {
+                goal: point.goal.slice(0, INTAKE_LIMITS.item),
+                result,
+                ...(response
+                  ? {
+                      response: response.slice(
+                        0,
+                        INTAKE_LIMITS.evidenceResponse,
+                      ),
+                    }
+                  : {}),
+              };
+            }),
+        }
+      : {}),
+    ...(dialogue.length
+      ? { dialogue: dialogue.slice(-INTAKE_LIMITS.dialogue) }
+      : {}),
+    ...(practices.length
+      ? { practices: practices.slice(-INTAKE_LIMITS.practices) }
+      : {}),
+    ...(observations.length
+      ? { observations: observations.slice(-INTAKE_LIMITS.observations) }
+      : {}),
     questions: questions
       .map((q) => q.trim().slice(0, INTAKE_LIMITS.question))
       .filter(Boolean)

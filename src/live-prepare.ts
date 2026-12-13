@@ -239,11 +239,16 @@ export function acceptPlan(
   reply: unknown,
   requestId: string,
   key: string,
+  objectiveIds: readonly string[] = [],
 ): ClassPlan {
   if (!isRecord(reply) || reply.requestId !== requestId)
     throw new Error("The reply was not for this class.");
   try {
-    return normalizeClassPlan(reply.plan, { topic: key, final: true }).plan;
+    return normalizeClassPlan(reply.plan, {
+      topic: key,
+      objectiveIds,
+      final: true,
+    }).plan;
   } catch (error) {
     throw new Error(
       `The class that came back was not usable: ${
@@ -392,6 +397,10 @@ export async function prepareLiveClass(
       : stored?.state === "preparing"
         ? stored.replaces
         : undefined;
+  const newRequestId =
+    kept && stored
+      ? stored.requestId
+      : (input.newId ?? (() => crypto.randomUUID()))();
   const base: LiveClassRecord =
     kept && stored
       ? { ...stored, state: "preparing" }
@@ -401,7 +410,8 @@ export async function prepareLiveClass(
           topic,
           title: topic.name.slice(0, 200),
           state: "preparing",
-          requestId: (input.newId ?? (() => crypto.randomUUID()))(),
+          requestId: newRequestId,
+          classId: newRequestId,
           createdAt: now().toISOString(),
           covered: [],
           checks: {},
@@ -491,8 +501,6 @@ export async function prepareLiveClass(
       // Photos an interrupted figure pass stored are in no plan: let them go.
       await releasePhotos(keeping(plan));
     } else {
-      await store.saveLiveClass(base);
-      live();
       step({ stage: "planning" });
       const learner = learnerFor(host, key);
       const attemptRecord = host.attemptRecord?.(topic);
@@ -521,49 +529,58 @@ export async function prepareLiveClass(
         }
       };
       show(opening);
-      const reply = await host.request(
-        "class-plan",
-        classPlanPayload(
-          topic,
-          input.rating,
-          requestId,
-          host.curriculum(topic.track),
-          input.previous,
-          learner,
-          {
-            attemptRecord,
-            methodsTried: methodsTried.slice(-4),
-            pathTopics: host.pathTopics?.(),
-          },
-          input.lecture?.series,
-        ),
+      const planInput = classPlanPayload(
+        topic,
+        input.rating,
+        requestId,
+        host.curriculum(topic.track),
+        input.previous,
+        learner,
         {
-          signal,
-          onText: (sofar) => {
-            if (signal?.aborted) return;
-            // The text starting over means the first plan was refused and
-            // is being written again.
-            if (sofar === "" && sawText) {
-              fixing = true;
-              step({ stage: "fixing" });
-            }
-            if (sofar) sawText = true;
-            // The wait line ("the outline shows here in 1 to 3 minutes") is
-            // only true until the outline starts; after that, and during a
-            // rewrite, it goes.
-            show([
-              ...(sawText ? opening.slice(0, -1) : opening),
-              ...(fixing ? [LIVE_PLAN_FIXING] : []),
-              ...progressLines(sofar),
-            ]);
-          },
+          attemptRecord,
+          methodsTried: methodsTried.slice(-4),
+          pathTopics: host.pathTopics?.(),
         },
+        input.lecture?.series,
       );
+      // Keep the exact planner input before spending so a failed generation
+      // can still be reviewed from the local class record.
+      base.planInput = planInput;
+      await store.saveLiveClass(base);
       live();
-      plan = acceptPlan(reply, requestId, key);
+      const reply = await host.request("class-plan", planInput, {
+        signal,
+        onText: (sofar) => {
+          if (signal?.aborted) return;
+          // The text starting over means the first plan was refused and
+          // is being written again.
+          if (sofar === "" && sawText) {
+            fixing = true;
+            step({ stage: "fixing" });
+          }
+          if (sofar) sawText = true;
+          // The wait line ("the outline shows here in 1 to 3 minutes") is
+          // only true until the outline starts; after that, and during a
+          // rewrite, it goes.
+          show([
+            ...(sawText ? opening.slice(0, -1) : opening),
+            ...(fixing ? [LIVE_PLAN_FIXING] : []),
+            ...progressLines(sofar),
+          ]);
+        },
+      });
+      live();
+      plan = acceptPlan(
+        reply,
+        requestId,
+        key,
+        topic.objectives.map((objective) => objective.id),
+      );
       await stillOurs();
       // Stored with its briefs, so a reload goes straight to the figures.
-      await store.saveLiveClass({ ...base, title: plan.title, plan });
+      base.title = plan.title;
+      base.plan = plan;
+      await store.saveLiveClass(base);
       live();
     }
 
@@ -575,12 +592,19 @@ export async function prepareLiveClass(
       let next = await makePlanFigures({
         plan,
         signal,
-        request: (job, stop) =>
-          host.request("classroom-figure", planFigurePayload(job), {
+        request: (job, stop) => {
+          base.figureRequestIds = [
+            ...new Set([...(base.figureRequestIds ?? []), job.requestId]),
+          ];
+          return host.request("classroom-figure", planFigurePayload(job), {
             signal: stop,
-          }),
-        requestPhoto: (job, stop) =>
-          (host.picture ?? pictureRequest)(
+          });
+        },
+        requestPhoto: (job, stop) => {
+          base.figureRequestIds = [
+            ...new Set([...(base.figureRequestIds ?? []), job.requestId]),
+          ];
+          return (host.picture ?? pictureRequest)(
             {
               requestId: job.requestId,
               search: job.search,
@@ -589,7 +613,8 @@ export async function prepareLiveClass(
               slide: job.slide,
             },
             stop,
-          ),
+          );
+        },
         storePicture: (id, photo) =>
           store.savePicture(
             id,

@@ -89,6 +89,8 @@ export interface TutorLearner {
     summary?: string;
     level?: number;
     knows?: readonly string[];
+    /** What the learner has shown in a class; useful evidence, not proof. */
+    demonstrated?: readonly string[];
     gaps?: readonly string[];
     misconceptions?: readonly string[];
     focus?: string;
@@ -326,6 +328,10 @@ type IdSet = Iterable<string> | { has(id: string): boolean };
 export interface TagContext {
   /** The plan's point ids. */
   points?: IdSet;
+  /** The point ids that already have a targeted practice prompt in this class. */
+  practiced?: IdSet;
+  /** The check, if any, attached to each point. */
+  checkForPoint?: Readonly<Record<string, string>>;
   /** The plan's exhibit ids. */
   exhibits?: IdSet;
   /** The plan's check ids. */
@@ -391,7 +397,11 @@ export type TagReading =
   | { kind: "show"; id: string }
   /** `id` is an exhibit id, or SCRATCH_ID to take the scratch board away. */
   | { kind: "hide"; id: string }
-  | { kind: "covered"; id: string }
+  | { kind: "covered"; id: string; reason?: "demonstrated" }
+  /** Marks the immediately preceding targeted practice prompt for a point. */
+  | { kind: "practice"; id: string }
+  /** Links the latest learner response and this tutor feedback to a point. */
+  | { kind: "exchange"; id: string }
   /** A check opened while another is open is still a `check`: the caller
    * closes the earlier one without a verdict. */
   | { kind: "check"; id: string }

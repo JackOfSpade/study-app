@@ -31,7 +31,7 @@ place of Start next.
 ```
 Start next
   ├─ A review, a recheck or a milestone ─► Test
-  └─ A topic ─► Topic question: a plain question about <topic> (required; "Continue", or one-click "This is all new to me")
+  └─ A topic ─► Topic question: one concise, objective-oriented prompt answered in free text
                  └─ The tutor reads the note (nothing else can start meanwhile; the note also re-plans the route, §9)
                       ├─ The note says they know it well, or the route marks it "test first" ─► Test (test out)
                       └─ Otherwise ──► Class 1 ─► Class 2 ─► … ─► Last class ──► Test

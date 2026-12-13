@@ -143,7 +143,13 @@ test("Start next re-reads a connection that was down at load before choosing the
   await page.locator("#study-next").click();
   const dialog = page.locator("#rate-topics");
   await expect(dialog).toBeVisible();
-  await dialog.locator("#rate-topics-new").click();
+  await expect(dialog.locator("#rate-topics-new")).toHaveCount(0);
+  await dialog
+    .getByRole("textbox", {
+      name: await page.locator("#rate-topics-title").innerText(),
+    })
+    .fill("I'm new to this topic.");
+  await dialog.getByRole("button", { name: "Continue", exact: true }).click();
   // The note is read, then the class is written; no test question is issued.
   await expect.poll(() => study.intakeCalls().length).toBeGreaterThan(0);
   await expect(dialog).toBeHidden();

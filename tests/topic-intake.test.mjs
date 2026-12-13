@@ -5,6 +5,7 @@ import {
   normalizeIntakeAnswer,
   normalizeTopicProfile,
 } from "../scripts/lib/topic-intake.mjs";
+import { INTAKE_POLICY } from "../scripts/lib/classroom-policy.mjs";
 import { validateAnswer } from "../scripts/lib/ai-contracts.mjs";
 
 const topic = {
@@ -25,6 +26,7 @@ const profile = (over = {}) => ({
   summary: "You know what a binary tree is; we'll focus on traversal.",
   level: 1,
   knows: ["what a binary tree is"],
+  demonstrated: [],
   gaps: ["in-order traversal"],
   misconceptions: [],
   focus: "Bridge the definition and spend the slides on traversal.",
@@ -91,6 +93,22 @@ test("each field limit is enforced", () => {
   );
   refuse(profile({ gaps: [long(201)] }), first(), /gaps\[0\] must be 1-200/);
   refuse(profile({ knows: [""] }), first(), /knows\[0\] must be 1-200/);
+  assert.doesNotThrow(() =>
+    normalizeTopicProfile(
+      profile({ demonstrated: many(6).map((item) => item.repeat(20)) }),
+      first(),
+    ),
+  );
+  refuse(
+    profile({ demonstrated: many(7) }),
+    first(),
+    /demonstrated may hold at most 6/,
+  );
+  refuse(
+    profile({ demonstrated: [""] }),
+    first(),
+    /demonstrated\[0\] must be 1-300/,
+  );
   refuse(profile({ misconceptions: [7] }), first(), /must be a string/);
   refuse(profile({ gaps: "none" }), first(), /gaps must be an array/);
   refuse(profile({ focus: long(601) }), first(), /focus must be 1-600/);
@@ -123,25 +141,26 @@ test("the answer must carry the request's requestId", () => {
   );
 });
 
-test("followUp is allowed unless a class result is present", () => {
+test("followUp is allowed once before teaching, then dropped", () => {
   const ask = profile({ followUp: "Which part of a tree do you know?" });
   assert.equal(
     normalizeTopicProfile(ask, first()).followUp,
     "Which part of a tree do you know?",
   );
-  // A further question after earlier tutor turns is accepted.
+  // Once the first question was answered, move on with the conservative profile.
   assert.equal(
-    normalizeTopicProfile(
-      ask,
-      first({
-        conversation: [
-          { role: "learner", text: "I kind of know it." },
-          { role: "tutor", text: "What do you know about it?" },
-          { role: "learner", text: "Not much." },
-        ],
-      }),
-    ).followUp,
-    "Which part of a tree do you know?",
+    "followUp" in
+      normalizeTopicProfile(
+        ask,
+        first({
+          conversation: [
+            { role: "learner", text: "I kind of know it." },
+            { role: "tutor", text: "What do you know about it?" },
+            { role: "learner", text: "Not much." },
+          ],
+        }),
+      ),
+    false,
   );
   assert.deepEqual(INTAKE_LIMITS.conversation, [1, 40]);
   refuse(
@@ -177,4 +196,14 @@ test("followUp is allowed unless a class result is present", () => {
       first({ conversation: [{ role: "tutor", text: "Q?" }] }),
     ),
   );
+});
+
+test("the intake policy starts teaching after at most one clarification", () => {
+  assert.match(INTAKE_POLICY, /Ask at most one followUp before teaching/);
+  assert.match(INTAKE_POLICY, /do not ask another pre-class question/);
+  assert.match(
+    INTAKE_POLICY,
+    /demonstrated list only from that class evidence/,
+  );
+  assert.match(INTAKE_POLICY, /demonstrated, gaps, misconceptions/);
 });

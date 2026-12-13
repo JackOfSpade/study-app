@@ -138,6 +138,14 @@ test("edit() shows the note box and Continue over a read note, without Cancel", 
   assert.doesNotMatch(html, /data-know-act="new"/);
 });
 
+test("a new topic note requires free text and has no answer-choice shortcut", () => {
+  const know = createKnowBlocks(host({}), () => {});
+  const html = know.html("PY:T02", "dialog");
+  assert.match(html, /<textarea[^>]*class="know-text"/);
+  assert.match(html, /data-know-act="save"[^>]*>Continue</);
+  assert.doesNotMatch(html, /data-know-act="new"|This is all new to me/);
+});
+
 test("a note with a follow-up renders the answer box but not the question text", () => {
   const asking = note({ profile: { ...profile, followUp: "Which part?" } });
   const know = createKnowBlocks(host({ "PY:T02": asking }), () => {});
@@ -149,32 +157,27 @@ test("a note with a follow-up renders the answer box but not the question text",
   assert.match(html, /data-know-act="skip"/);
 });
 
-test("the heading: detail only with the note box, the follow-up as the title", () => {
+test("the heading shows only the open question or the tutor's follow-up", () => {
   const ask = "What do you know about Lists?";
-  const detail = "Write what you know.";
   const asking = note({ profile: { ...profile, followUp: "Which part?" } });
   // No note, or editing a read note: the note box is showing.
-  assert.deepEqual(
-    intakeHeading({ note: undefined, editing: false, ask, detail }),
-    { title: ask, detail },
-  );
-  assert.deepEqual(intakeHeading({ note: read, editing: true, ask, detail }), {
+  assert.deepEqual(intakeHeading({ note: undefined, editing: false, ask }), {
     title: ask,
-    detail,
   });
-  // A follow-up becomes the title and the detail goes.
-  assert.deepEqual(
-    intakeHeading({ note: asking, editing: false, ask, detail }),
-    { title: "Which part?", detail: undefined },
-  );
-  // Pending, failed, sent: the title stays, the detail goes.
+  assert.deepEqual(intakeHeading({ note: read, editing: true, ask }), {
+    title: ask,
+  });
+  // A follow-up becomes the only prompt.
+  assert.deepEqual(intakeHeading({ note: asking, editing: false, ask }), {
+    title: "Which part?",
+  });
+  // Pending, failed, sent: the heading returns to the original question.
   for (const n of [
     note({ state: "pending" }),
     note({ state: "failed", error: "x" }),
     read,
   ])
-    assert.deepEqual(intakeHeading({ note: n, editing: false, ask, detail }), {
+    assert.deepEqual(intakeHeading({ note: n, editing: false, ask }), {
       title: ask,
-      detail: undefined,
     });
 });

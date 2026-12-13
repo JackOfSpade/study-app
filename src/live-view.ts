@@ -202,6 +202,8 @@ export interface LiveViewCallbacks {
   /** Tries a class that failed again. */
   onRetry(): void;
   onReplay(): void;
+  /** Downloads the saved lesson and its local diagnostics. */
+  onDiagnostics?(): void;
   /** Replay only: a position in milliseconds. */
   onSeek(position: number): void;
   /** "Stop, let me ask": the tutor stops at the word. */
@@ -1312,6 +1314,12 @@ export function mountLiveView(
         row.appendChild(button(LIVE_USE_SLIDES, () => callbacks.onSlides?.()));
       if (state.phase === "finished" && state.canReplay)
         row.appendChild(button("Watch it again", () => callbacks.onReplay()));
+      if (state.phase === "finished" && callbacks.onDiagnostics)
+        row.appendChild(
+          button("Download lesson diagnostics", () =>
+            callbacks.onDiagnostics?.(),
+          ),
+        );
       row.appendChild(button("Close", () => callbacks.onClose()));
     }
     parts.push(row);

@@ -117,6 +117,12 @@ export interface LiveClassRecord {
   title: string;
   state: LiveClassState;
   requestId: string;
+  /** Opaque correlation key shared with this class's live usage rows. */
+  classId?: string;
+  /** Exact non-secret planner request payload, kept locally for review. */
+  planInput?: Record<string, unknown>;
+  /** Request ids for generated class figures, for usage-log correlation. */
+  figureRequestIds?: string[];
   /** Why preparing failed, in plain words. */
   error?: string;
   /** Present once the class is ready; a class still being prepared, or one

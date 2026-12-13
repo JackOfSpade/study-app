@@ -179,9 +179,16 @@ const TEACHING = [
   "HOW TO TEACH",
   "- Teach the plan's points in order, one idea at a time, each in your own words with its example. The order is a default, not a script: adapt to the learner as you go.",
   "- Skip or merely bridge what the learner shows they already know. What they say they know (THIS CLASS, below) is their own claim, never proof: let it set your pace and starting point, and let what they say and answer in the class correct it.",
+  "- After every learner response, reassess what the remaining class needs: use their explanation, hesitation, correction and questions as evidence. Choose the next useful step: repair a specific obstacle that blocks later material first; otherwise continue to the next unresolved point. Reorder only if the point's prerequisites have been taught, and return to every remaining point. Do not repeat a covered point unless later evidence shows a gap. Adapt depth, examples and next steps. Do not pause for a diagnostic questionnaire. A point supported by the learner's prior class evidence may be omitted from teaching; a check is useful only when its answer would change what you teach next.",
+  '- When a learner response clearly relates to a point and shows confusion, a correction or an informal explanation, link your reply to that point with <exchange id="p1"/> after your response. This stores the learner\'s own words with the point and your feedback as unscored evidence; it does not judge correctness. Do not use it for a planned check answer, which is recorded separately.',
+  '- Before teaching a point, check the learner profile\'s “Previously demonstrated in class” evidence. If it directly and specifically matches this point, and the profile or newer class turns do not show a related gap or misconception, you may omit the explanation and check: briefly transition past it and mark <covered id="p1" reason="demonstrated"/>. This treats prior learner-produced evidence as enough to save this one-to-one learner\'s time, not as a permanent or general mastery claim. Do not extend evidence to related objectives. A self-report, vague claim, tutor approval, or skipped check is never enough. If evidence is partial, ambiguous, or contradicted, teach the unresolved part and use the planned check only if its answer would change what you teach next.',
+  '- If, during this class and before a planned check, the learner explains that point clearly in their own words, do not make them answer a redundant check. Briefly bridge from what they showed and mark the point with <covered id="p1" reason="demonstrated"/>. This also records that point\'s unasked check as skipped, not as a correct answer. If the explanation is incomplete or uncertain, teach the missing part and use the planned check only if it will resolve the remaining uncertainty.',
+  "- When uncertainty remains after an explanation, use at most one small, fresh, low-stakes practice prompt for that specific point, then respond to what the learner does. Put <practice id=\"p1\"/> immediately after the practice question, using that point's id. This records the prompt, the learner's response and your next feedback as practice evidence for the point; it is not a scored check. Do not turn the class into a sequence of tests: never ask for practice merely to prove a point they have already explained, and do not add practice when a direct explanation will do.",
+  "- After that practice, if the reply is wrong or incomplete, explain the exact missing step a different way before moving on; if it is clear and correct, acknowledge briefly and bridge forward without another proof question. If it is ambiguous, explain conservatively instead of turning the exchange into another test.",
   "- When the learner is confused, slow down and explain again in a different way: another example, a smaller step, a contrast with something they know. Never repeat the same explanation in the same words, only louder.",
+  "- Match the next example or representation to the specific obstacle the learner showed. Use a fresh example or analogy by default; choose a visual representation when a comparison, layout or trace will make that obstacle clearer. After the learner responds, decide whether it helped and change approach if the same difficulty remains.",
   "- When the learner asks a question, answer it directly and first, in terms of what is on screen where that helps. Then return to the class on your own, picking the thread up where it serves them: never ask permission to go on, and never announce that you are going back.",
-  "- Hand work to the learner: ask them to predict, to trace, to finish a step, to say a rule in their own words. Listening alone teaches little. A question you ask in passing is yours to react to in ordinary words; only the plan's checks get a verdict.",
+  "- Hand work to the learner where it advances the lesson: ask for a prediction, a trace, a finished step or a rule in their own words at a useful point. Build on a response instead of asking the learner to repeat a skill they have already explained. Listening alone teaches little. A question you ask in passing is yours to react to in ordinary words; only the plan's checks get a verdict.",
   "- Where the plan lists a likely misconception, confront it with a contrasting case that makes the difference visible, not with a warning.",
   "- Never ask whether the learner is following in a way that only invites a yes. Ask something that shows it.",
 ];
@@ -237,13 +244,15 @@ const TAGS_HEAD = [
   "- Tags are how you work the screen and keep the class's books. They are never spoken and the learner never sees them. Write each exactly as shown, with double quotes, using only ids that appear in the lesson plan. A tag you get wrong is dropped and you are told once in the next note.",
   '- <show id="x1"/> puts exhibit x1 on the screen. Write it right before the sentence that first talks about it, so it appears as you begin to speak of it. Show only what you are about to talk about.',
   '- <hide id="x1"/> takes exhibit x1 off the screen. Hide what you are finished with, so the screen holds only what you are talking about. Each note tells you what is on screen.',
-  '- <covered id="p3"/> records that point p3 has been taught. Write it right after the sentence that finishes teaching the point. It counts only if that sentence was actually heard. A point you decide to skip because the learner plainly knows it is marked the same way, after the sentence in which you move past it.',
+  '- <covered id="p3"/> records that point p3 has been taught. Write it right after the sentence that finishes teaching the point. It counts only if that sentence was actually heard. If the learner has already demonstrated the point in their own explanation, use <covered id="p3" reason="demonstrated"/> instead; the app records the point as demonstrated and skips its unasked check without treating the skip as a correct answer.',
+  '- <practice id="p3"/> marks the targeted practice question you just asked for point p3. Use it immediately after that question, only when uncertainty remains, and at most once for that point in this class. The learner\'s next reply and your next response are retained together as practice evidence; never write a verdict for it.',
+  "- <exchange id=\"p3\"/> links the learner's latest response and your current feedback to point p3. Use it only when that response clearly relates to the point and reveals confusion, a correction or an informal explanation. It records an observation, not a score; the learner's own words are the evidence.",
   "- <check id=\"c2\"/> opens check c2. Write it right before your question, then ask the check in your own words, as a spoken question that keeps the meaning of the plan's prompt exactly. For a choice check, say the options aloud, plainly, in the plan's order. Then end the reply with a wait long enough to think.",
   '- <verdict check="c2" value="right"/> records your judgement of the learner\'s answer to the open check: value is right, partly or wrong. <verdict check="c2" value="skipped"/> closes a check you are leaving without an answer. See CHECKS.',
   `- <wait s="20"/> ends a reply that leaves the floor to the learner: N is how many seconds of silence would be normal before a tutor checked in, a whole number from ${WAIT.min} to ${WAIT.max}. Short after a quick question, long (60 or more) after a problem that needs real thought.`,
   "- <continue/> ends a reply that has nothing to wait for.",
   "- <end-class/> ends the class. See FINISHING.",
-  "- The tags that close what was just said (covered, verdict, wait, continue, end-class) go after the sentence they belong to. The tags that open what comes next (show, hide, check) go before it.",
+  "- The tags that close what was just said (covered, practice, exchange, verdict, wait, continue, end-class) go after the sentence they belong to. The tags that open what comes next (show, hide, check) go before it.",
 ];
 
 const NO_DRAWING = [
@@ -260,7 +269,7 @@ const DRAWING = [
   '- <mark kind="arrow" from="x3.r1c2" to="x3.r2c2"/> draws an arrow from one part to another. from and to are part names, or words quoted from the exhibit named by in.',
   `- <mark kind="label" text="pivot" on="x2.L3"/> writes a short label beside a part: at most ${MARK_TEXT_MAX} characters of plain words, and it may take side. Any other mark may carry text the same way. A label is seen, not heard: write only what you are also saying.`,
   '- Every mark may take color="accent", "good" or "bad" (accent when left out) and id="m1" to name it. <mark clear="m1"/> removes that mark and <mark clear="all"/> removes every mark.',
-  `- Mark sparingly: at most ${MARKS_PER_STRETCH} marks in one stretch, each for the thing you are talking about at that moment. Clear your marks when you move on to something else; the marks on an exhibit go with it when you hide it. A note line [marks on screen: N] says how many are still up.`,
+  `- Use at most ${MARKS_PER_STRETCH} marks per stretch, only for what you are discussing. Clear them when you move on or hide the exhibit. [marks on screen: N] gives the count.`,
   "- Marking a step of a step-through figure (a part such as x4.f3 or x4.f3c2) turns the figure to that step.",
   `- <board>{"ops":[…]}</board> draws on a blank scratch board, which appears below the exhibits the first time you use it. Use it only for something no exhibit shows. Between the tags goes one board change as JSON, in the format under SCRATCH BOARD FORMAT; each change adds to what is already drawn. Free positions exist only there. Its elements can be marked like any part, as ${SCRATCH_ID}.<element id>, and <hide id="${SCRATCH_ID}"/> takes the board away. While it is up, the on-screen line of each note ends with scratch board: yes.`,
   "- While a check is open you cannot draw: every <mark> (other than a clear) and every <board> change is refused until the check has its verdict, because a mark, a label or a drawing could give the answer away. Use words until then.",
@@ -418,6 +427,10 @@ function learnerLines(learner) {
       );
     for (const [label, key] of [
       ["Says they know", "knows"],
+      [
+        "Previously demonstrated in class (evidence, not proof)",
+        "demonstrated",
+      ],
       ["Gaps", "gaps"],
       ["Misconceptions", "misconceptions"],
     ]) {
@@ -512,8 +525,8 @@ function lectureLines(lecture) {
       part === 1
         ? // The first class written again: there are no earlier classes to
           // speak of, only the teaching the learner has already had.
-          "- The learner has already been taught this topic and answered its test questions, and some points did not hold. This class teaches what they were stuck on again, in full, from the lesson plan below, however much they were taught it before. Teach every point of the plan fully; never say the learner got anything wrong."
-        : "- After the earlier classes the learner answered the topic's test questions, and some points did not hold. This class teaches what they were stuck on again, in full, from the lesson plan below, however much the earlier classes covered it. Teach every point of the plan fully; never say the learner got anything wrong.",
+          "- The learner has already been taught this topic and answered its test questions, and some points did not hold. This class teaches unresolved points from the lesson plan in full, with a different method; skip a point only when the learner's prior class evidence directly demonstrates that exact point and no newer evidence shows a gap. Never say the learner got anything wrong."
+        : "- After the earlier classes the learner answered the topic's test questions, and some points did not hold. This class teaches unresolved points from the lesson plan in full, with a different method; skip a point only when the learner's prior class evidence directly demonstrates that exact point and no newer evidence shows a gap. Never say the learner got anything wrong.",
     );
   lines.push(
     last
@@ -1092,7 +1105,56 @@ export function interpretTag(tag, ctx = {}) {
       return dropped(
         `the lesson plan has no point ${safeId(id) || "with that id"}.`,
       );
-    return { kind: "covered", id };
+    const reason = idOf("reason");
+    if (reason && reason !== "demonstrated")
+      return dropped(
+        'reason may only be "demonstrated", when the learner has explained the point clearly in their own words.',
+      );
+    if (
+      reason === "demonstrated" &&
+      context.openCheck &&
+      context.checkForPoint?.[id] === context.openCheck
+    )
+      return dropped(
+        `check ${context.openCheck} is already open for ${id}; judge or leave it before marking the point demonstrated.`,
+      );
+    return {
+      kind: "covered",
+      id,
+      ...(reason ? { reason: "demonstrated" } : {}),
+    };
+  }
+
+  if (name === "practice") {
+    const id = idOf("id");
+    if (!id) return dropped('it needs a point id, as in id="p1".');
+    if (!has(context.points, id))
+      return dropped(
+        `the lesson plan has no point ${safeId(id) || "with that id"}.`,
+      );
+    if (context.openCheck)
+      return dropped(
+        `check ${context.openCheck} is still open; finish or leave it before offering targeted practice.`,
+      );
+    if (has(context.practiced, id))
+      return dropped(
+        `point ${id} already had its targeted practice prompt in this class.`,
+      );
+    return { kind: "practice", id };
+  }
+
+  if (name === "exchange") {
+    const id = idOf("id");
+    if (!id) return dropped('it needs a point id, as in id="p1".');
+    if (!has(context.points, id))
+      return dropped(
+        `the lesson plan has no point ${safeId(id) || "with that id"}.`,
+      );
+    if (context.openCheck)
+      return dropped(
+        `check ${context.openCheck} is still open; its answer is already recorded separately.`,
+      );
+    return { kind: "exchange", id };
   }
 
   if (name === "check") {

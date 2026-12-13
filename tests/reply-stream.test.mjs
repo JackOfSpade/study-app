@@ -73,6 +73,8 @@ test("the tag list is the plan's", () => {
     "show",
     "hide",
     "covered",
+    "practice",
+    "exchange",
     "check",
     "verdict",
     "mark",

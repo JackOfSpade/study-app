@@ -653,8 +653,19 @@ test("a class runs from one click to its end and hands its result on", async () 
       {
         prompt: "After enqueue 3, enqueue 7, dequeue: what is at the front?",
         verdict: "skipped",
+        goal: "Trace enqueue and dequeue calls by hand.",
       },
-      { prompt: "What does popleft cost on a deque?", verdict: "skipped" },
+      {
+        prompt: "What does popleft cost on a deque?",
+        verdict: "skipped",
+        goal: "State the cost of each operation.",
+      },
+    ],
+    points: [
+      {
+        goal: "Say what order a queue gives items back in.",
+        result: "taught",
+      },
     ],
     questions: [],
     // The points the class never reached, for the profile.
@@ -681,6 +692,89 @@ test("a class runs from one click to its end and hands its result on", async () 
     "live-finished",
   ])
     assert.ok(types.includes(type), type);
+});
+
+test("a learner demonstration records evidence and skips its redundant check", async () => {
+  const s = await started();
+  const answer =
+    "A dequeue removes the item that has been waiting the longest.";
+  s.callbacks().onSay(answer);
+  await s.until(() => s.turns.length === 2, "the tutor's next turn");
+  const bridge = "You have already explained the key idea clearly.";
+  s.turns[1].say(bridge, [
+    tag("covered", { id: "p2", reason: "demonstrated" }, bridge.length),
+  ]);
+  s.turns[1].done();
+  await s.until(
+    () => s.row()?.checks.c1?.verdict === "skipped",
+    "the redundant check to be skipped",
+  );
+  assert.deepEqual(s.row()?.covered, ["p2"]);
+  assert.equal(s.row()?.checks.c1?.verdict, "skipped");
+  assert.equal(s.row()?.checks.c1?.answer, undefined);
+  assert.ok(
+    s
+      .row()
+      ?.log.some((entry) =>
+        entry.tags?.some(
+          (one) =>
+            one.name === "covered" &&
+            one.attrs.id === "p2" &&
+            one.attrs.reason === "demonstrated",
+        ),
+      ),
+  );
+});
+
+test("a targeted practice marker is saved and cannot repeat for the same point", async () => {
+  const s = await started();
+  const question = "Which item leaves the queue first?";
+  s.turns[0].say(question, [
+    tag("practice", { id: "p1" }, question.length),
+    tag("wait", { s: "20" }, question.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the practice wait");
+  assert.deepEqual(
+    s.row()?.log[0].tags?.map((one) => one.name),
+    ["practice", "wait"],
+  );
+
+  s.callbacks().onSay("The oldest queued item leaves first.");
+  await s.until(() => s.turns.length === 2, "the learner's practice response");
+  const repeat = "Which item leaves this queue first?";
+  s.turns[1].say(repeat, [
+    tag("practice", { id: "p1" }, repeat.length),
+    tag("wait", { s: "20" }, repeat.length),
+  ]);
+  s.turns[1].done();
+  await s.until(() => s.view().phase === "listening", "the repeated prompt");
+  assert.equal(
+    s
+      .row()
+      ?.log.flatMap((entry) =>
+        (entry.tags ?? []).filter((one) => one.name === "practice"),
+      ).length,
+    1,
+  );
+  assert.equal(
+    s
+      .row()
+      ?.log.some(
+        (entry) =>
+          entry.text === repeat &&
+          entry.tags?.some((one) => one.name === "practice"),
+      ),
+    false,
+  );
+  assert.ok(
+    s.events.some(
+      (event) =>
+        event.type === "live-tag-dropped" &&
+        (event.data as { tag?: string }).tag === "practice",
+    ),
+    JSON.stringify(s.events),
+  );
 });
 
 test("a tag acts only when the voice reaches it", async () => {
@@ -4733,7 +4827,7 @@ test("closing while a reopened topic waits for the profile update writes nothing
 // A class written after a failed test is taught again in full
 // ---------------------------------------------------------------------------
 
-const RETEACH_LINE = /teaches what they were stuck on again, in full/;
+const RETEACH_LINE = /teaches unresolved points from the lesson plan in full/;
 const RECALL_ONLY = /do not teach again what they covered/;
 
 test("a class written after a failed test tells the tutor it is a re-teach, now and on reopening", async () => {

@@ -31,32 +31,46 @@ changes the ledger: see "What it never does".
 
 Self-assessment is free text, as with a real tutor, instead of a four-level rating (changed 2026-12-02).
 
-- **The note.** For each topic the learner can write what they already know and what they don't, for example "I
-  know what a binary tree is but I don't know how to sort it." They write it in the topic's panel on the skill map,
-  in the topic question dialog (the current tier's topics), or as the first step of a class that has
-  no note yet. Both ask a natural, per-topic question from `src/topic-questions.ts` (a short question plus a plain
-  paragraph on what the topic covers) and offer "Continue" and "This is all new to me". "Add more" appends to the
-  note.
+- **The note.** For each topic the learner writes in their own words what they already know and what they don't,
+  for example "I know what a binary tree is but I don't know how to sort it." They write it in the topic's panel on
+  the skill map, in the topic question dialog (the current tier's topics), or as the first step of a class that has
+  no note yet. `src/topic-questions.ts` supplies one concise, objective-oriented question; the UI has no explanatory
+  paragraph or answer-choice buttons. The learner can answer briefly, name what feels unclear, or say they are new
+  to it. "Add more" appends to the note.
 - **The tutor reads it.** Each save runs `topic-intake`, which turns the note into a profile:
   - a `summary` shown back to the learner;
   - a `level` from 0 to 3;
   - what they `knows`, their `gaps` and any `misconceptions`;
+  - what they have `demonstrated` in class, kept separate from self-report and never treated as proof of mastery;
   - a `focus`: how to teach this learner.
 
-  While something it needs to tailor the class is unclear, the tutor asks a `followUp` question, one at a time.
-  Answering re-runs the intake, which may ask another; there is no limit, and it stops as soon as it can plan.
-  Skipping is recorded in the conversation so the tutor never asks that question again, and the class goes on.
+  If the first note is too vague to plan from, the tutor may ask one short `followUp` question. After the learner
+  answers or skips, the tutor makes a conservative profile and teaching begins; the intake never turns into a
+  question chain.
 
 - **The class is tailored to it.** `class-plan` receives the learner's own words (`learnerWords`) and the profile
   (`learnerProfile`): the plan bridges from what the learner already knows instead of re-teaching it, spends its
   points on the gaps, lists each misconception with the point that confronts it, and aims its checks at the gaps.
-  The tutor's session is given the same note and profile with the plan, so what it says and how it answers build on
-  what the learner knows. (A scripted deck's `classroom` and `classroom-turn` requests carry the same two fields.)
+  During the live class, the tutor reassesses after each learner turn and adapts the remaining depth, order where
+  prerequisites allow, examples and explanations to the evidence it receives. It chooses a fresh example or analogy
+  for the specific obstacle, and asks for a visual slide when a comparison, layout or trace would help. It checks the
+  learner's next response and changes approach if the same difficulty remains. A specific point demonstrated in
+  prior class evidence may be omitted from this learner's plan when no newer evidence shows a gap; evidence is not
+  generalized to related objectives. During class it may also skip a point the learner explains clearly, recording
+  it as demonstrated and its check as skipped, never as a correct answer. When uncertainty remains, it can use one
+  small, targeted practice prompt, then adapt to the response. A vague claim does not count as a demonstration,
+  and practice is not added just to test a learner who has already shown the skill. (A scripted deck's `classroom`
+  and `classroom-turn` requests carry the same profile information.)
 - **The profile learns from the class.** When a class finishes, `topic-intake` runs again with the class result:
-  each check's prompt and verdict, plus what the learner asked or said. The updated profile shapes the next class
-  ("Regenerate class") and the teacher's answers.
+  each check's prompt, linked point, learner answer and verdict; point-level classroom observations; the learner's
+  questions; up to six recent, unscored live-class exchanges; up to six point-linked observations; and up to three
+  point-linked practice prompts with the learner's response and the tutor's next feedback. These sources stay distinct from the learner's own `knows`
+  claims and from one another; informal
+  dialogue can reveal confusion or a practice outcome, but a tutor's approval alone is never treated as proof. The
+  session log and checks persist in the classroom database. The updated profile shapes the next class ("Regenerate
+  class") and the teacher's answers.
 - **What Start next does (docs/LEARNING_PATH.md §2).** With no note on the next topic, Start next first opens the
-  topic's own question dialog (heading from `src/topic-questions.ts`; "Continue" or "This is all new to me"), and
+  topic's own question dialog (heading from `src/topic-questions.ts`), and
   carries on once the note is read. Then it opens the class
   directly, or goes straight to the question when the tutor read the note as interview-ready (level 3, a test-out),
   for a review, or when the topic's class was finished after its latest failed attempt. A failed attempt after the
@@ -361,9 +375,10 @@ and is saved once the voice has left it; the record is saved every few sentences
 the class pauses, ends or the page hides (`appendLiveLog`). A class keeps at most 4000 log entries.
 
 When `<end-class/>` is reached the record becomes `finished`, the result goes to `topic-intake` (`liveClassResultOf`:
-the plan's title, each check's prompt with its verdict, "wrong" sent as `not-yet` and an unasked check as `skipped`,
-and every learner line that was not a check answer), and the route is planned once from it, exactly as after a
-scripted class. The finished screen says "Class finished" and how many points were covered in how long, with
+the plan's title, each check's prompt with its verdict and answer, covered-point evidence, the learner's questions,
+up to six recent unscored dialogue turns and up to three tagged targeted-practice exchanges), and the route is
+planned once from it, exactly as after a scripted class. The finished screen says "Class finished" and how many
+points were covered in how long, with
 "Watch it again" and "Close", and, like the scripted class's finished screen, a "Work on first" list and "Take the
 question now". The live "Work on first" lists wrong checks first, then points not covered, then partly-right checks,
 at most 4; unlike the scripted class it has no headline, tally or "Questions you asked".
@@ -951,8 +966,11 @@ previousClass?: { title, opening, outline }, classroomPolicy, curriculum }` → 
 sent only when there is no profile.
 
 `topic-intake` payload: `{ requestId, topic, conversation: [{ role: "learner" | "tutor", text }], classResult?: {
-title, checks: [{ prompt, verdict }], questions }, previous?, intakePolicy }` → `{ requestId, profile: { summary,
-level, knows, gaps, misconceptions, focus, followUp? } }`. `followUp` is allowed any time except with `classResult`; the
+title, checks: [{ prompt, goal?, verdict, answer? }], points?: [{ goal, result, response? }], dialogue?: [{ prompt,
+response, feedback? }], practices?: [{ goal, prompt, response, feedback? }], observations?: [{ goal, prompt, response,
+feedback? }], questions }, previous?, intakePolicy }` → `{ requestId, profile: { summary,
+level, knows, demonstrated, gaps, misconceptions, focus, followUp? } }`. `followUp` is allowed only before any tutor follow-up
+appears in the conversation and when there is no `classResult`; at most one pre-class question is asked. The
 conversation sent is the first note plus the newest turns, at most 40.
 
 `classroom-figure` payload: `{ requestId, figurePolicy, slide: { title, script, blocks: [{ index, text }], figure },
@@ -1003,9 +1021,10 @@ message } }` instead. Limits: instructions 700,000 bytes, a note 16,000, `spoken
 
 ## What it never does
 
-A class is never evidence. Decks, lesson plans, live class records, check answers, verdicts, ratings, notes, profiles and the conversation with
-the tutor live only in the
-`study-classroom` browser database. They never write the learner's record, never close a gap, and are never sent
-into `generate`, `assess` or `tutor`. A class does not skip or reorder scheduled visits, credit a checkpoint, or
+A class provides instructional evidence, not formal evidence of mastery. Decks, lesson plans, live class records,
+check answers, verdicts, ratings, notes, profiles and the conversation with the tutor live only in the
+`study-classroom` browser database. Class observations inform the next teaching profile but do not write the
+learner's formal record or grant credit; they are never sent into `generate`, `assess` or `tutor`. A class does not
+skip or reorder scheduled visits, credit a checkpoint, or
 pass a tier gate; the scheduled question after a class is assessed exactly as before. A class cannot be opened while
 a question is in progress.

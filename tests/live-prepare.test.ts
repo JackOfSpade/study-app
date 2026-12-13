@@ -786,8 +786,16 @@ test("the small helpers", () => {
     {
       title: "How a queue works",
       checks: [
-        { prompt: plan.checks[0].prompt, verdict: "not-yet" },
-        { prompt: plan.checks[1].prompt, verdict: "skipped" },
+        {
+          prompt: plan.checks[0].prompt,
+          verdict: "not-yet",
+          goal: "Trace enqueue and dequeue calls by hand.",
+        },
+        {
+          prompt: plan.checks[1].prompt,
+          verdict: "skipped",
+          goal: "State the cost of each operation.",
+        },
       ],
       questions: ["Why?"],
     },

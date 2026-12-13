@@ -19,8 +19,6 @@ export interface KnowHost {
   retry(key: string): void;
   /** An answer to the follow-up question; undefined skips the question. */
   answer(key: string, text: string | undefined): void;
-  /** "This is all new to me", offered beside Continue in the dialog scope. */
-  markNew?(key: string): void;
 }
 
 export interface KnowFocus {
@@ -29,8 +27,7 @@ export interface KnowFocus {
   end: number | null;
 }
 
-/** Where a block is the topic question dialog, whose title and detail
- * paragraph name its note box instead of a visible label. */
+/** Where a block is the topic question dialog, whose title names its note box. */
 const DIALOG_SCOPE = "dialog";
 
 const PANEL_NOTE_LABEL =
@@ -67,22 +64,19 @@ export function intakeDialogState(o: {
 }
 
 /**
- * The dialog's title and detail paragraph. While the note box is showing the
- * dialog's own question and detail name it. Once the tutor asks a follow-up,
- * that question is the title and the static detail is hidden (undefined);
- * while the note is pending, failed or sent the detail is hidden too.
+ * The dialog's title. The question and any tutor follow-up are the only
+ * learner-facing prompts; no explanatory paragraph is shown beneath them.
  */
 export function intakeHeading(o: {
   note: Pick<NoteRecord, "state" | "profile"> | undefined;
   editing: boolean;
   ask: string;
-  detail: string;
-}): { title: string; detail: string | undefined } {
-  if (!o.note || o.editing) return { title: o.ask, detail: o.detail };
+}): { title: string } {
+  if (!o.note || o.editing) return { title: o.ask };
   const followUp =
     o.note.state === "ready" ? o.note.profile?.followUp : undefined;
-  if (followUp) return { title: followUp, detail: undefined };
-  return { title: o.ask, detail: undefined };
+  if (followUp) return { title: followUp };
+  return { title: o.ask };
 }
 
 export type KnowBlocks = ReturnType<typeof createKnowBlocks>;
@@ -104,9 +98,7 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
     const name = label
       ? `<label class="know-label" for="${esc(id)}">${esc(label)}</label>`
       : "";
-    const named = label
-      ? ""
-      : ` aria-labelledby="rate-topics-title rate-topics-detail"`;
+    const named = label ? "" : ` aria-labelledby="rate-topics-title"`;
     return `${name}<textarea id="${esc(id)}" class="know-text" rows="3" maxlength="${NOTE_MAX}"${named} data-know-ctl="${esc(ctl(key, field))}" data-know-draft="${esc(ctl(key, field))}"></textarea>`;
   }
 
@@ -133,12 +125,8 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
           scope === DIALOG_SCOPE ? undefined : PANEL_NOTE_LABEL,
         ),
       );
-      const brandNew =
-        !note && scope === DIALOG_SCOPE && host.markNew
-          ? `<button type="button" id="rate-topics-new" class="know-button quiet" data-know-act="new" data-know-key="${esc(key)}">This is all new to me</button>`
-          : "";
       parts.push(
-        `<div class="know-row">${action(key, "save", "Continue")}${brandNew}</div>`,
+        `<div class="know-row">${action(key, "save", "Continue")}</div>`,
       );
       if (!host.canRead() && !note) parts.push(status(NO_INTAKE_CAPABILITY));
       else parts.push(status(""));
@@ -265,11 +253,6 @@ export function createKnowBlocks(host: KnowHost, refresh: () => void) {
           focusCtl(container, ctl(key, "status"));
           return;
         }
-        case "new":
-          drafts.delete(ctl(key, "note"));
-          adding.delete(key);
-          host.markNew?.(key);
-          return;
         case "retry":
           host.retry(key);
           refresh();

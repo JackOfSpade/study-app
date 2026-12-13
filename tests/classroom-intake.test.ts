@@ -30,6 +30,7 @@ const profile: TopicProfile = {
   summary: "Knows trees.",
   level: 1,
   knows: ["trees"],
+  demonstrated: [],
   gaps: ["sorting"],
   misconceptions: [],
   focus: "Sorting",
@@ -38,6 +39,22 @@ const reply = { requestId: "r1", profile };
 
 test("acceptProfile accepts a valid reply", () => {
   assert.deepEqual(acceptProfile(reply, "r1"), profile);
+});
+
+test("acceptProfile drops a second follow-up after the learner answered one", () => {
+  const withQuestion = {
+    requestId: "r1",
+    profile: { ...profile, followUp: "One more thing?" },
+  };
+  assert.equal(
+    "followUp" in
+      acceptProfile(withQuestion, "r1", [
+        { role: "learner", text: "I kind of know it", at: "t" },
+        { role: "tutor", text: "Which part?", at: "t" },
+        { role: "learner", text: "The basics", at: "t" },
+      ]),
+    false,
+  );
 });
 
 test("acceptProfile rejects another request id", () => {
@@ -179,7 +196,7 @@ function controller(
 
 const KEY = "PY:t1";
 
-test("answer keeps a new followUp the reading brings after tutor turns", async () => {
+test("answer takes one follow-up response and proceeds without another question", async () => {
   const { intake, requests } = controller([
     { ...profile, followUp: "First question?" },
     { ...profile, followUp: "Second question?" },
@@ -192,8 +209,8 @@ test("answer keeps a new followUp the reading brings after tutor turns", async (
     after?.conversation.map((t) => t.role),
     ["learner", "tutor", "learner"],
   );
-  assert.equal(after?.profile?.followUp, "Second question?");
-  assert.equal(intake.note(KEY)?.profile?.followUp, "Second question?");
+  assert.equal("followUp" in (after?.profile ?? {}), false);
+  assert.equal("followUp" in (intake.note(KEY)?.profile ?? {}), false);
 });
 
 test("skipping records the question and a skip turn and asks nothing more", async () => {
@@ -334,7 +351,7 @@ test("a lecture's result says which lecture it was, whether more follow, and wha
       { id: "c2", prompt: "What does a[1:] return?" },
     ],
     points: [
-      { id: "p1", goal: "Negative indexes count from the end" },
+      { id: "p1", goal: "Negative indexes count from the end", check: "c1" },
       { id: "p2", goal: "Slices copy" },
       { id: "p3", goal: "x".repeat(400) },
     ],
@@ -348,8 +365,18 @@ test("a lecture's result says which lecture it was, whether more follow, and wha
   assert.deepEqual(out, {
     title: "Lists, part two",
     checks: [
-      { prompt: "What does a[-1] return?", verdict: "not-yet" },
+      {
+        prompt: "What does a[-1] return?",
+        verdict: "not-yet",
+        goal: "Negative indexes count from the end",
+      },
       { prompt: "What does a[1:] return?", verdict: "skipped" },
+    ],
+    points: [
+      {
+        goal: "Negative indexes count from the end",
+        result: "not-demonstrated",
+      },
     ],
     questions: ["why?"],
     part: 2,
@@ -391,6 +418,186 @@ test("a lecture's result says which lecture it was, whether more follow, and wha
   assert.equal(many.notReached?.length, INTAKE_LIMITS.notReached);
 });
 
+test("class results retain point evidence without treating a skipped check as correct", () => {
+  const plan = {
+    title: "Lists",
+    checks: [{ id: "c1", prompt: "What does the slice return?" }],
+    points: [
+      {
+        id: "p1",
+        goal: "Explain how a slice creates a new list.",
+        check: "c1",
+      },
+      { id: "p2", goal: "Recognise a negative index." },
+    ],
+  };
+  const result = liveClassResultOf(
+    plan,
+    {
+      c1: {
+        verdict: "skipped",
+      },
+    },
+    [],
+    {
+      covered: ["p1", "p2"],
+      log: [
+        {
+          role: "learner",
+          text: "A slice returns a new list containing the selected elements.",
+        },
+        {
+          role: "tutor",
+          text: "That explanation covers the key idea.",
+          tags: [
+            {
+              name: "covered",
+              attrs: { id: "p1", reason: "demonstrated" },
+              at: 36,
+            },
+            { name: "covered", attrs: { id: "p2" }, at: 36 },
+          ],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(result.points, [
+    {
+      goal: "Explain how a slice creates a new list.",
+      result: "demonstrated",
+      response: "A slice returns a new list containing the selected elements.",
+    },
+    { goal: "Recognise a negative index.", result: "taught" },
+  ]);
+  assert.equal(result.checks[0].verdict, "skipped");
+  assert.doesNotMatch(JSON.stringify(result), /right/);
+});
+
+test("live class results retain unscored dialogue and exclude all check answers", () => {
+  const longPrompt = `${"x".repeat(450)} What would you try first?`;
+  const plan = {
+    title: "Trees",
+    checks: [{ id: "c1", prompt: "What is the traversal order?" }],
+    points: [{ id: "p1", goal: "Explain an in-order traversal.", check: "c1" }],
+  };
+  const result = liveClassResultOf(
+    plan,
+    { c1: { verdict: "partly", answer: "Left, then right." } },
+    [],
+    {
+      covered: ["p1"],
+      log: [
+        { role: "tutor", text: longPrompt },
+        {
+          role: "learner",
+          text: "I would visit the left child, then the node.",
+        },
+        { role: "tutor", text: "Good. What would come after that?" },
+        { role: "learner", text: "Then I would visit the right child." },
+        {
+          role: "tutor",
+          text: "What is the traversal order?",
+          tags: [{ name: "check", attrs: { id: "c1" }, at: 0 }],
+        },
+        { role: "learner", text: "Left, then right." },
+        {
+          role: "tutor",
+          text: "Correct.",
+          tags: [
+            {
+              name: "verdict",
+              attrs: { check: "c1", value: "right" },
+              at: 0,
+            },
+            { name: "exchange", attrs: { id: "p1" }, at: 0 },
+          ],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(result.dialogue, [
+    {
+      prompt: longPrompt.slice(-INTAKE_LIMITS.dialoguePrompt),
+      response: "I would visit the left child, then the node.",
+      feedback: "Good. What would come after that?",
+    },
+    {
+      prompt: "Good. What would come after that?",
+      response: "Then I would visit the right child.",
+      feedback: "What is the traversal order?",
+    },
+  ]);
+  assert.equal(result.checks[0].answer, "Left, then right.");
+  assert.equal(result.observations, undefined);
+});
+
+test("live class results pair a targeted practice prompt with its response and feedback", () => {
+  const prompt = "Try this fresh case. What would you keep in the window?";
+  const result = liveClassResultOf(
+    {
+      title: "Sliding windows",
+      checks: [],
+      points: [{ id: "p1", goal: "Maintain the window's invariant." }],
+    },
+    {},
+    [],
+    {
+      covered: ["p1"],
+      log: [
+        {
+          role: "tutor",
+          text: prompt,
+          tags: [{ name: "practice", attrs: { id: "p1" }, at: prompt.length }],
+        },
+        { role: "learner", text: "I would remove the left item." },
+        { role: "tutor", text: "Good, now the condition holds again." },
+      ],
+    },
+  );
+  assert.deepEqual(result.practices, [
+    {
+      goal: "Maintain the window's invariant.",
+      prompt,
+      response: "I would remove the left item.",
+      feedback: "Good, now the condition holds again.",
+    },
+  ]);
+});
+
+test("live class results carry tagged learner exchanges as unscored point evidence", () => {
+  const result = liveClassResultOf(
+    {
+      title: "Trees",
+      checks: [],
+      points: [{ id: "p1", goal: "Explain why traversal visits each node." }],
+    },
+    {},
+    [],
+    {
+      log: [
+        { role: "tutor", text: "Why might this node be visited twice?" },
+        {
+          role: "learner",
+          text: "I thought both branches restart at the root.",
+        },
+        {
+          role: "tutor",
+          text: "That is the distinction to repair.",
+          tags: [{ name: "exchange", attrs: { id: "p1" }, at: 33 }],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(result.observations, [
+    {
+      goal: "Explain why traversal visits each node.",
+      prompt: "Why might this node be visited twice?",
+      response: "I thought both branches restart at the root.",
+      feedback: "That is the distinction to repair.",
+    },
+  ]);
+});
+
 test("intakePayload sends a lecture's number and what it did not reach, within the limits", () => {
   const base = {
     title: "T",
@@ -427,4 +634,82 @@ test("intakePayload sends a lecture's number and what it did not reach, within t
   ]);
   // A part with no lastPart is its topic's last.
   assert.equal(sent({ ...base, part: 3 })?.lastPart, true);
+});
+
+test("intakePayload forwards bounded check and point evidence", () => {
+  const result = {
+    title: "Trees",
+    checks: [
+      {
+        prompt: "Explain the traversal.",
+        verdict: "partly" as const,
+        goal: "g".repeat(INTAKE_LIMITS.evidenceGoal + 20),
+        answer: "a".repeat(INTAKE_LIMITS.evidenceResponse + 20),
+      },
+    ],
+    questions: [],
+    points: Array.from({ length: INTAKE_LIMITS.points + 1 }, (_, index) => ({
+      goal: `${index}:${"g".repeat(INTAKE_LIMITS.evidenceGoal + 20)}`,
+      result: "demonstrated" as const,
+      response: "r".repeat(INTAKE_LIMITS.evidenceResponse + 20),
+    })),
+    dialogue: Array.from({ length: INTAKE_LIMITS.dialogue + 1 }, () => ({
+      prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt + 20),
+      response: "r".repeat(INTAKE_LIMITS.dialogueResponse + 20),
+      feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback + 20),
+    })),
+    practices: Array.from({ length: INTAKE_LIMITS.practices + 1 }, () => ({
+      goal: "g".repeat(INTAKE_LIMITS.evidenceGoal + 20),
+      prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt + 20),
+      response: "r".repeat(INTAKE_LIMITS.dialogueResponse + 20),
+      feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback + 20),
+    })),
+    observations: Array.from(
+      { length: INTAKE_LIMITS.observations + 1 },
+      () => ({
+        goal: "g".repeat(INTAKE_LIMITS.evidenceGoal + 20),
+        prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt + 20),
+        response: "r".repeat(INTAKE_LIMITS.dialogueResponse + 20),
+        feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback + 20),
+      }),
+    ),
+  };
+  const sent = intakePayload(topic, [turn("learner", "I know trees.")], "r1", {
+    classResult: result,
+  }).classResult;
+
+  assert.deepEqual(sent?.checks, [
+    {
+      prompt: "Explain the traversal.",
+      verdict: "partly",
+      goal: "g".repeat(INTAKE_LIMITS.evidenceGoal),
+      answer: "a".repeat(INTAKE_LIMITS.evidenceResponse),
+    },
+  ]);
+  assert.equal(sent?.points?.length, INTAKE_LIMITS.points);
+  assert.deepEqual(sent?.points?.[0], {
+    goal: `0:${"g".repeat(INTAKE_LIMITS.evidenceGoal - 2)}`,
+    result: "demonstrated",
+    response: "r".repeat(INTAKE_LIMITS.evidenceResponse),
+  });
+  assert.equal(sent?.dialogue?.length, INTAKE_LIMITS.dialogue);
+  assert.deepEqual(sent?.dialogue?.[0], {
+    prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt),
+    response: "r".repeat(INTAKE_LIMITS.dialogueResponse),
+    feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback),
+  });
+  assert.equal(sent?.practices?.length, INTAKE_LIMITS.practices);
+  assert.deepEqual(sent?.practices?.[0], {
+    goal: "g".repeat(INTAKE_LIMITS.evidenceGoal),
+    prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt),
+    response: "r".repeat(INTAKE_LIMITS.dialogueResponse),
+    feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback),
+  });
+  assert.equal(sent?.observations?.length, INTAKE_LIMITS.observations);
+  assert.deepEqual(sent?.observations?.[0], {
+    goal: "g".repeat(INTAKE_LIMITS.evidenceGoal),
+    prompt: "p".repeat(INTAKE_LIMITS.dialoguePrompt),
+    response: "r".repeat(INTAKE_LIMITS.dialogueResponse),
+    feedback: "f".repeat(INTAKE_LIMITS.dialogueFeedback),
+  });
 });

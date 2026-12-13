@@ -2,6 +2,8 @@ export type ReplyTagName =
   | "show"
   | "hide"
   | "covered"
+  | "practice"
+  | "exchange"
   | "check"
   | "verdict"
   | "mark"

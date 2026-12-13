@@ -108,6 +108,9 @@ export interface ClassPlan {
   /** What the topic still needs after this lecture, in teaching order (1-8,
    * each 1-200). Present exactly when `lastPart` is false. */
   later?: string[];
+  /** Objective ids supported by prior class evidence and omitted from this
+   * class; routing record only, not a permanent mastery claim. */
+  priorObjectives?: string[];
   methods: ClassroomMethod[];
   detours?: PlanDetour[];
   /** 3-12, in teaching order. */
@@ -121,6 +124,8 @@ export interface ClassPlan {
 export interface NormalizeClassPlanOptions {
   /** The class's own path topic key ("PY:T05"); a detour may not name it. */
   topic?: string;
+  /** Objective ids available to the class plan, when validating a reply. */
+  objectiveIds?: readonly string[];
   /** The last attempt: an exhibit whose block is unusable is left out (and
    * named in `dropped`) instead of failing the plan, and text a board figure's
    * layout lint faults is removed. Default: every fault is hard. */
