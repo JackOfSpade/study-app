@@ -4,14 +4,10 @@ import { createLiveAudio } from "../src/live-audio";
 import {
   LIVE_ANSWER_FAILED,
   LIVE_FAILED,
-  LIVE_NEXT_CLASS_WAIT,
-  LIVE_PLANNING,
-  LIVE_PREPARING,
   LIVE_REPLACED,
   LIVE_REPLAY_STEP_SEC,
   LIVE_SEND_FAILED,
   LIVE_SLIDE_FAILED,
-  LIVE_SLIDE_MAKING,
   LIVE_SLIDE_NEW,
   LIVE_SLIDE_NEW_MS,
   LIVE_SLIDE_PUT_AWAY,
@@ -19,16 +15,14 @@ import {
   LIVE_SLIDE_READY_NOTE,
   LIVE_SLIDE_RECORDED,
   LIVE_SLIDE_STOP,
-  LIVE_SLIDE_WAITING,
-  LIVE_SLIDE_QUEUED,
-  LIVE_SLIDE_QUEUED_NOTE,
+  LIVE_SLIDE_SKETCHING,
   LIVE_SLIDE_AFTER_CHECK,
   LIVE_STATUS,
   LIVE_TYPING_EVERY_MS,
   LIVE_USE_SLIDES,
   LIVE_VOICE_NOTICE_MS,
+  LIVE_VOICE_OFF,
   liveClock,
-  liveNextClassWaitingLabel,
   mountLiveView,
 } from "../src/live-view";
 import type {
@@ -376,51 +370,113 @@ const withView = (
 // Screens
 // ---------------------------------------------------------------------------
 
+const WAIT_LINE = "Give me a few minutes while I sort my notes.";
+
 test(
-  "preparing shows the streamed lines as they arrive, the clock and Cancel",
+  "preparing is the class screen with the tutor's line and Cancel: no heading, bar, steps or clock",
   withView((m) => {
-    m.view.render(
-      state({
-        phase: "preparing",
-        progress: { lines: ["Planning point 1"] },
-        elapsedMs: 5000,
-      }),
-    );
-    assert.equal(m.one("classroom-main").hidden, true);
-    assert.equal(m.one("live-screen").hidden, false);
-    const list = m.one("generation-steps");
-    const first = list.children[0];
-    assert.deepEqual(
-      list.children.map((li) => [li.textContent, li.className]),
-      [["Planning point 1", "active"]],
-    );
-    m.view.render(
-      state({
-        phase: "preparing",
-        progress: { lines: ["Planning point 1", "Planning point 2"] },
-        elapsedMs: 9000,
-      }),
-    );
-    assert.deepEqual(
-      list.children.map((li) => [li.textContent, li.className]),
-      [
-        ["Planning point 1", "done"],
-        ["Planning point 2", "active"],
-      ],
-    );
-    // The first line was kept, not drawn again.
-    assert.equal(list.children[0], first);
-    assert.equal(
-      m.one("visually-hidden").textContent,
-      `${LIVE_PREPARING} Planning point 2`,
-    );
-    assert.equal(m.one("generation-elapsed").textContent, "Elapsed 0:09");
+    const line = {
+      phase: "preparing" as const,
+      title: "Queues",
+      caption: { text: WAIT_LINE, heardChars: 7 },
+      waiting: true,
+    };
+    m.view.render(state(line));
+    assert.equal(m.one("classroom-main").hidden, false);
+    assert.equal(m.one("live-screen").hidden, true);
+    const caption = m.one("live-caption");
+    assert.equal(visible(caption), true);
+    assert.equal(caption.textContent, WAIT_LINE);
+    assert.equal(hasClass(m.root, "is-preparing"), true);
+    // Nothing that reads like something loading, or like a video.
+    for (const gone of ["generation-steps", "generation-bar"])
+      assert.equal(m.byClass(gone).length, 0, gone);
+    assert.doesNotMatch(m.root.textContent, /Preparing|Elapsed|loading/i);
+    for (const hidden of [
+      "classroom-play",
+      "classroom-time",
+      "live-interrupt",
+      "classroom-status",
+      "classroom-speed",
+    ])
+      assert.equal(visible(m.one(hidden)), false, hidden);
+    // There is nothing to type into, and the microphone is off.
+    assert.equal(visible(m.composer()), false);
+    assert.equal(visible(m.one("classroom-mic")), false);
+    // A screen reader hears the line, which is in no conversation.
+    assert.equal(m.one("classroom-sr").textContent, WAIT_LINE);
+    // Space does nothing: there is nothing to pause.
+    m.key(" ");
+    m.key("m");
+    assert.deepEqual(m.calls, []);
     const cancel = m.button("Cancel")!;
+    assert.equal(visible(cancel), true);
     cancel.click();
     cancel.click();
     assert.deepEqual(m.calls, [["cancel"]], "one press is enough");
-    // There is nothing to type into while a class is prepared.
-    assert.equal(visible(m.composer()), false);
+    // Shown even with captions off: it is all there is on the screen.
+    m.view.render(state({ ...line, phase: "listening", waiting: undefined }));
+    m.key("c");
+    assert.equal(visible(caption), false);
+    m.view.render(state(line));
+    assert.equal(visible(caption), true);
+  }),
+);
+
+test(
+  "while a waiting line covers the handshake there is no joining or thinking line",
+  withView((m) => {
+    const caption = { text: WAIT_LINE, heardChars: 0 };
+    for (const phase of ["connecting", "thinking"] as const) {
+      m.view.render(state({ phase, caption, waiting: true }));
+      assert.equal(visible(m.one("classroom-status")), false, phase);
+      m.view.render(state({ phase }));
+      assert.equal(m.one("classroom-status").textContent, LIVE_STATUS[phase]);
+    }
+    const cancel = m.button("Cancel");
+    assert.equal(!!cancel && visible(cancel), false);
+  }),
+);
+
+test(
+  "a voice that fails mid-class is said on screen until it sounds again",
+  withView((m) => {
+    const notice = m.one("classroom-notice");
+    m.view.render(state());
+    assert.equal(notice.hidden, true);
+    const failed = { on: true, available: true, failed: true };
+    m.view.render(state({ voice: failed }));
+    assert.equal(notice.hidden, false);
+    assert.equal(notice.textContent, LIVE_VOICE_OFF);
+    assert.equal(m.one("classroom-speaking").hidden, true);
+    assert.equal(m.one("classroom-mute").disabled, false, "still usable");
+    m.view.render(state({ voice: failed }));
+    assert.equal(notice.hidden, false, "it stays");
+    m.view.render(state());
+    assert.equal(notice.hidden, true);
+    m.view.render(state({ voice: failed }));
+    assert.equal(notice.hidden, false, "a second failure says so again");
+  }),
+);
+
+test(
+  "Space in an empty message box resumes a paused class",
+  withView((m) => {
+    m.view.render(state({ phase: "paused" }));
+    const box = m.composer();
+    box.focus();
+    const space = box.dispatch("keydown", { key: " " });
+    assert.equal(space.defaultPrevented, true);
+    assert.deepEqual(m.calls.at(-1), ["resume"]);
+    // With something typed, Space types a space.
+    const calls = m.calls.length;
+    box.value = "wait";
+    assert.equal(box.dispatch("keydown", { key: " " }).defaultPrevented, false);
+    // While teaching, the box keeps its space too: nothing is paused by it.
+    box.value = "";
+    m.view.render(state({ phase: "teaching" }));
+    assert.equal(box.dispatch("keydown", { key: " " }).defaultPrevented, false);
+    assert.equal(m.calls.length, calls);
   }),
 );
 
@@ -551,7 +607,8 @@ test(
     assert.equal(stop().disabled, false);
     assert.equal(m.one("classroom-speaking").hidden, false);
     assert.equal(m.one("classroom-progress").textContent, "2 of 8 points");
-    assert.equal(m.one("classroom-time").textContent, "1:05 / about 12 min");
+    // The time so far only: a live class has no length.
+    assert.equal(m.one("classroom-time").textContent, "1:05");
 
     m.view.render(state({ phase: "thinking" }));
     assert.equal(status().textContent, LIVE_STATUS.thinking);
@@ -1287,7 +1344,11 @@ test(
   "every control has an accessible name in every phase",
   withView((m) => {
     const phases: Partial<LiveViewState>[] = [
-      { phase: "preparing", progress: { lines: ["One"] } },
+      {
+        phase: "preparing",
+        caption: { text: WAIT_LINE, heardChars: 0 },
+        waiting: true,
+      },
       { phase: "connecting" },
       { phase: "teaching", shown: [exhibit("x1")] },
       { phase: "listening" },
@@ -1333,10 +1394,9 @@ test(
   withView((m) => {
     assert.equal(doc.activeElement, m.root, "mounted with the focus");
     m.view.render(state({ phase: "preparing" }));
-    assert.equal(doc.activeElement?.textContent, LIVE_PREPARING);
     const cancel = m.button("Cancel")!;
     cancel.focus();
-    // The preparing screen is replaced by the class: its Cancel is gone.
+    // The class begins: Cancel is gone.
     m.view.render(state({ phase: "connecting" }));
     assert.equal(doc.activeElement, m.root);
     // Someone writing an answer is not moved to another box.
@@ -1597,47 +1657,6 @@ test(
   }),
 );
 
-test(
-  "preparing with no lines yet says what is happening, and the line goes when one arrives",
-  withView((m) => {
-    m.view.render(
-      state({ phase: "preparing", progress: { lines: [] }, elapsedMs: 0 }),
-    );
-    const planning = m.one("generation-planning");
-    assert.equal(
-      planning.textContent,
-      "Planning your class. This usually takes a few minutes.",
-    );
-    assert.equal(planning.textContent, LIVE_PLANNING);
-    assert.equal(visible(planning), true);
-    assert.equal(m.one("generation-elapsed").textContent, "Elapsed 0:00");
-    // No percentage and no steps are made up.
-    assert.equal(m.one("generation-steps").children.length, 0);
-    m.view.render(
-      state({
-        phase: "preparing",
-        progress: { lines: [] },
-        elapsedMs: 143_000,
-      }),
-    );
-    assert.equal(m.one("generation-elapsed").textContent, "Elapsed 2:23");
-    assert.equal(visible(planning), true);
-    assert.ok(m.button("Cancel"), "Cancel is there from the start");
-    // A line arrives: shown as ever, the clock stays.
-    m.view.render(
-      state({
-        phase: "preparing",
-        progress: { lines: ["Planning point 1"] },
-        elapsedMs: 144_000,
-      }),
-    );
-    assert.equal(visible(planning), false);
-    assert.equal(m.one("generation-steps").children.length, 1);
-    assert.equal(m.one("generation-elapsed").textContent, "Elapsed 2:24");
-    assert.ok(m.button("Cancel"));
-  }),
-);
-
 test("the finished screen lists what to work on first, as the scripted class's does", async () => {
   const m = mounted({ onTakeQuestion: () => undefined });
   try {
@@ -1870,38 +1889,6 @@ test("a class with more of its topic to follow offers the next class in plain wo
   }
 });
 
-test("Continue to class N waits in plain words while this class's results are taken in", () => {
-  let next = 0;
-  const m = mounted({
-    onNextClass: () => {
-      next++;
-    },
-  });
-  try {
-    m.view.render(
-      state({ phase: "finished", nextClass: 2, nextClassWaiting: true }),
-    );
-    assert.equal(m.button("Continue to class 2"), undefined);
-    const wait = m.button(liveNextClassWaitingLabel(2))!;
-    assert.ok(wait);
-    assert.equal(wait.disabled, true, "one press is enough");
-    assert.equal(m.one("classroom-error").textContent, LIVE_NEXT_CLASS_WAIT);
-    assert.doesNotMatch(
-      `${wait.textContent} ${LIVE_NEXT_CLASS_WAIT}`,
-      /lecture|series|part|profile|intake/i,
-    );
-    // Done waiting: the screen moves on (here, back to the plain button).
-    m.view.render(state({ phase: "finished", nextClass: 2 }));
-    const go = m.button("Continue to class 2")!;
-    assert.ok(go);
-    assert.equal(go.disabled, false);
-    go.click();
-    assert.equal(next, 1);
-  } finally {
-    m.restore();
-  }
-});
-
 // ---------------------------------------------------------------------------
 // Slides made during the class
 // ---------------------------------------------------------------------------
@@ -1916,95 +1903,49 @@ const card = (
 });
 
 test(
-  "the card of a slide being made streams its lines and clock, then turns into the slide in the same place",
+  "a slide being made is a quiet placeholder that turns into the slide in the same place",
   withView((m) => {
     m.view.render(
-      state({
-        shown: [
-          exhibit("x1"),
-          card("y1", { state: "making", lines: [], elapsedMs: 2000 }),
-        ],
-      }),
+      state({ shown: [exhibit("x1"), card("y1", { state: "making" })] }),
     );
     const article = m
       .all()
       .find((e) => e.getAttribute("data-exhibit") === "y1")!;
     assert.ok(article);
-    assert.equal(article.scrolledIntoView, 1, "the card is brought into view");
-    assert.equal(m.one("live-exhibit-title").textContent, "Title x1");
-    const titles = m.byClass("live-exhibit-title").map((t) => t.textContent);
-    assert.deepEqual(titles, ["Title x1", LIVE_SLIDE_MAKING]);
-    assert.equal(m.one("generation-planning").textContent, LIVE_SLIDE_WAITING);
-    assert.equal(visible(m.one("generation-planning")), true);
-    // Nothing of the plan's own drawing is asked for a card.
+    assert.equal(article.scrolledIntoView, 1, "it is brought into view");
+    assert.equal(m.one("live-slide-line").textContent, LIVE_SLIDE_SKETCHING);
+    // No title of its own, no bar, no steps, no clock.
+    assert.deepEqual(
+      m
+        .byClass("live-exhibit-title")
+        .filter((t) => visible(t))
+        .map((t) => t.textContent),
+      ["Title x1"],
+    );
+    assert.equal(
+      walk(article).some((e) => e.tag === "ul"),
+      false,
+    );
+    assert.doesNotMatch(article.textContent, /Elapsed|minute/);
+    assert.equal(m.one("classroom-sr").textContent, LIVE_SLIDE_SKETCHING);
+    // Nothing of the plan's own drawing is asked for a placeholder.
     assert.deepEqual(
       m.mounts.map((x) => x.id),
       ["x1"],
     );
-    const list = m.one("generation-steps");
-    m.view.render(
-      state({
-        shown: [
-          exhibit("x1"),
-          card("y1", {
-            state: "making",
-            lines: ["Reading your question", "Choosing what to show"],
-            elapsedMs: 42_000,
-          }),
-        ],
-      }),
-    );
-    assert.deepEqual(
-      list.children.map((li) => [li.textContent, li.className]),
-      [
-        ["Reading your question", "done"],
-        ["Choosing what to show", "active"],
-      ],
-    );
-    assert.equal(visible(m.one("generation-planning")), false);
-    assert.equal(
-      m.one("generation-elapsed").textContent,
-      "Elapsed 0:42",
-      "the same clock as the preparing screen",
-    );
-    assert.equal(
-      m.byClass("visually-hidden").at(-1)!.textContent,
-      `${LIVE_SLIDE_MAKING} Choosing what to show`,
-    );
-    // The card was updated in place, not drawn again.
-    assert.equal(m.one("generation-steps"), list);
     // Stop is pressed once.
     const stop = m.button(LIVE_SLIDE_STOP)!;
     stop.click();
     stop.click();
     assert.deepEqual(m.calls, [["stop", "y1"]]);
 
-    // Made, and not up yet: every line done, no Stop.
+    // Made, and not up yet: no Stop.
     m.view.render(
-      state({
-        shown: [
-          exhibit("x1"),
-          card("y1", {
-            state: "ready",
-            lines: ["Reading your question", "Choosing what to show"],
-            elapsedMs: 60_000,
-          }),
-        ],
-      }),
+      state({ shown: [exhibit("x1"), card("y1", { state: "ready" })] }),
     );
     assert.equal(m.button(LIVE_SLIDE_STOP), undefined);
-    assert.deepEqual(
-      m.one("generation-steps").children.map((li) => li.className),
-      ["done", "done"],
-    );
-    assert.equal(
-      m.one("generation-planning").textContent,
-      LIVE_SLIDE_READY_NOTE,
-    );
-    assert.deepEqual(
-      m.byClass("live-exhibit-title").map((t) => t.textContent),
-      ["Title x1", LIVE_SLIDE_READY],
-    );
+    assert.equal(m.one("live-slide-line").textContent, LIVE_SLIDE_READY);
+    assert.equal(m.one("live-slide-note").textContent, LIVE_SLIDE_READY_NOTE);
 
     // The tutor puts it up: the same article now holds the slide.
     m.view.render(
@@ -2020,9 +1961,9 @@ test(
       }),
     );
     const after = m.all().find((e) => e.getAttribute("data-exhibit") === "y1")!;
-    assert.equal(after, article, "the card turned into the slide in place");
+    assert.equal(after, article, "the placeholder turned into the slide");
     assert.equal(article.scrolledIntoView, 2);
-    assert.equal(m.byClass("generation-steps").length, 0);
+    assert.equal(m.byClass("live-slide-card").length, 0);
     assert.deepEqual(
       m.mounts.map((x) => x.id),
       ["x1", "y1"],
@@ -2057,19 +1998,9 @@ test(
 test(
   "a slide that could not be made says so in plain words; a recording shows one fixed line",
   withView((m) => {
-    m.view.render(
-      state({
-        shown: [
-          card("y2", { state: "making", lines: ["Reading"], elapsedMs: 1000 }),
-        ],
-      }),
-    );
+    m.view.render(state({ shown: [card("y2", { state: "making" })] }));
     const article = m.one("live-exhibit");
-    m.view.render(
-      state({
-        shown: [card("y2", { state: "failed", lines: [], elapsedMs: 0 })],
-      }),
-    );
+    m.view.render(state({ shown: [card("y2", { state: "failed" })] }));
     assert.equal(m.one("live-exhibit"), article);
     const failed = m.one("live-slide-failed");
     assert.equal(failed.textContent, LIVE_SLIDE_FAILED);
@@ -2079,24 +2010,16 @@ test(
     m.view.render(state({ shown: [] }));
     assert.equal(m.byClass("live-exhibit").length, 0);
 
-    // Watched again: the card holds one line and offers nothing to press.
+    // Watched again: one line and nothing to press.
     m.view.render(
       state({
         replay: { playing: true, position: 1000, length: 9000 },
-        shown: [
-          card("y1", {
-            state: "making",
-            lines: ["never shown"],
-            elapsedMs: 0,
-            recorded: true,
-          }),
-        ],
+        shown: [card("y1", { state: "making", recorded: true })],
       }),
     );
     assert.equal(m.one("live-slide-recorded").textContent, LIVE_SLIDE_RECORDED);
-    assert.equal(m.byClass("generation-steps").length, 0);
+    assert.equal(m.byClass("live-slide-line").length, 0);
     assert.equal(m.button(LIVE_SLIDE_STOP), undefined);
-    assert.equal(m.one("live-exhibit-title").textContent, LIVE_SLIDE_MAKING);
     // In a recording a made slide has no Put away, only its label.
     m.view.render(
       state({
@@ -2120,100 +2043,24 @@ test(
 );
 
 test(
-  "a slide waiting its turn has a card of its own with Stop and the clock; while a check is open each card says when its slide goes up",
+  "while a check is open a slide's placeholder says when it goes up",
   withView((m) => {
     m.view.render(
       state({
         shown: [
-          card("y1", { state: "making", lines: ["Reading"], elapsedMs: 5000 }),
-          card("y2", { state: "queued", lines: [], elapsedMs: 2000 }),
+          card("y1", { state: "ready", afterCheck: true }),
+          card("y2", { state: "making", afterCheck: true }),
         ],
       }),
     );
-    const articles = () =>
-      m.all().filter((e) => e.getAttribute("data-exhibit")?.startsWith("y"));
-    assert.equal(articles().length, 2);
     assert.deepEqual(
-      m.byClass("live-exhibit-title").map((t) => t.textContent),
-      [LIVE_SLIDE_MAKING, LIVE_SLIDE_QUEUED],
+      m.byClass("live-slide-after").map((e) => e.textContent),
+      [LIVE_SLIDE_AFTER_CHECK, LIVE_SLIDE_AFTER_CHECK],
     );
-    const queued = articles()[1];
-    const note = walk(queued).find((e) => hasClass(e, "generation-planning"))!;
-    assert.equal(note.textContent, LIVE_SLIDE_QUEUED_NOTE);
-    assert.equal(
-      walk(queued).find((e) => hasClass(e, "generation-elapsed"))!.textContent,
-      "Elapsed 0:02",
-    );
-    // Nothing is being written for it yet: no bar (a still one would read as
-    // a part done), while the slide being made has its moving bar.
-    assert.equal(
-      walk(queued).filter((e) => hasClass(e, "generation-bar")).length,
-      0,
-    );
-    assert.equal(
-      walk(articles()[0]).filter((e) => hasClass(e, "generation-bar")).length,
-      1,
-    );
-    assert.equal(
-      walk(queued)
-        .find((e) => hasClass(e, "live-slide-card"))!
-        .getAttribute("data-state"),
-      "queued",
-    );
-    // Each card's Stop stops its own slide.
-    const stops = walk(m.root).filter(
-      (e) => e.tag === "button" && e.textContent === LIVE_SLIDE_STOP,
-    );
-    assert.equal(stops.length, 2);
-    stops[1].click();
-    assert.deepEqual(m.calls, [["stop", "y2"]]);
-
-    // A check opens: every card on its way, or ready, says so.
-    m.view.render(
-      state({
-        shown: [
-          card("y1", {
-            state: "ready",
-            lines: ["Reading"],
-            elapsedMs: 0,
-            afterCheck: true,
-          }),
-          card("y2", {
-            state: "making",
-            lines: ["Choosing"],
-            elapsedMs: 9000,
-            afterCheck: true,
-          }),
-        ],
-      }),
-    );
-    const [ready, making] = articles();
-    assert.equal(
-      walk(ready).find((e) => hasClass(e, "generation-planning"))!.textContent,
-      LIVE_SLIDE_AFTER_CHECK,
-    );
-    assert.equal(
-      walk(making).find((e) => hasClass(e, "live-slide-after"))!.textContent,
-      LIVE_SLIDE_AFTER_CHECK,
-    );
-    assert.deepEqual(
-      m.byClass("live-exhibit-title").map((t) => t.textContent),
-      [LIVE_SLIDE_READY, LIVE_SLIDE_MAKING],
-    );
+    assert.equal(m.byClass("live-slide-note").length, 0);
     // Answered: the line goes.
-    m.view.render(
-      state({
-        shown: [
-          card("y2", { state: "making", lines: ["Choosing"], elapsedMs: 9500 }),
-        ],
-      }),
-    );
+    m.view.render(state({ shown: [card("y2", { state: "making" })] }));
     assert.equal(m.byClass("live-slide-after").length, 0);
-    // No percentage anywhere, and no jargon.
-    const words = m.root.textContent.toLowerCase();
-    assert.equal(/%/.test(words), false);
-    for (const jargon of ["exhibit", "generat", "y1", "y2", "model"])
-      assert.equal(words.includes(jargon), false, jargon);
   }),
 );
 

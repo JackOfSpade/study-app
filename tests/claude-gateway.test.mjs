@@ -2488,11 +2488,18 @@ test("a lesson plan streams its progress lines, and a refused plan is corrected 
       text: "First part\nSecond part",
       plan,
     });
-  const replies = [reply(bad), reply(good)];
+  // Written, corrected, then read again for false claims.
+  const fixed = { ...good.checks[0], answer: "The corrected answer." };
+  const replies = [
+    reply(bad),
+    reply(good),
+    JSON.stringify({ fixes: [{ problem: "wrong key", item: fixed }] }),
+  ];
   const seen = [];
   const calls = [];
   const spawn = (binary, args) => {
-    assert.ok(args.includes("--include-partial-messages"));
+    // Only the plan's writer is streamed; the check says nothing until done.
+    assert.equal(args.includes("--include-partial-messages"), calls.length < 2);
     const child = new EventEmitter();
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
@@ -2533,6 +2540,9 @@ test("a lesson plan streams its progress lines, and a refused plan is corrected 
     { onText: (t) => seen.push(t) },
   );
   assert.equal(answer.plan.points[1].check, "c1");
+  assert.equal(answer.plan.checks[0].answer, "The corrected answer.");
+  assert.deepEqual(answer.plan.checks[1], good.checks[1]);
+  assert.equal(calls.length, 3);
   assert.deepEqual(seen, [
     "First",
     "First part\nSecond part",
@@ -2551,7 +2561,12 @@ test("a lesson plan streams its progress lines, and a refused plan is corrected 
     [
       ["class-plan", "opus", "high", "rejected"],
       ["class-plan", "opus", "high", "accepted"],
+      ["class-plan", "opus", "medium", "accepted"],
     ],
+  );
+  assert.deepEqual(
+    [rows[2].stage, rows[2].review, rows[2].changes, rows[2].skipped],
+    ["review", "revised", 1, 0],
   );
 });
 

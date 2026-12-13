@@ -263,7 +263,12 @@ export function fakeIndexedDB() {
 
 export function fakeLocalStorage() {
   const items = new Map<string, string>();
-  const failures = { read: false, write: new Set<string>() };
+  const failures = {
+    read: false,
+    write: new Set<string>(),
+    /** Characters of keys and values the whole store may hold. */
+    quota: Infinity,
+  };
   const storage = {
     getItem(key: string) {
       if (failures.read)
@@ -271,7 +276,9 @@ export function fakeLocalStorage() {
       return items.get(key) ?? null;
     },
     setItem(key: string, value: string) {
-      if (failures.write.has(key))
+      let used = key.length + value.length;
+      for (const [k, v] of items) if (k !== key) used += k.length + v.length;
+      if (failures.write.has(key) || used > failures.quota)
         throw new DOMException("Synthetic quota", "QuotaExceededError");
       items.set(key, value);
     },
@@ -293,6 +300,7 @@ export function fakeLocalStorage() {
       items.clear();
       failures.read = false;
       failures.write.clear();
+      failures.quota = Infinity;
     },
   };
 }

@@ -43,6 +43,18 @@ export function readUsageRows(paths) {
   return { rows, malformed, files };
 }
 
+/** A voice-listen row's outcome is why its session ended; these four are
+ * ordinary ends (docs/RUN_LOGGING.md), not failures. */
+const LISTEN_ENDS = new Set(["closed", "idle", "replaced", "shutdown"]);
+
+/** Whether a usage row's call did what it was for. */
+export function rowSucceeded(row) {
+  return (
+    row.outcome === "accepted" ||
+    (row.operation === "voice-listen" && LISTEN_ENDS.has(row.outcome))
+  );
+}
+
 /** Groups measured calls so model and effort choices can be made from data. */
 export function summarizeUsage(rows) {
   const groups = new Map();
@@ -68,10 +80,10 @@ export function summarizeUsage(rows) {
     group.rows.push(row);
     if (attempt === 0) {
       group.firstTry++;
-      if (row.outcome === "accepted") group.firstTryAccepted++;
+      if (rowSucceeded(row)) group.firstTryAccepted++;
     }
     if (attempt > 0) group.correctionTurns++;
-    if (row.outcome !== "accepted")
+    if (!rowSucceeded(row))
       group.failures[row.outcome ?? "unknown"] =
         (group.failures[row.outcome ?? "unknown"] ?? 0) + 1;
   }

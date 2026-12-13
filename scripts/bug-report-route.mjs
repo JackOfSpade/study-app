@@ -12,6 +12,7 @@ import {
 import { join } from "node:path";
 import { privateDirectory } from "./lib/private-fs.mjs";
 import { isRecord } from "./lib/is-record.mjs";
+import { rowSucceeded } from "./ai-usage-report.mjs";
 
 /** A learner-filed bug report: what the browser collected plus this computer's
  * service logs, written to one Markdown file. The clipboard only ever carries
@@ -235,11 +236,11 @@ function usageSection(path, limits) {
         .map(cell)
         .join(" | ")} |`,
   );
-  const failed = recent.filter((row) => row.outcome !== "accepted").length;
+  const failed = recent.filter((row) => !rowSucceeded(row)).length;
   return [
     "## Recent AI calls",
     "",
-    `Newest ${recent.length} of the usage log; ${failed} did not end accepted. Times are UTC and say when each call started; rows are in that order. Phase is the kind of tutor reply, the number of parts in a generated question, or the verdict of its review; turn counts the conversation's messages. Rejected calls record neither.`,
+    `Newest ${recent.length} of the usage log; ${failed} did not end accepted (a voice-listen session that ended closed, idle, replaced or shutdown counts as accepted). Times are UTC and say when each call started; rows are in that order. Phase is the kind of tutor reply, the number of parts in a generated question, or the verdict of its review; turn counts the conversation's messages. Rejected calls record neither.`,
     "",
     "| at | operation | phase | turn | attempt | alias/effort | model | outcome | seconds | output tokens | cost USD |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",

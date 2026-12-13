@@ -145,6 +145,10 @@ export interface LiveClassRecord {
   /** Ids of the points taught, in the order they were covered. */
   covered: string[];
   checks: Record<string, LiveCheckResult>;
+  /** Class time spent so far, in milliseconds (the time between lines
+   * counts too). Absent on a class saved before 2026-12-13, which goes by
+   * the time of its last log line. */
+  elapsedMs?: number;
   /** Ids of the exhibits on screen, in order (plan exhibits, the scratch
    * board's id never, and made slides). */
   shown: string[];
@@ -194,6 +198,7 @@ export type LiveClassPatch = Partial<
     | "checks"
     | "shown"
     | "made"
+    | "elapsedMs"
   >
 >;
 

@@ -659,6 +659,7 @@ export function validLiveRecord(
     replaces,
     reteach,
     made,
+    elapsedMs,
   } = value;
   if (
     !str(key, LIMITS.key, 1) ||
@@ -761,6 +762,8 @@ export function validLiveRecord(
     ...(reteach === true ? { reteach: true } : {}),
     covered: cleanCovered,
     checks: cleanChecks,
+    // Like a time in the log; anything else is dropped, not the row.
+    ...(clock(elapsedMs) ? { elapsedMs } : {}),
     shown: cleanShown,
     log: cleanLog,
     ...(cleanMade?.length ? { made: cleanMade } : {}),
@@ -781,6 +784,7 @@ const PATCHABLE: ReadonlySet<string> = new Set<keyof LiveClassPatch>([
   "checks",
   "shown",
   "made",
+  "elapsedMs",
 ]);
 
 /** A plan check that trusts the plan as stored: for a checkpoint, which

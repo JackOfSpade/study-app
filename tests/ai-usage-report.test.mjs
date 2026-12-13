@@ -177,3 +177,25 @@ test("an even count reports the true median as p50", () => {
   assert.equal(group.p50DurationMs, 250);
   assert.equal(group.p95DurationMs, 400);
 });
+
+test("a listening session that ended normally is not a failure", () => {
+  const listen = (outcome) =>
+    row({
+      operation: "voice-listen",
+      alias: null,
+      effort: null,
+      model: "scribe_v2_realtime",
+      attempt: 0,
+      outcome,
+    });
+  const ended = ["closed", "idle", "replaced", "shutdown"];
+  const [group] = summarizeUsage([...ended, "upstream"].map(listen)).summary;
+  assert.equal(group.calls, 5);
+  assert.equal(group.firstTryAcceptRate, 4 / 5);
+  assert.deepEqual(group.failures, { upstream: 1 });
+  // The words mean that only for a listening session.
+  const [other] = summarizeUsage([
+    row({ attempt: 0, outcome: "closed" }),
+  ]).summary;
+  assert.deepEqual(other.failures, { closed: 1 });
+});

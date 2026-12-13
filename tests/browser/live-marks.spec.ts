@@ -492,8 +492,11 @@ test("the tutor's marks land on what they point at, survive a resize and are dra
   await startSampling(page);
   await startClass(page);
 
-  // The tutor was briefed to draw.
-  await expect(page.locator(".live-caption")).toContainText(SHOWN);
+  // The tutor was briefed to draw. Its first words follow the line that asked
+  // the learner to wait while the class was prepared.
+  await expect(page.locator(".live-caption")).toContainText(SHOWN, {
+    timeout: 30_000,
+  });
   expect(live.opens[0].instructions).toContain("\nDRAWING\n");
 
   // Each mark appears when its sentence is said: none before, four after.

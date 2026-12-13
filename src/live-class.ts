@@ -6,10 +6,12 @@
  * at the moment the voice reaches them, and keeps the record that a replay
  * walks later.
  *
- * It keeps books and writes no teaching words: every sentence the learner
- * hears is the tutor's, and what the tutor is told (a note) is assembled by
- * scripts/lib/live-tutor.mjs from the facts gathered here. Like the scripted
- * class, nothing here reads or writes the learner's record.
+ * It keeps books and writes no teaching words: every teaching sentence the
+ * learner hears is the tutor's, and what the tutor is told (a note) is
+ * assembled by scripts/lib/live-tutor.mjs from the facts gathered here. The
+ * one exception is the fixed waiting lines (src/live-waiting.ts), said while
+ * there is nothing else to say. Like the scripted class, nothing here reads
+ * or writes the learner's record.
  *
  * The states, as the view names them:
  *   preparing → connecting → thinking ⇄ teaching ⇄ listening / check
@@ -78,7 +80,6 @@ import { MAX_WORK_ON, verdictWords } from "./classroom-finish";
 import type { Mic } from "./classroom-mic";
 import { createLiveListen } from "./live-listen";
 import type { LiveListen } from "./live-listen";
-import { prepSteps } from "./classroom-progress";
 import type { ClassroomStore } from "./classroom-store";
 import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, NoteRecord, Rating } from "./classroom-types";
@@ -125,11 +126,7 @@ import {
   previousOfPlan,
   storedPlan,
 } from "./live-prepare";
-import type {
-  LivePrepareHost,
-  PrepareStep,
-  PreviousLiveClass,
-} from "./live-prepare";
+import type { LivePrepareHost, PreviousLiveClass } from "./live-prepare";
 import {
   MAX_LECTURES,
   isLastLecture,
@@ -149,7 +146,14 @@ import type {
   LiveMadeSlide,
   LiveSlideState,
 } from "./live-types";
-import { LIVE_NEXT_CLASS_WAIT, mountLiveView } from "./live-view";
+import {
+  LIVE_CHECK_IN_LINES,
+  LIVE_CHECK_IN_MS,
+  LIVE_PREPARING_LINES,
+  LIVE_RESTART_LINE,
+  pickLine,
+} from "./live-waiting";
+import { mountLiveView } from "./live-view";
 import type {
   LiveView,
   LiveViewCallbacks,
@@ -661,22 +665,21 @@ interface Books {
   /** The scratch board, once the tutor has drawn on it. Replaced likewise. */
   scratch: Scratch | undefined;
   /** The slides being made, in the order they were asked for: each one's
-   * id, what it was asked to show, the class clock when it was asked for,
-   * the lines its writer has streamed and, while an earlier one is still
-   * being made, `queued`. Only the first is ever being made; the rest wait
-   * their turn. Replaced, never changed in place. */
+   * id, what it was asked to show, the class clock when it was asked for
+   * and, while an earlier one is still being made, `queued`. Only the first
+   * is ever being made; the rest wait their turn. Replaced, never changed in
+   * place. */
   making: Making[];
   /** The slides that are made and that the tutor has not put up yet: each
    * one's card says so until it does (or it is taken away). Replaced, never
    * changed in place. */
-  pending: { id: string; lines: string[] }[];
+  pending: { id: string }[];
 }
 
 interface Making {
   id: string;
   about: string;
   since: number;
-  lines: string[];
   queued?: boolean;
 }
 
@@ -722,6 +725,9 @@ interface Sentence {
   abandoned?: boolean;
   /** A brief acknowledgement written by the opener, not the tutor. */
   opener?: boolean;
+  /** A waiting line (src/live-waiting.ts): said and captioned, and nothing
+   * more. It is not teaching, not logged and not part of what was heard. */
+  filler?: boolean;
   /** Its line in the record, once the voice has started on it. */
   entry?: LiveLogEntry;
   /** A replay: the log entry it speaks. */
@@ -804,9 +810,6 @@ export function createLiveClass(host: LiveClassHost) {
   let view: LiveView | undefined;
   let phase: LiveViewPhase = "preparing";
   let errorText: string | undefined;
-  let planLines: string[] = [];
-  let stepLine: string | undefined;
-  let phaseSince = 0;
   let uiTimer: number | undefined;
   /** What Retry does on the failed screen. */
   let retry: (() => void) | undefined;
@@ -815,6 +818,35 @@ export function createLiveClass(host: LiveClassHost) {
   let voiceAvailable = false;
   let ownedVoice: VoiceClient | undefined;
   let classVoiceId: string | undefined;
+  /** The voice the player speaks with; absent for a silent one. */
+  let playerVoice: string | undefined;
+  /** A clip could not be had or played, and nothing has sounded since. */
+  let voiceFailed = false;
+  /** The player's failure count as last seen, and the sentence it was on
+   * when it rose: a later one that sounds means the voice is back. */
+  let voiceFailures = 0;
+  let voiceFailedAt = -1;
+  let voiceFailureLogged = false;
+  let voiceErrorCode: string | undefined;
+
+  // Waiting --------------------------------------------------------------------
+  /** The waiting line on screen, and whether it has been reached. */
+  let waitLine: string | undefined;
+  let waitLineSaid = false;
+  /** The preparation the waiting lines cover: the voice drawn for it (and
+   * for the class it writes), and whether there is a player to say them. */
+  let waitRun:
+    | {
+        seq: number;
+        drawn: Promise<{ voiceId: string } | undefined>;
+        abort: AbortController;
+        ready: boolean;
+      }
+    | undefined;
+  let checkInTimer: number | undefined;
+  /** What a preparation's waiting lines said, told to the tutor in each note
+   * until it has answered one. */
+  let waited: string[] = [];
   /** The seed of the class's drawing hand: kept on the record, so a mark is
    * drawn the same way when the class is watched again. */
   let handSeed: string | undefined;
@@ -882,10 +914,8 @@ export function createLiveClass(host: LiveClassHost) {
    * the updated profile. Outlives `release()`: closing the class and opening
    * the topic again still waits for it. An entry goes once it settles. */
   const profileRefreshes = new Map<string, Promise<unknown>>();
-  /** "Continue to class N" was pressed and is waiting for that update. */
-  let waitingNext = false;
-  /** Which press of "Continue to class N" `waitingNext` belongs to. */
-  let waitingRun = 0;
+  /** "Continue to class N" was pressed and the next class is being opened. */
+  let goingOn = false;
   /** The topic's classes could not be read on opening: nothing may be
    * written for it (no new class, no slide class) until a retry reads them. */
   let unread = false;
@@ -994,6 +1024,8 @@ export function createLiveClass(host: LiveClassHost) {
   let noEndings = 0;
   let clockBase = 0;
   let clockFrom: number | undefined;
+  /** The clock has run since it was last saved. */
+  let clockUnsaved = false;
   let replay: Replay | undefined;
 
   // Slides made during the class ---------------------------------------------
@@ -1037,6 +1069,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (clockFrom === undefined) clockFrom = now();
   }
   function clockHalt() {
+    if (clockFrom !== undefined) clockUnsaved = true;
     clockBase = clock();
     clockFrom = undefined;
   }
@@ -1088,59 +1121,50 @@ export function createLiveClass(host: LiveClassHost) {
     };
   }
 
-  /** The cards of the slides being made (and waiting their turn), made and
-   * not up yet, or that could not be made, each in the place its slide will
-   * take. While a check is open each live card says its slide is shown only
-   * once the check is answered. */
+  /** The places of the slides on their way: one for the slide being made
+   * (those waiting their turn have none of their own), one for each made and
+   * not up yet, and one for each that could not be made. While a check is
+   * open each live one says its slide is shown only once the check is
+   * answered. */
   function slideCards(): LiveViewExhibit[] {
-    const at = replay ? replay.position : clock();
     const afterCheck = !replay && !!books.openCheck;
     const card = (
       id: string,
-      making: NonNullable<LiveViewExhibit["making"]>,
+      state: NonNullable<LiveViewExhibit["making"]>["state"],
     ): LiveViewExhibit => ({
       id,
       block: { kind: "prose", text: "" } as unknown as LiveViewExhibit["block"],
       making: {
-        ...making,
+        state,
         ...(replay ? { recorded: true } : {}),
-        ...(afterCheck && making.state !== "failed"
-          ? { afterCheck: true }
-          : {}),
+        ...(afterCheck && state !== "failed" ? { afterCheck: true } : {}),
       },
     });
     const cards: LiveViewExhibit[] = [];
     const carded = new Set<string>();
-    for (const one of books.making) {
-      carded.add(one.id);
-      cards.push(
-        card(one.id, {
-          state: one.queued && !replay ? "queued" : "making",
-          lines: one.queued ? [] : one.lines,
-          elapsedMs: Math.max(0, at - one.since),
-        }),
-      );
+    const making = books.making[0];
+    if (making) {
+      carded.add(making.id);
+      cards.push(card(making.id, "making"));
     }
     for (const one of books.pending)
       if (!books.shown.includes(one.id) && !carded.has(one.id)) {
         carded.add(one.id);
-        cards.push(
-          card(one.id, { state: "ready", lines: one.lines, elapsedMs: 0 }),
-        );
+        cards.push(card(one.id, "ready"));
       }
     if (!replay)
       for (const failed of failedCards)
         if (!books.shown.includes(failed.id) && !carded.has(failed.id)) {
           carded.add(failed.id);
-          cards.push(
-            card(failed.id, { state: "failed", lines: [], elapsedMs: 0 }),
-          );
+          cards.push(card(failed.id, "failed"));
         }
     return cards;
   }
 
   function viewState(): LiveViewState {
     let caption: LiveViewState["caption"];
+    /** The caption is a waiting line, not the tutor teaching. */
+    let waiting = false;
     if (speaking?.text.trim() && player) {
       const said = player.spokenSoFar().length;
       const before = speaking.before + (speaking.before ? 1 : 0);
@@ -1148,8 +1172,17 @@ export function createLiveClass(host: LiveClassHost) {
         text: speaking.text,
         heardChars: Math.max(0, Math.min(speaking.text.length, said - before)),
       };
+      waiting = !!speaking.filler;
+    } else if (
+      waitLine &&
+      (phase === "preparing" || phase === "connecting" || phase === "thinking")
+    ) {
+      caption = {
+        text: waitLine,
+        heardChars: waitLineSaid ? waitLine.length : 0,
+      };
+      waiting = true;
     }
-    const lines = stepLine ? [...planLines, stepLine] : planLines;
     return {
       phase,
       title:
@@ -1158,7 +1191,6 @@ export function createLiveClass(host: LiveClassHost) {
         (phase === "preparing" && lecture >= 2 && topic
           ? `${topic.name}, class ${lecture}`
           : (record?.title ?? topic?.name ?? "")),
-      ...(phase === "preparing" ? { progress: { lines } } : {}),
       shown: [
         ...books.shown.flatMap((id) => exhibitView(id) ?? []),
         // A slide being made takes the place it will have when it is up.
@@ -1179,19 +1211,20 @@ export function createLiveClass(host: LiveClassHost) {
       ...(books.marks.list.length ? { marks: books.marks.list } : {}),
       ...(handSeed !== undefined ? { hand: handSeed } : {}),
       ...(caption ? { caption } : {}),
+      ...(waiting ? { waiting } : {}),
       ...(partial ? { hearing: partial } : {}),
       ...(hint && !replay ? { hint } : {}),
       transcript: books.transcript,
       ...(books.panel ? { check: books.panel } : {}),
       covered: books.covered.length,
       points: plan?.points.length ?? 0,
-      elapsedMs: replay
-        ? replay.position
-        : phase === "preparing"
-          ? now() - phaseSince
-          : clock(),
+      elapsedMs: replay ? replay.position : clock(),
       minutes: plan?.minutes ?? 0,
-      voice: { on: voiceOn && voiceAvailable, available: voiceAvailable },
+      voice: {
+        on: voiceOn && voiceAvailable,
+        available: voiceAvailable,
+        ...(voiceFailed ? { failed: true } : {}),
+      },
       mic: {
         muted: micMuted,
         available: !!mic && micState !== "unavailable",
@@ -1242,12 +1275,7 @@ export function createLiveClass(host: LiveClassHost) {
   > {
     if (earlierLecture) return {};
     if (moreToCome())
-      return host.canPrepare?.() !== false
-        ? {
-            nextClass: lecture + 1,
-            ...(waitingNext ? { nextClassWaiting: true } : {}),
-          }
-        : {};
+      return host.canPrepare?.() !== false ? { nextClass: lecture + 1 } : {};
     return host.takeQuestion ? { canTakeQuestion: true } : {};
   }
 
@@ -1256,8 +1284,7 @@ export function createLiveClass(host: LiveClassHost) {
     // A second preparation started over the first would pay for two plans;
     // an earlier lecture watched again is not the one to rewrite.
     if (regenerate)
-      regenerate.disabled =
-        phase === "preparing" || earlierLecture || waitingNext;
+      regenerate.disabled = phase === "preparing" || earlierLecture || goingOn;
     try {
       view.render(viewState());
     } catch (error) {
@@ -1269,6 +1296,7 @@ export function createLiveClass(host: LiveClassHost) {
     uiTimer = undefined;
     if (!topic || !TICKING.has(phase)) return;
     uiTimer = setTimer(tick, UI_TICK_MS);
+    if (player) soundBack(player.state());
     render();
   }
 
@@ -1283,7 +1311,12 @@ export function createLiveClass(host: LiveClassHost) {
   }
 
   function setPhase(next: LiveViewPhase, error?: string) {
-    if (phase !== next) phaseSince = now();
+    // A waiting line has nothing left to cover once the class stops for
+    // something else.
+    if (next === "failed" || next === "replaced" || next === "finished")
+      endWaiting();
+    else if (next === "listening" || next === "check" || next === "paused")
+      waitLine = undefined;
     phase = next;
     errorText = error;
     if (uiTimer === undefined && TICKING.has(next))
@@ -1295,7 +1328,11 @@ export function createLiveClass(host: LiveClassHost) {
   /** The phase the class is in when nothing else decides it. */
   function settledPhase(): LiveViewPhase {
     if (waiting) return books.openCheck ? "check" : "listening";
-    return player && player.state().phase !== "idle" ? "teaching" : "thinking";
+    if (!player) return "thinking";
+    const { phase: voice, queued } = player.state();
+    return voice !== "idle" && !(speaking?.filler && !queued)
+      ? "teaching"
+      : "thinking";
   }
 
   // -----------------------------------------------------------------------
@@ -1353,6 +1390,7 @@ export function createLiveClass(host: LiveClassHost) {
       covered: [...books.covered],
       checks: { ...books.checks },
       shown: [...books.shown],
+      elapsedMs: clock(),
       ...extra,
     };
   }
@@ -1361,7 +1399,10 @@ export function createLiveClass(host: LiveClassHost) {
   function checkpoint(extra: LiveClassPatch = {}): Promise<void> {
     const rec = record;
     if (!rec || replay) return saving;
-    if (!unsaved.length && !dirty && !Object.keys(extra).length) return saving;
+    // The time spent is part of the class even when nothing was said in it.
+    const timed = clockFrom !== undefined || clockUnsaved;
+    if (!unsaved.length && !dirty && !timed && !Object.keys(extra).length)
+      return saving;
     // The line being said is saved once the voice has left it, and so is
     // anything said after it began.
     const open = speaking?.entry ? unsaved.indexOf(speaking.entry) : -1;
@@ -1369,6 +1410,7 @@ export function createLiveClass(host: LiveClassHost) {
     const change = patch(extra);
     unsaved = open < 0 ? [] : unsaved.slice(open);
     dirty = false;
+    clockUnsaved = false;
     sinceCheckpoint = 0;
     record = { ...rec, ...change, log };
     saving = saving
@@ -1780,7 +1822,6 @@ export function createLiveClass(host: LiveClassHost) {
               id: reading.id,
               about: reading.ask,
               since: clock(),
-              lines: [],
               ...(to.making.length ? { queued: true } : {}),
             },
           ];
@@ -1942,7 +1983,7 @@ export function createLiveClass(host: LiveClassHost) {
     // kept with the point it serves, so a class picked up again knows it.
     else if (reading.kind === "slide")
       attrs.for = startSlide(reading, sentence.turn);
-    else if (reading.kind === "slide-cancel") stopSlide(reading.id, "tutor");
+    else if (reading.kind === "slide-cancel") stopSlide(reading.id);
     else {
       const slideShown =
         reading.kind === "show" &&
@@ -2025,10 +2066,7 @@ export function createLiveClass(host: LiveClassHost) {
     const notMaking = () =>
       (to.making = to.making.filter((one) => one.id !== id));
     const waiting = () =>
-      (to.pending = [
-        ...to.pending.filter((p) => p.id !== id),
-        { id, lines: [] },
-      ]);
+      (to.pending = [...to.pending.filter((p) => p.id !== id), { id }]);
     switch (step.state) {
       case "making":
         // A class picked up again whose slide was finished and kept, but
@@ -2042,12 +2080,7 @@ export function createLiveClass(host: LiveClassHost) {
         notMaking();
         to.making = [
           ...to.making,
-          {
-            id,
-            about: made.get(id)?.about ?? "",
-            since: entry.t,
-            lines: [],
-          },
+          { id, about: made.get(id)?.about ?? "", since: entry.t },
         ];
         break;
       case "ready":
@@ -2234,7 +2267,6 @@ export function createLiveClass(host: LiveClassHost) {
         id: job.id,
         about: reading.ask,
         since: job.since,
-        lines: [],
         ...(queued ? { queued: true } : {}),
       },
     ];
@@ -2264,7 +2296,7 @@ export function createLiveClass(host: LiveClassHost) {
     job.startedAt = now();
     books.making = books.making.map((one) =>
       one.id === job.id && one.queued
-        ? { id: one.id, about: one.about, since: one.since, lines: one.lines }
+        ? { id: one.id, about: one.about, since: one.since }
         : one,
     );
     // One that waited its turn says how long it waited.
@@ -2334,14 +2366,6 @@ export function createLiveClass(host: LiveClassHost) {
         {
           signal: job.abort.signal,
           now: clock,
-          onLine: (lines) => {
-            if (!slideJobs.includes(job)) return;
-            if (!books.making.some((one) => one.id === job.id)) return;
-            books.making = books.making.map((one) =>
-              one.id === job.id ? { ...one, lines: lines.slice(-8) } : one,
-            );
-            render();
-          },
         },
       ).then((slide) => void slideReady(job, slide, mine), failed);
     } catch (error) {
@@ -2384,11 +2408,10 @@ export function createLiveClass(host: LiveClassHost) {
     slideJobs = slideJobs.filter((one) => one !== job);
     made.set(slide.id, slide);
     readyExhibits.add(slide.id);
-    const lines = books.making.find((one) => one.id === slide.id)?.lines ?? [];
     books.making = books.making.filter((one) => one.id !== slide.id);
     books.pending = [
       ...books.pending.filter((p) => p.id !== slide.id),
-      { id: slide.id, lines },
+      { id: slide.id },
     ];
     slideStep(slide.id, "ready");
     slideNews.ready.push(slide.id);
@@ -2404,16 +2427,19 @@ export function createLiveClass(host: LiveClassHost) {
     render();
   }
 
-  /** A slide ended unmade: written down, the tutor told, and the card says
-   * so for a few seconds; the next slide asked for is started. `by` "class"
-   * (the class itself is going) shows no card; `by` "tutor" (its own
-   * `<hide>` while it was being made or waiting) shows no card and tells
-   * the tutor nothing: it chose to drop it. */
+  /** A slide ended unmade: written down, the tutor told, and, when it could
+   * not be made, its place says so for a few seconds; the next slide asked
+   * for is started. A slide somebody stopped (`STOPPED`: the learner's Stop
+   * or Pause) just goes: nothing failed. `by` "class" (the class itself is
+   * going) shows nothing; `by` "tutor" (its own `<hide>` while it was being
+   * made or waiting) shows nothing and tells the tutor nothing: it chose to
+   * drop it. `settle` false: the caller tells the waiting tutor itself. */
   function endSlide(
     job: SlideJob,
     code: LiveSlideCode,
     by: "learner" | "class" | "tutor" = "learner",
     next = true,
+    settle = true,
   ) {
     slideJobs = slideJobs.filter((one) => one !== job);
     books.making = books.making.filter((one) => one.id !== job.id);
@@ -2432,38 +2458,44 @@ export function createLiveClass(host: LiveClassHost) {
     // the card away at once.
     if (by === "class") return;
     if (by === "tutor") return render();
-    const mine = seq;
-    const card = {
-      id: job.id,
-      timer: setTimer(() => {
-        if (mine !== seq) return;
-        failedCards = failedCards.filter((one) => one !== card);
-        render();
-      }, LIVE_SLIDE_FAILED_MS),
-    };
-    failedCards = [...failedCards.filter((one) => one.id !== job.id), card];
-    slideSettled(job.id);
+    if (code !== "STOPPED") {
+      const mine = seq;
+      const card = {
+        id: job.id,
+        timer: setTimer(() => {
+          if (mine !== seq) return;
+          failedCards = failedCards.filter((one) => one !== card);
+          render();
+        }, LIVE_SLIDE_FAILED_MS),
+      };
+      failedCards = [...failedCards.filter((one) => one.id !== job.id), card];
+    }
+    if (settle) slideSettled(job.id);
     render();
   }
 
-  /** Stops slide `id`, being made or waiting its turn: by the learner (its
-   * card's Stop) or by the tutor (its `<hide>`). */
-  function stopSlide(id: string, by: "learner" | "tutor") {
+  /** Stops slide `id`, being made or waiting its turn, for the tutor (its
+   * `<hide>`). */
+  function stopSlide(id: string) {
     const job = slideJobs.find((one) => one.id === id);
     if (!job) return;
     job.abort.abort();
-    endSlide(job, "STOPPED", by);
+    endSlide(job, "STOPPED", "tutor");
   }
 
-  /** Stops every slide being made or waiting: the learner paused the class
-   * (`learner`), or the class itself is going (`class`). */
+  /** Stops every slide being made or waiting: the learner pressed Stop or
+   * paused the class (`learner`), or the class itself is going (`class`). */
   function stopSlides(by: "learner" | "class") {
     const jobs = slideJobs;
     slideJobs = [];
+    const stopped = new Set(jobs.map((job) => job.id));
+    books.making = books.making.filter((one) => !stopped.has(one.id));
     for (const job of jobs) {
       job.abort.abort();
-      endSlide(job, "STOPPED", by, false);
+      endSlide(job, "STOPPED", by, false, false);
     }
+    // Only now is the tutor told, so one note says all of them.
+    if (by === "learner") for (const job of jobs) slideSettled(job.id);
   }
 
   function clearFailedCards() {
@@ -2551,12 +2583,37 @@ export function createLiveClass(host: LiveClassHost) {
     if (heard) openerSaid = heard;
   }
 
+  /** A sentence after the one that failed is sounding: the voice is back. */
+  function soundBack(state: LivePlayerState) {
+    if (
+      !voiceFailed ||
+      state.phase !== "speaking" ||
+      state.silent ||
+      !(state.time > 0) ||
+      (state.sentence ?? -1) <= voiceFailedAt
+    )
+      return;
+    voiceFailed = false;
+  }
+
   function onPlayerState(state: LivePlayerState) {
     if (!topic) return;
     if (speaking && state.sentence !== speaking.index) commitSpeaking();
     mic?.setPlaying(
       state.phase === "speaking" && !state.silent && voiceOn && voiceAvailable,
     );
+    if (state.failures > voiceFailures) {
+      // A clip could not be had or played: the class goes on in captions,
+      // and the screen says so.
+      voiceFailures = state.failures;
+      voiceFailedAt = state.sentence ?? voiceFailedAt;
+      voiceFailed = true;
+      if (!voiceFailureLogged) {
+        voiceFailureLogged = true;
+        host.log("live-voice-failed", { code: voiceErrorCode ?? "PLAYBACK" });
+      }
+      render();
+    } else soundBack(state);
   }
 
   function onSentenceStart(at: number) {
@@ -2569,6 +2626,14 @@ export function createLiveClass(host: LiveClassHost) {
       index: at,
       before: player.spokenSoFar().length,
     };
+    if (sentence.filler) {
+      // Not teaching: no line in the record, nothing in the conversation,
+      // and the class stays in the phase it is in.
+      sentences.set(at, sentence);
+      waitLineSaid = true;
+      render();
+      return;
+    }
     if (replay) {
       const entry = replay.entries[sentence.replayAt ?? -1];
       if (entry) {
@@ -2598,8 +2663,11 @@ export function createLiveClass(host: LiveClassHost) {
         ms: Math.round(now() - turn.sentAt),
       });
     }
+    // It is answering: it has been told what the learner heard before.
+    if (!sentence.opener) waited = [];
     // The tutor has the floor: what was being heard is no longer shown.
     partial = "";
+    if (sentence.text.trim()) waitLine = undefined;
     if (waiting) stopWaiting();
     if (!paused && phase !== "teaching" && sentence.text.trim())
       setPhase("teaching");
@@ -2613,23 +2681,35 @@ export function createLiveClass(host: LiveClassHost) {
 
   function onCut(at: number, heardChars: number) {
     const sentence = sentences.get(at);
+    if (sentence?.filler) return;
     if (sentence?.entry) sentence.entry.cut = heardChars;
     const last = books.transcript[books.transcript.length - 1];
     if (!replay && last?.role === "tutor") last.cut = true;
   }
 
-  function makePlayer() {
+  /** `silent`: the sentences run on the clock, with no voice. */
+  function makePlayer(silent = false) {
     player?.destroy();
     sentences.clear();
     speaking = undefined;
+    voiceFailed = false;
+    voiceFailures = 0;
+    voiceFailedAt = -1;
+    voiceErrorCode = undefined;
     const voice = host.voice ?? ownedVoice;
     const voiceId = classVoiceId;
+    playerVoice = silent ? undefined : voiceId;
     player = (host.createPlayer ?? createLivePlayer<ReplyTag>)({
-      ...(voiceAvailable && voice
+      ...(voiceAvailable && voice && !silent
         ? {
             speak: async (text: string, signal: AbortSignal) => {
-              const clip = await voice.speak(text, signal, voiceId);
-              return { url: clip.url, alignment: clip.alignment };
+              try {
+                const clip = await voice.speak(text, signal, voiceId);
+                return { url: clip.url, alignment: clip.alignment };
+              } catch (error) {
+                if (!signal.aborted) voiceErrorCode = codeOf(error);
+                throw error;
+              }
             },
           }
         : {}),
@@ -2648,7 +2728,7 @@ export function createLiveClass(host: LiveClassHost) {
   }
 
   function enqueue(
-    said: Pick<Sentence, "turn" | "text" | "replayAt" | "opener">,
+    said: Pick<Sentence, "turn" | "text" | "replayAt" | "opener" | "filler">,
     tags: readonly ReplyTag[],
   ) {
     if (!player) return;
@@ -2657,6 +2737,104 @@ export function createLiveClass(host: LiveClassHost) {
     const at = player.enqueue({ text: sentence.text, tags });
     enqueuing = undefined;
     if (at >= 0 && !sentences.has(at)) sentences.set(at, sentence);
+  }
+
+  // -----------------------------------------------------------------------
+  // Waiting lines
+  // -----------------------------------------------------------------------
+
+  /** Says a waiting line through the class's own queue, as a reply of its
+   * own: what was heard of the tutor never includes it, and the tutor's next
+   * words queue behind it. */
+  function sayWaiting(text: string) {
+    waitLine = text;
+    waitLineSaid = false;
+    enqueue({ turn: 0, text, filler: true }, []);
+    player?.endOfReply();
+    render();
+  }
+
+  /** The tutor covers a preparation: one line now (on screen at once, spoken
+   * as soon as a voice is drawn), and one more only if it runs long. Answers
+   * the voice drawn, which the class being written then keeps. With no voice
+   * the lines run silently: never one voice and then another. */
+  function beginWaiting(
+    mine: number,
+    avoid: (string | undefined)[],
+  ): Promise<{ voiceId: string } | undefined> {
+    if (waitRun?.seq === mine) return waitRun.drawn;
+    endWaiting();
+    const abort = new AbortController();
+    const line = pickLine(LIVE_PREPARING_LINES);
+    waitLine = line;
+    waitLineSaid = false;
+    waited = [line];
+    const run = {
+      seq: mine,
+      drawn: drawVoice(avoid, abort.signal),
+      abort,
+      ready: false,
+    };
+    waitRun = run;
+    void run.drawn.then((voiced) => {
+      if (waitRun !== run || mine !== seq || phase !== "preparing") return;
+      classVoiceId = voiced?.voiceId;
+      makePlayer(!classVoiceId);
+      run.ready = true;
+      if (waitLine) sayWaiting(waitLine);
+    });
+    checkInTimer = setTimer(() => {
+      checkInTimer = undefined;
+      if (waitRun !== run || mine !== seq || phase !== "preparing") return;
+      const more = pickLine(LIVE_CHECK_IN_LINES);
+      waited.push(more);
+      if (run.ready) return sayWaiting(more);
+      waitLine = more;
+      render();
+    }, LIVE_CHECK_IN_MS);
+    render();
+    return run.drawn;
+  }
+
+  /** The preparation is over: nothing more is added to its lines. */
+  function settleWaiting() {
+    if (checkInTimer !== undefined) clearTimer(checkInTimer);
+    checkInTimer = undefined;
+    waitRun = undefined;
+  }
+
+  /** Whether the player holds anything besides waiting lines: the sentence it
+   * is on, loading or being said, or one queued behind it. */
+  function holdsTeaching({ phase: voice, sentence }: LivePlayerState) {
+    return (
+      voice !== "idle" &&
+      sentence !== undefined &&
+      [...sentences].some(
+        ([at, one]) =>
+          !one.filler && (at === sentence || (at > sentence && !one.abandoned)),
+      )
+    );
+  }
+
+  /** There is nothing left to wait for (cancelled, failed, closed): a
+   * waiting line still being said, or about to be, stops at once. */
+  function endWaiting() {
+    const run = waitRun;
+    settleWaiting();
+    run?.abort.abort();
+    waitLine = undefined;
+    const state = player?.state();
+    if (
+      player &&
+      (run ||
+        speaking?.filler ||
+        (state!.phase !== "idle" && !holdsTeaching(state!)))
+    ) {
+      player.destroy();
+      player = undefined;
+      speaking = undefined;
+      sentences.clear();
+    }
   }
 
   // -----------------------------------------------------------------------
@@ -2701,6 +2879,7 @@ export function createLiveClass(host: LiveClassHost) {
       ...(said.length ? { problems: said } : {}),
       // Told once: the tutor knows what the learner heard before its reply.
       ...(openerSaid ? { openerSaid } : {}),
+      ...(waited.length ? { waited: waited.join(" ") } : {}),
       ...slideParts(at),
       ...parts,
     };
@@ -2886,6 +3065,7 @@ export function createLiveClass(host: LiveClassHost) {
 
   function turnDone(turn: Turn, done: LiveTurnDone) {
     gen = undefined;
+    waited = [];
     lastContact = now();
     host.log("live-turn", {
       turn: turn.id,
@@ -3082,14 +3262,46 @@ export function createLiveClass(host: LiveClassHost) {
     return { heard, unheard };
   }
 
+  /** The same for waiting lines, which are not the tutor's teaching either.
+   * `current` is the one being said, when one is: it is a reply of its own,
+   * so nothing else has been heard. */
+  function withoutFiller(
+    stop: { heard: string; unheard: string },
+    current: string | undefined,
+  ) {
+    let { heard, unheard } = stop;
+    if (current !== undefined) {
+      heard = "";
+      // What is left of it comes first in what was not heard.
+      for (let i = 0; i < current.length; i++) {
+        const rest = current.slice(i).trim();
+        if (rest && unheard.startsWith(rest)) {
+          unheard = unheard.slice(rest.length).trim();
+          break;
+        }
+      }
+    }
+    // One said (or queued) among the tutor's own sentences, when a session
+    // was opened again while its words were still being said.
+    for (const sentence of sentences.values()) {
+      if (!sentence.filler || sentence.text === current) continue;
+      heard = heard.replace(sentence.text, "").trim();
+      unheard = unheard.replace(sentence.text, "").trim();
+    }
+    return { heard, unheard };
+  }
+
   /** Stops the tutor at the word and gives up the reply being written. What
    * was heard and what was not goes into the next note. */
   function takeFloor(by: string) {
     if (!player) return;
-    const busy = player.state().phase !== "idle";
+    const filling = speaking?.filler ? speaking.text : undefined;
+    // A waiting line with nothing behind it is not the tutor talking.
+    const busy = holdsTeaching(player.state());
+    waitLine = undefined;
     // Stopped while still paused, so the cut is where the pause left the
     // voice: a resumed voice would say the rest of its word first.
-    const stop = withoutOpener(player.stop());
+    const stop = withoutFiller(withoutOpener(player.stop()), filling);
     if (paused === "learner" || paused === "relay") player.resume();
     abandon();
     // The opener's turn goes with the tutor's.
@@ -3801,8 +4013,9 @@ export function createLiveClass(host: LiveClassHost) {
   // Failures
   // -----------------------------------------------------------------------
 
-  /** Ends everything that spends or listens; the screen is the caller's. */
-  function stopLive(closeSession: boolean) {
+  /** Ends everything that spends or listens; the screen is the caller's.
+   * `keepLine`: the waiting line being said is left to finish. */
+  function stopLive(closeSession: boolean, keepLine = false) {
     connAbort?.abort();
     connAbort = undefined;
     gen?.abort.abort();
@@ -3835,9 +4048,12 @@ export function createLiveClass(host: LiveClassHost) {
       void client.close(open.id).catch(() => undefined);
     // The opener goes wherever the class's own session goes.
     closeOpener();
-    if (player && player.state().phase !== "idle") player.stop();
-    abandon();
-    commitSpeaking();
+    if (!keepLine) {
+      endWaiting();
+      if (player && player.state().phase !== "idle") player.stop();
+      abandon();
+      commitSpeaking();
+    }
     // Nothing is told to a tutor that is gone: the next class starts clean.
     openerSaid = "";
     void checkpoint();
@@ -3950,7 +4166,11 @@ export function createLiveClass(host: LiveClassHost) {
     stopWaiting();
     restarting = true;
     pendingTurn = undefined;
-    setPhase("thinking");
+    // A class paused meanwhile stays paused: Resume carries it on.
+    if (!paused) {
+      sayWaiting(LIVE_RESTART_LINE);
+      setPhase("thinking");
+    }
     const mine = seq;
     const again: Turn = {
       ...turn,
@@ -4390,7 +4610,14 @@ export function createLiveClass(host: LiveClassHost) {
     const mine = seq;
     const old = session;
     session = undefined;
-    setPhase("connecting");
+    // As during a restart: what is asked for meanwhile waits for the session.
+    restarting = true;
+    pendingTurn = undefined;
+    if (!paused) {
+      // Once: a restart that ended here has already said it.
+      if (waitLine !== LIVE_RESTART_LINE) sayWaiting(LIVE_RESTART_LINE);
+      setPhase("connecting");
+    }
     try {
       await openSession(mine);
       if (mine !== seq) return;
@@ -4398,11 +4625,15 @@ export function createLiveClass(host: LiveClassHost) {
       restarts++;
       host.log("live-restart", { turn: turn.id, code: "LIVE_NO_SESSION" });
       if (beatTimer === undefined) beatTimer = setTimer(beat, LIVE_BEAT_MS);
-      setPhase("thinking");
-      turns.set(turn.id, turn);
-      startTurn(turn);
+      restarting = false;
+      const next = pendingTurn ?? turn;
+      pendingTurn = undefined;
+      if (!paused) setPhase("thinking");
+      turns.set(next.id, next);
+      startTurn(next);
     } catch (error) {
       if (mine !== seq) return;
+      restarting = false;
       const code = codeOf(error);
       if (code === LIVE_REPLACED) return replaced();
       fail(
@@ -4426,7 +4657,9 @@ export function createLiveClass(host: LiveClassHost) {
       setPhase("failed");
       return;
     }
-    stopLive(true);
+    // The class just prepared is still being covered by a waiting line.
+    const covered = waitRun?.seq === mine;
+    stopLive(true, covered);
     replay = undefined;
     record = rec;
     lecture = lectureOfKey(rec.key).n;
@@ -4528,9 +4761,22 @@ export function createLiveClass(host: LiveClassHost) {
     prefetch = undefined;
     waitAside = undefined;
     waitAsideSlide = undefined;
-    clockBase = rec.log.length ? rec.log[rec.log.length - 1].t : 0;
+    // The time as it was saved; a record from before that was kept goes by
+    // its last line.
+    clockBase = Math.max(
+      rec.elapsedMs ?? 0,
+      rec.log.length ? rec.log[rec.log.length - 1].t : 0,
+    );
     clockFrom = undefined;
-    makePlayer();
+    // The player that is saying the waiting line stays when its voice is the
+    // class's, so the line finishes and the tutor's words queue behind it.
+    const keep =
+      covered &&
+      !!player &&
+      playerVoice === classVoiceId &&
+      (classVoiceId !== undefined || !voiceAvailable);
+    if (covered) settleWaiting();
+    if (!keep) makePlayer();
     try {
       await openSession(mine);
     } catch (error) {
@@ -4561,28 +4807,18 @@ export function createLiveClass(host: LiveClassHost) {
     beatTimer = setTimer(beat, LIVE_BEAT_MS);
     clockRun();
     makeMic();
+    // A line may be sounding already: the microphone is told.
+    if (player) onPlayerState(player.state());
     phase = "thinking";
     void acquireMic();
     setPhase("thinking");
     // The first note opens the class; on a class picked up again the tutor
-    // has just read what was said and carries on from there.
+    // has just read what was said and carries on from there. Until the class
+    // has begun it is also told what the learner heard while it was made
+    // ready, a join that had to be tried again included.
+    if (log.some((entry) => entry.role === "tutor" && !entry.opener))
+      waited = [];
     send({ carryOn: true });
-  }
-
-  /** The line shown while the figures are drawn and the class is stored:
-   * the scripted class's own steps, so both say it the same way. */
-  function stepLabel(step: PrepareStep): string | undefined {
-    const none = { title: "", slides: [] };
-    const steps =
-      step.stage === "drawing"
-        ? prepSteps("drawing", none, {
-            total: step.total,
-            drawn: step.drawn,
-          })
-        : step.stage === "saving"
-          ? prepSteps("checking", none)
-          : [];
-    return steps.find((s) => s.state === "active")?.label;
   }
 
   /** The topic's lectures before lecture `n`, oldest first, as their
@@ -4646,12 +4882,10 @@ export function createLiveClass(host: LiveClassHost) {
     n: number,
     reteach = false,
   ) {
-    stopLive(true);
+    stopLive(true, waitRun?.seq === mine);
     replay = undefined;
     lecture = n;
     earlierLecture = false;
-    planLines = [];
-    stepLine = undefined;
     plan = undefined;
     index = undefined;
     books = emptyBooks();
@@ -4668,6 +4902,8 @@ export function createLiveClass(host: LiveClassHost) {
     cancelAsked = false;
     const started = now();
     setPhase("preparing");
+    // The tutor asks the learner to wait, in the voice the class will have.
+    const voice = early ? undefined : beginWaiting(mine, [avoidVoice]);
     try {
       await earlier;
       if (mine !== seq) return;
@@ -4696,19 +4932,9 @@ export function createLiveClass(host: LiveClassHost) {
         signal: abort.signal,
         resume: resumeHalf,
         newId,
-        onProgress: (lines) => {
-          if (mine !== seq) return;
-          planLines = lines;
-          render();
-        },
-        onStep: (step) => {
-          if (mine !== seq) return;
-          stepLine = stepLabel(step);
-          render();
-        },
         // Drawn while the plan is written: a new voice's first line is slow,
         // and the relay's warm-up of it is over by the time the class opens.
-        drawVoice: (signal) => drawVoice([avoidVoice], signal),
+        drawVoice: () => voice ?? Promise.resolve(undefined),
       });
       prepRun = run.then(
         () => undefined,
@@ -4772,6 +4998,9 @@ export function createLiveClass(host: LiveClassHost) {
 
   function cancel() {
     if (phase !== "preparing") return;
+    // The tutor stops at once.
+    endWaiting();
+    render();
     // Not yet preparing (the stored class is still being read): the run
     // stops at its next step instead.
     if (prepAbort) prepAbort.abort();
@@ -4786,8 +5015,8 @@ export function createLiveClass(host: LiveClassHost) {
     // One is already being written: a second would only be paid for twice.
     // An earlier lecture watched again is not rewritten.
     // Nothing is written while the topic's classes cannot be read.
-    // Nor while "Continue to class N" waits to write the next one.
-    if (!t || phase === "preparing" || earlierLecture || unread || waitingNext)
+    // Nor while "Continue to class N" is opening the next one.
+    if (!t || phase === "preparing" || earlierLecture || unread || goingOn)
       return;
     const mine = ++seq;
     const old = record;
@@ -4806,32 +5035,19 @@ export function createLiveClass(host: LiveClassHost) {
   }
 
   /** "Continue to class N" on a finished lecture with more to follow: the
-   * topic's next lecture is written now (never ahead) and opened. */
+   * topic's next lecture is written now (never ahead) and opened, as opening
+   * the topic again would (`open` waits for the profile update, the tutor
+   * asking the learner to wait). */
   async function nextClass() {
     const t = topic;
-    if (!t || phase !== "finished" || !moreToCome() || waitingNext) return;
+    if (!t || phase !== "finished" || !moreToCome() || goingOn) return;
     const mine = seq;
-    const run = ++waitingRun;
-    waitingNext = true;
-    render();
+    goingOn = true;
     // The next lecture is decided from the store: it must say this one is
-    // finished first. It is written from the profile as this lecture left
-    // it: the update is waited for, but never for long (a slow or failed
-    // update only means the next class is written from the profile before).
+    // finished first.
     await finishSaved.catch(() => undefined);
-    const key = topicKey(t);
-    const refresh = profileRefreshes.get(key);
-    if (refresh) await settledWithin(refresh, LIVE_PROFILE_WAIT_MS);
-    // Waited for once: `open` does not wait for it again.
-    if (refresh && profileRefreshes.get(key) === refresh)
-      profileRefreshes.delete(key);
-    // Whatever happened meanwhile, this press no longer waits: the button
-    // is never left saying the next class is being got ready.
-    if (run === waitingRun && waitingNext) {
-      waitingNext = false;
-      if (mine !== seq || topic !== t) render();
-    }
-    if (mine !== seq || topic !== t) return;
+    // Closed or replaced meanwhile: `release` has let the press go.
+    if (mine !== seq) return;
     await open(t, rating !== undefined ? { rating } : {});
   }
 
@@ -5014,8 +5230,10 @@ export function createLiveClass(host: LiveClassHost) {
       onMarkGone(key) {
         books.marks = dropMark(books.marks, key);
       },
-      onStopSlide: (id) => {
-        if (!replay) stopSlide(id, "learner");
+      // Those waiting their turn have no place of their own on screen: one
+      // Stop gives up every slide on its way.
+      onStopSlide: () => {
+        if (!replay) stopSlides("learner");
       },
       onPutAway: (id) => {
         if (replay || !live() || !made.has(id)) return;
@@ -5078,8 +5296,7 @@ export function createLiveClass(host: LiveClassHost) {
     earlierTitles = [];
     earlierLecture = false;
     finishSaved = Promise.resolve();
-    waitingNext = false;
-    waitingRun++;
+    goingOn = false;
     unread = false;
     afterLast = false;
     reteachLecture = undefined;
@@ -5099,6 +5316,12 @@ export function createLiveClass(host: LiveClassHost) {
     log = [];
     books = emptyBooks();
     handSeed = undefined;
+    clockBase = 0;
+    clockFrom = undefined;
+    clockUnsaved = false;
+    waited = [];
+    waitLine = undefined;
+    voiceFailed = false;
   }
 
   function close() {
@@ -5118,25 +5341,23 @@ export function createLiveClass(host: LiveClassHost) {
   }
 
   /** Waits, never for long, for the profile update of the topic's lecture
-   * that just ended, saying so in the preparing screen, before lecture `n`
-   * is written. False when the class was closed or replaced meanwhile. */
+   * that just ended, the tutor already asking the learner to wait, before
+   * lecture `n` is written. False when the class was closed or replaced
+   * meanwhile. */
   async function profileSettled(
     t: ClassroomTopic,
     mine: number,
     n: number,
+    avoidVoice: string | undefined,
   ): Promise<boolean> {
     const key = topicKey(t);
     const refresh = profileRefreshes.get(key);
     if (!refresh) return true;
     lecture = n;
-    planLines = [LIVE_NEXT_CLASS_WAIT];
-    render();
+    if (!cancelAsked) void beginWaiting(mine, [avoidVoice]);
     await settledWithin(refresh, LIVE_PROFILE_WAIT_MS);
     if (profileRefreshes.get(key) === refresh) profileRefreshes.delete(key);
-    if (mine !== seq) return false;
-    planLines = [];
-    render();
-    return true;
+    return mine === seq;
   }
 
   async function open(
@@ -5155,8 +5376,7 @@ export function createLiveClass(host: LiveClassHost) {
     restarts = 0;
     turnSeq = 0;
     lastTurn = 0;
-    planLines = [];
-    stepLine = undefined;
+    voiceFailureLogged = false;
     host.log("live-opened", { topic: topicKey(t), depth: t.depth });
     mount(t);
     // The page going away: what was said is saved and the session let go, so
@@ -5283,7 +5503,7 @@ export function createLiveClass(host: LiveClassHost) {
         // Written from the profile as the finished lecture left it: its
         // update may still be under way (the class was closed and opened
         // again at once), so it is waited for here too, never for long.
-        if (!(await profileSettled(t, mine, n + 1))) return;
+        if (!(await profileSettled(t, mine, n + 1, usable.voiceId))) return;
         await prepare(t, undefined, mine, true, usable.voiceId, n + 1);
         return;
       }
@@ -5344,6 +5564,9 @@ export function createLiveClass(host: LiveClassHost) {
           : (usable.voiceId ?? usable.key);
       log = [...usable.log];
       books = restoreBooks(usable);
+      // The finished screen says how long the class took.
+      clockBase = usable.elapsedMs ?? usable.log[usable.log.length - 1]?.t ?? 0;
+      clockFrom = undefined;
       if (!usable.log.length) return setPhase("finished");
       startReplay(0);
       return;

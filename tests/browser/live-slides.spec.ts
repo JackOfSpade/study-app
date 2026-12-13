@@ -1,4 +1,10 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Locator,
+  type Page,
+  type Route,
+} from "@playwright/test";
 import { DRAWN_SVG, PROGRESS_TEXT, planFixture } from "../class-plan-fixture";
 import { mockClaudeStudy, waitForStudyApp } from "./study-harness";
 
@@ -6,7 +12,7 @@ import { mockClaudeStudy, waitForStudyApp } from "./study-harness";
 // plan, the slide's writer (class-exhibit), its figure and every tutor turn
 // are scripted here, and the voice is off, so each sentence runs on the
 // class's silent clock. No Claude, no ElevenLabs. Screenshots go to
-// STUDY_SLIDES_SHOTS when it is set, for checking the card and the slide by
+// STUDY_SLIDES_SHOTS when it is set, for checking the placeholder and slide by
 // eye.
 
 interface Tag {
@@ -304,7 +310,20 @@ const shot = async (page: Page, name: string) => {
 
 const slide = (page: Page) => page.locator('.live-exhibit[data-exhibit="y1"]');
 
-test("the tutor has a slide made: the learner watches it being made, then it turns into the slide and can be put away", async ({
+const SKETCHING = "Your tutor is sketching this out…";
+
+/** The quiet place of a slide on its way. */
+async function expectPlaceholder(at: Locator) {
+  await expect(at.locator(".live-slide-line")).toHaveText(SKETCHING);
+  await expect(
+    at.getByRole("button", { name: "Stop making it" }),
+  ).toBeVisible();
+  for (const gone of [".generation-steps", ".generation-bar"])
+    await expect(at.locator(gone)).toHaveCount(0);
+  await expect(at).not.toContainText(/Elapsed|minute/);
+}
+
+test("the tutor has a slide made: a quiet placeholder holds its place, then it turns into the slide and can be put away", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -314,24 +333,12 @@ test("the tutor has a slide made: the learner watches it being made, then it tur
   await waitForStudyApp(page);
   await startClass(page);
 
-  // The tutor's brief offers slides, and the card appears when the voice
-  // reaches the ask, with the writer's lines and a clock.
+  // The tutor's brief offers slides, and the placeholder appears when the
+  // voice reaches the ask: one line and Stop, no bar, steps or clock.
   await expect(slide(page)).toBeVisible({ timeout: 30_000 });
   expect(live.opens[0].instructions).toContain("\nSLIDES\n");
-  await expect(slide(page).locator(".live-exhibit-title")).toHaveText(
-    "Making a new slide for you",
-  );
-  const steps = slide(page).locator(".generation-steps li");
-  await expect(steps.filter({ hasText: "Drawing the figure" })).toHaveCount(1);
-  await expect(steps.filter({ hasText: "Reading your question" })).toHaveClass(
-    "done",
-  );
-  await expect(slide(page).locator(".generation-elapsed")).toContainText(
-    "Elapsed 0:",
-  );
-  await expect(
-    slide(page).getByRole("button", { name: "Stop making it" }),
-  ).toBeVisible();
+  await expectPlaceholder(slide(page));
+  await expect.poll(() => live.figureCalls.length).toBeGreaterThan(0);
   expect(live.exhibitCalls).toHaveLength(1);
   const asked = live.exhibitCalls[0].payload;
   expect(asked.id).toBe("y1");
@@ -410,31 +417,13 @@ test("two slides asked back to back are made one after the other, and both appea
   await waitForStudyApp(page);
   await startClass(page);
 
-  // Both cards are up at once: the first being made, the second waiting its
-  // turn, with its own clock and Stop. Only one writer has been asked.
+  // One placeholder for both: the second has none of its own while it waits
+  // its turn. Only one writer has been asked.
   await expect(slideOf(page, "y1")).toBeVisible({ timeout: 30_000 });
-  await expect(slideOf(page, "y2")).toBeVisible();
-  await expect(slideOf(page, "y1").locator(".live-exhibit-title")).toHaveText(
-    "Making a new slide for you",
-  );
-  await expect(slideOf(page, "y2").locator(".live-exhibit-title")).toHaveText(
-    "Another new slide is on its way",
-  );
-  await expect(slideOf(page, "y2")).toContainText(
-    "It will be made as soon as the slide before it is done.",
-  );
-  await expect(
-    slideOf(page, "y2").locator(".generation-elapsed"),
-  ).toContainText("Elapsed 0:");
-  await expect(
-    slideOf(page, "y2").getByRole("button", { name: "Stop making it" }),
-  ).toBeVisible();
-  // The waiting card has no bar (a still one would read as a part done);
-  // the slide being made has its moving one.
-  await expect(slideOf(page, "y2").locator(".generation-bar")).toHaveCount(0);
-  await expect(slideOf(page, "y1").locator(".generation-bar")).toHaveCount(1);
+  await expectPlaceholder(slideOf(page, "y1"));
+  await expect(slideOf(page, "y2")).toHaveCount(0);
   expect(live.exhibitCalls).toHaveLength(1);
-  await shot(page, "5-two-cards");
+  await shot(page, "5-two-slides");
   const words = (await page.locator(".live-stage").innerText()).toLowerCase();
   for (const jargon of ["exhibit", "generat", "y1", "y2", "model"])
     expect(words).not.toContain(jargon);
@@ -449,9 +438,7 @@ test("two slides asked back to back are made one after the other, and both appea
   expect(
     live.exhibitCalls[1].payload.onScreen.map((x: { id: string }) => x.id),
   ).toContain("y1");
-  await expect(slideOf(page, "y2").locator(".live-exhibit-title")).toHaveText(
-    "Making a new slide for you",
-  );
+  await expectPlaceholder(slideOf(page, "y2"));
 
   // The second is made and put up in its turn.
   live.releaseSecond();
@@ -474,7 +461,7 @@ test("two slides asked back to back are made one after the other, and both appea
   expect(told).toMatch(/\[slide y2 is being made: /);
 });
 
-test("a slide that takes more than three minutes keeps showing its progress and is put up when it is done", async ({
+test("a slide that takes more than three minutes keeps its place and is put up when it is done", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -538,13 +525,12 @@ test("a slide that takes more than three minutes keeps showing its progress and 
     "Working out each value",
     "Checking every step",
   ];
-  // A new line about once a minute, for four minutes: far past the old
+  // A new line from the writer about once a minute (none of them shown), for
+  // four minutes: far past the old
   // three-minute limit, and never silent for long.
   for (let i = 0; i < lines.length; i++) {
     await write(lines.slice(0, i + 1).join("\n"));
-    await expect(slide(page).locator(".generation-steps li").last()).toHaveText(
-      lines[i],
-    );
+    await expectPlaceholder(slide(page));
     await page.clock.fastForward(60_000);
   }
   // Then three minutes with no new line (the writer is on the slide itself
@@ -554,15 +540,7 @@ test("a slide that takes more than three minutes keeps showing its progress and 
     await write(lines.join("\n"));
     await page.clock.fastForward(15_000);
   }
-  await expect(slide(page).locator(".generation-steps li")).toHaveCount(
-    lines.length,
-  );
-  await expect(slide(page).locator(".live-exhibit-title")).toHaveText(
-    "Making a new slide for you",
-  );
-  await expect(slide(page).locator(".generation-elapsed")).toContainText(
-    "Elapsed 7:",
-  );
+  await expectPlaceholder(slide(page));
   await expect(slide(page).locator(".live-slide-failed")).toHaveCount(0);
   expect(
     await page.evaluate(() => (window as any).__slideWriter.aborted ?? false),

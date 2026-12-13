@@ -123,7 +123,7 @@ export const CLASS_PLAN_FORMAT = [
   `Optional priorObjectives is an array of exact ids from payload.topic.objectives for objectives omitted from the teaching points because prior class evidence directly demonstrates them. It records the evidence used to route this class; it is not a mastery claim. Omit it when no objective is left out for this reason.`,
   `A point is {"id":string,"goal":string 1-${L.goalChars} saying what the learner can do or explain once the point is taught,"facts":[${L.facts[0]}-${L.facts[1]} strings of 1-${L.factChars}: the statements to teach, each one checked and true on its own],"example"?:string 1-${L.exampleChars}, a worked example with its real values and its result,"misconceptions"?:[at most ${L.misconceptions} strings of 1-${L.misconceptionChars}: a wrong belief a learner is likely to hold, and what is true instead],"exhibits":[0-${L.exhibitsPerPoint} exhibit ids, the visuals this point is taught with, in the order they are shown],"check"?:the id of the one check asked once this point is taught}. Point ids are "p1", "p2", "p3" and so on in teaching order; exhibit ids are "x1", "x2" and so on; check ids are "c1", "c2" and so on. Every id is unique.`,
   `An exhibit is {"id":string,"title"?:string 1-${L.exhibitTitleChars},"block":one block}: one visual, made before the class and put on screen by its id. It is for code (hard to follow when only spoken) and for figures that show a concept (board, table, steps, a free-form svg, or at most ${L.photos} real photographs). A prose or callout exhibit is only a short label or key term of at most ${L.labelChars} characters, never full sentences. Every exhibit is named by at least one point, and an exhibit never shows the answer to a check before that check is asked.`,
-  `A check is {"id":string} plus one of two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (lowercase letters, digits and hyphens, starts with a letter, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is the answer key: everything a fully right answer says, in your own words, exact enough to judge an answer against. Every check is named by exactly one point.`,
+  `A check is {"id":string} plus one of two shapes: {"kind":"short","prompt":string 1-400,"answer":string 1-1500} or {"kind":"choice","prompt":string 1-400,"options":[2-4 of {"id":string (lowercase letters, digits and hyphens, starts with a letter, unique),"text":string 1-200}],"correctId":an option id,"answer":string 1-1500}. The answer is the answer key: everything a fully right answer says, in your own words, exact enough to judge an answer against. Whatever a short check's key requires, its prompt asks for. Every check is named by exactly one point.`,
   `A block is an object with a "kind". The kinds an exhibit may use, with every key and limit (never write diagram, predict or recall blocks here):`,
   ...blockLines(),
   `In an svg exhibit's "shows", name every labelled part of the figure, so the drawing step gives each one its own id and the tutor can point at it.`,
@@ -797,6 +797,10 @@ const pointWords = (point) =>
     ...(point.misconceptions ?? []),
   ].join("\n");
 
+/** An exhibit id spoken of in a learner's words ("in x10", "exhibit x2"); a
+ * variable of that name in code is not preceded by one of these. */
+const EXHIBIT_ID_NAMED = /\b(?:in|of|from|see|exhibit|slide)\s+(x\d{1,2})\b/gi;
+
 /**
  * The soft problems of an accepted plan, each one sentence the model can act
  * on; empty when there are none. A lecture that is not its topic's last
@@ -821,6 +825,22 @@ export function lintClassPlan(plan) {
     out.push(
       `plan.minutes is ${plan.minutes}, but a class that is not the topic's last plans about 30 minutes: move more of plan.later into this class, or set plan.lastPart to true if this class finishes the topic`,
     );
+  // A check is shown to the learner as written, and they see exhibits by
+  // title: an id in it ("the code in x10") means nothing to them.
+  const ids = new Set(plan.exhibits.map((exhibit) => exhibit.id));
+  for (const check of plan.checks) {
+    const shown = [
+      check.prompt,
+      ...(check.options ?? []).map((option) => option.text),
+    ].join("\n");
+    const named = [...shown.matchAll(EXHIBIT_ID_NAMED)].find((m) =>
+      ids.has(m[1]),
+    );
+    if (named)
+      out.push(
+        `check ${check.id} names the exhibit id ${named[1]}, which the learner never sees: say what it is in words, such as its title`,
+      );
+  }
   const at = planBlocks(plan);
   for (const exhibit of plan.exhibits) {
     if (exhibit.block.kind !== "board") continue;
@@ -1179,9 +1199,9 @@ function gradingLines(entry) {
   }
   return [
     `  Answer key: ${entry.answer}`,
-    `  right: their answer says, in any wording, everything the answer key says, and nothing that contradicts it.`,
-    `  partly: the main idea of the answer key is there, but a part of it is missing or mistaken.`,
-    `  wrong: the main idea is missing or contradicted. A wrong result is wrong even when the method sounds right.`,
+    `  right: their answer correctly gives, in any wording, everything the question asks for, and nothing that contradicts the answer key. Extra explanation, alternatives or better algorithms in the key are for teaching afterwards, never required.`,
+    `  partly: the main thing the question asks for is there, but some of what it asks for is missing or mistaken.`,
+    `  wrong: the main thing the question asks for is missing or mistaken. A wrong result is wrong even when the method sounds right.`,
   ];
 }
 

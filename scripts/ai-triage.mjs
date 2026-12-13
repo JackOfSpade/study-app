@@ -134,6 +134,7 @@ export const CALL_FILES = Object.freeze({
     ...BASE,
     ...CLASSROOM_LIBS,
     "scripts/lib/class-plan-schema.mjs",
+    "scripts/lib/class-plan-check.mjs",
     "src/classroom.ts",
     "src/live-prepare.ts",
     "src/live-series.ts",

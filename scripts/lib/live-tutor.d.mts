@@ -279,6 +279,11 @@ export interface NoteParts {
    * `Learner (answer to check c2): option 'b'` when `choice` is given: the
    * learner's form, so the words can never pose as a classroom note. */
   checkAnswer?: { id: string; text?: string; choice?: string };
+  /** What the app already spoke in the tutor's voice while the class was
+   * being prepared, sent with the first note only: `[Before this class
+   * started you asked the learner to wait while you got ready, saying: '…'.
+   * They have been waiting; pick up from there.]` */
+  waited?: string;
   /** `[Before your last reply the learner heard a short acknowledgement in
    * your voice: '…'.]` (what was heard of the opener's words). */
   openerSaid?: string;

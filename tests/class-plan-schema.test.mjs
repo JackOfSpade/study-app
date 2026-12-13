@@ -1285,3 +1285,35 @@ test("exhibitLeaks: a round number that is the whole answer is not a leak when t
     1,
   );
 });
+
+test("a short check asks for no more than its question, and the writer is told so", () => {
+  const { plan: made } = normalizeClassPlan(plan());
+  const text = planForTutor(made);
+  assert.match(
+    text,
+    /right: their answer correctly gives, in any wording, everything the question asks for, and nothing that contradicts the answer key\. Extra explanation, alternatives or better algorithms in the key are for teaching afterwards, never required\./,
+  );
+  assert.doesNotMatch(text, /everything the answer key says/);
+  assert.match(text, /partly: the main thing the question asks for is there/);
+  // A choice check reads as it did.
+  assert.match(
+    text,
+    /partly: they choose a but give a reason that contradicts/,
+  );
+  assert.match(
+    CLASS_PLAN_FORMAT,
+    /Whatever a short check's key requires, its prompt asks for\./,
+  );
+});
+
+test("a check that names an exhibit by its id is asked to say it in words", () => {
+  const { plan: made } = normalizeClassPlan(plan());
+  const id = made.exhibits[0].id;
+  made.checks[0].prompt = `What does the code in ${id} print?`;
+  assert.match(
+    lintClassPlan(made).join("\n"),
+    new RegExp(`names the exhibit id ${id}`),
+  );
+  made.checks[0].prompt = `If ${id} = 3, what is printed?`;
+  assert.deepEqual(lintClassPlan(made), []);
+});

@@ -94,7 +94,8 @@ client), `src/live-types.ts` (the stored record), `src/live-parts.ts`, `src/live
 `scripts/lib/warm-session.mjs`, `scripts/lib/reply-stream.mjs`, `scripts/lib/live-tutor.mjs` (the tutor's
 instructions, turn notes and tag rules) and `scripts/lib/class-plan-schema.mjs` (the plan). The code never writes a
 teaching sentence: it keeps the books (what was heard, what is on screen, which points are covered) and the tutor
-writes every spoken word.
+writes every spoken word. The one exception is a small set of fixed lines said while the learner has to wait (see
+"Waiting lines").
 
 ### When a class is a live class
 
@@ -173,12 +174,12 @@ band (`lintLectureSize`), and never refuses the class over it on the last attemp
   the topic's assessed questions come only after its last class. Start next opens the due class ("Next: <topic> ·
   class N" on the home screen), even for a learner whose route would test first. The learner profile is refreshed
   after every class; the next class, whether from "Continue to class N" or by opening the topic again, waits up to
-  20 s for that refresh (`LIVE_PROFILE_WAIT_MS`, "Going over how this class went, so the next one fits you."), so
-  it is written from the updated profile. The route is re-planned only after the last class.
+  20 s for that refresh (`LIVE_PROFILE_WAIT_MS`), the tutor asking the learner to wait, so it is written from the
+  updated profile. The route is re-planned only after the last class.
 
 ### Preparing
 
-One `class-plan` call (Opus high) writes the plan. The request is the scripted class's own (`classroomPayload`)
+One `class-plan` request (Opus high, then the fact check below) writes the plan. The request is the scripted class's own (`classroomPayload`)
 without its narration policy: the topic and its objectives, the learner's note and profile, the learning style, the
 attempt record, the methods already tried, the path topics, and, when a class is being replaced, `previousClass`
 (`{title, outline}`). The reply is `{requestId, text, plan}`:
@@ -195,17 +196,22 @@ lesson block (`prose`, `callout`, `code`, `table`, `steps`, `board`, `svg`, `pho
 rules as a slide's. The whole plan is at most 48,000 bytes (`CLASS_PLAN_LIMITS`). The relay holds the reply to the
 strict rules and asks for one correction; the app reads the accepted plan again itself (`acceptPlan`).
 
-`text` is written before the plan: one short line per point, in teaching order. The plan author thinks for 1.5 to
-3 minutes before its first line, so the preparing screen ("Preparing your class…") first shows, at once, a few
-lines the app writes about what the class is planned from (`planningLines` in `src/live-prepare.ts`: the topic's
-goals, or where the last class left off and what it brings back; the learner's note; a re-teach; a replaced class),
-each true of the request just sent, and a last line saying the outline shows in 1 to 3 minutes. The author's lines
-follow them as they stream, the newest marked as the one being worked on, with an elapsed clock; that last waiting
-line goes as soon as the first of them arrives. When the relay
-throws a first draft away its lines go and "Putting right a detail of the plan: a few more minutes" stands in until
-the new ones come. Then the figure pass runs (below) and the screen adds
-the scripted class's own step lines for it ("Drawing N figures", then the checking step), so the long pass is not a
-silent clock. The class's voice is drawn while the plan is written.
+**Fact check.** The tutor states the plan's facts as settled and judges answers by its keys, which no schema or
+lint can prove true. So an accepted plan is read once more, in the same request, by a second call that looks only
+for false statements and wrong or too narrow keys (`scripts/lib/class-plan-check.mjs`, Opus medium). It may only
+replace whole points, exhibits and checks under their own ids; each replacement must pass the plan's validator or
+it is left out. A check that fails, times out or replies badly leaves the writer's plan as it was, so it never
+costs the class; Cancel stops it. It runs before the figure pass, so figures are drawn from the corrected plan, and
+the tutor's waiting line covers it. It lowers the number of false claims and does not remove them all
+([AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md)).
+
+`text` is written before the plan: one short line per point, in teaching order. The live class does not show it.
+The plan author thinks for minutes, and a live class has **no loading screen**: no progress bar, outline, step list,
+clock or heading. The class screen is up, and the tutor says one line asking the learner to wait (see "Waiting
+lines"); then nothing happens until the class is ready, when teaching starts by itself. The only controls are a quiet
+Cancel, the voice button and Close. (`planningLines`, `onProgress` and `onStep` of `src/live-prepare.ts` are still
+there for a screen that wants them.) The class's voice is drawn first, so the waiting line is said in it, while the
+plan is written; then the figure pass runs (below).
 
 The record is saved at each step (`state: "preparing"`, then with its plan, then `"ready"`). A reload while the plan
 is being written asks for the plan again under a new request (the relay stops a `class-plan` call the moment its
@@ -220,11 +226,35 @@ Readers (`loadLiveClass`, `listLiveClasses`) still see the class being replaced,
 never lose a finished class. If the page goes away mid-preparation, the next open of the topic puts the old class
 back when no plan had arrived, and otherwise finishes the figure pass.
 
-**Cancel** on the preparing screen works from the first moment of preparing; it stops the plan call and the figure pass at once and lets go of any photos already
+**Cancel** works from the first moment of preparing; it stops the tutor's line, the plan call and the figure pass at once and lets go of any photos already
 stored. When the class was replacing a live class, that class is put back and opens again; when it was replacing a
 stored deck, the deck reopens; with none to go back to, the class closes and nothing is left stored for the topic. Closing the class while it is prepared does the same. A
 failure shows the reason and a Retry button; a failed first class leaves a `"failed"` record that the next open
 prepares again.
+
+### Waiting lines
+
+`src/live-waiting.ts` holds the only sentences the app writes for the tutor to say. They are fixed (no AI call), name
+no gender, and never mention loading, generating or AI.
+
+- **Preparing** a class (the first, the next, a regenerated one, or an unfinished preparation picked up again,
+  including the short wait for the last class's profile update): one of a few in-character excuses that says it will
+  take a few minutes. If the preparation runs past 5 minutes (`LIVE_CHECK_IN_MS`), one more line checks in; there is
+  never a third. A learner who reloads mid-preparation hears a line again.
+- **A session started again** during a class (restart or reconnect): "Sorry, give me a second, I lost my place in my
+  notes." A paused class says nothing and stays paused.
+
+A waiting line goes through the class's own speech queue, as a reply of its own, and is shown as the caption **even
+with captions off**, since it may be all there is on screen (a screen reader is told it). It is spoken in the class's
+voice; when no voice could be drawn it runs on the silent clock, never in a default voice followed by another. It is
+not teaching: it is not logged, sets no `startedAt`, is not in the conversation, does not count as heard or unheard
+when the learner takes the floor, and never makes the class "teaching". A line still being said when the class is
+ready is left to finish, and the tutor's first words queue behind it; meanwhile the "joining" and "thinking" lines
+are not shown. The first note of a class that was just prepared tells the tutor what the learner heard (`waited`):
+`[Before this class started you asked the learner to wait while you got ready, saying: '…'. …]`. Every note carries
+it until the tutor has answered one, so a join that failed and was tried again, or a session started again before
+the tutor spoke, is told too. Cancel, a failure and Close stop the line, even one whose clip is still on its way,
+and its timer. The microphone is off while a class is prepared.
 
 ### The tutor's session
 
@@ -286,12 +316,15 @@ answer box removed, when the tutor writes `value="skipped"`, marks a later point
 `live-player.ts` keeps a queue of sentences. Each sentence is one `/api/voice/speak` request in the class's voice;
 clips play back to back and the next is fetched while one plays. From the clip's character timings the player knows,
 to the word, what has been heard. The stage shows the sentence being said as a caption, its heard part brighter (the
-CC button or C hides captions; the choice is kept in `study:live-captions`). The conversation panel lists every tutor
+CC button or C hides captions, except a waiting line's; the choice is kept in `study:live-captions`). The control
+bar shows the time spent so far and no length: a live class has none. The conversation panel lists every tutor
 line as it is spoken ("Your tutor") and every learner line ("You"), and is what a screen reader follows.
 
 Without a voice (ElevenLabs unavailable, a clip that fails, or the learner turned the voice off) the same queue runs
 on a silent clock of 440 ms a word, so tags, checks and the order of everything are unchanged and the class goes on
-in captions; a notice says "Voice off: the class goes on in captions."
+in captions; a notice says "Voice off: the class goes on in captions." With no voice at all it shows for six seconds
+(the disabled voice button is the lasting cue). When clips cannot be had or played mid-class it stays until one
+sounds again, the voice button stays usable, and `live-voice-failed` is logged once per class with its code.
 
 ### The learner's turn
 
@@ -325,7 +358,7 @@ you stopped.]`) together with `[carry on]`, which costs a turn and counts as a c
   replies in a row that end in neither a wait, a continue nor the end (`LIVE_NO_ENDING_MAX`), the class stops and
   waits 20 s instead of asking again.
 - **Pause (Space).** Pauses the voice and the class clock and releases the microphone; only Resume or a typed
-  message ends it.
+  message ends it. Space resumes from an empty message box too; with text in it, Space types a space.
 
 Other controls: speaking speed (0.75, 1, 1.25, 1.5 or 2; `study:live-rate`), the voice on or off
 (`study:live-voice-off`), "Regenerate class" in the top bar (writes a new plan, told the title and point goals of the
@@ -363,7 +396,9 @@ one it replaces, in a different voice), and Close. The top bar counts "N of M po
 
 A live class is one row of the `sessions` store in the `study-classroom` database (version 7, added beside the
 earlier stores; every earlier row is kept): `{v, key, topic, title, state, requestId, error?, plan?, createdAt,
-startedAt?, finishedAt?, voiceId?, voiceName?, hand?, covered, checks, shown, log, replaces?}`. `error` is why
+startedAt?, finishedAt?, voiceId?, voiceName?, hand?, covered, checks, elapsedMs?, shown, log, replaces?}`.
+`elapsedMs` is the class time spent so far (the time between lines counts), saved with each checkpoint and carried on
+when the class is picked up; a record without it goes by the time of its last log line. `error` is why
 preparing failed, `plan` is there once the class is ready, `startedAt` is when the tutor first spoke, and `replaces`
 is only on a class being prepared (the class it will replace). `hand` is `{seed}`, the text the class's drawing hand
 is made from (see "Drawing on the slides"). `log` is the class as it happened: `{t, role, text, typed?, cut?, opener?,
@@ -613,13 +648,13 @@ nothing at all arrives from the relay (`SLIDE_STALL_MS` in `src/live-exhibit.ts`
 learner stops it. The relay streams every change to the progress text, and while the Claude process is still thinking
 or writing the slide itself after its text, it resends that text unchanged at most every 15 s (`aliveMs` of
 `class-exhibit` in `scripts/claude-gateway.mjs`), so the page can tell a long think or a long slide from a dead one;
-the card's lines do not change and the clock keeps running. The relay's own guard (`idleMs`, 90 s of a silent
+the learner sees no difference. The relay's own guard (`idleMs`, 90 s of a silent
 process) stops a stuck call and starts it once more, streaming "" at once; the page's 120 s leaves that retry room
 (15 s since the last keep-alive plus 90 s), and a fresh start counts as progress. The call's `timeoutMs` (30 minutes)
 is only the browser's own ceiling for any request (`src/bridge-client.ts`), so nothing ends a slide that is still
 moving. A figure or photo then
-has the limits of its own calls (a drawing up to 5 minutes, a photo search and pick 120 s), shown as the "Drawing the
-figure" or "Finding a picture" step with the clock running. The first test's slides took 11 to 44 s.
+has the limits of its own calls (a drawing up to 5 minutes, a photo search and pick 120 s). The first test's slides
+took 11 to 44 s.
 
 **Photo slides.** A slide's photo is found, not taken for it, so the writer is told to ask a photo only for what any
 ordinary photo of the thing shows, never an exact count of parts or a framing made to order, and to draw an idea that
@@ -632,20 +667,19 @@ image's alt text is the pick's own description of the chosen photo (`photoFigure
 written before the photo is found and can be wrong about it.
 
 **During a check.** A slide may be asked for while a check is open: it is made, but no made slide can be shown until
-the check has its verdict (a `<show>` is refused), so it never gives the answer away. Every card on the stage says so
-while the check is open ("It will go up once you've answered the question."). The tutor is told such a slide is
+the check has its verdict (a `<show>` is refused), so it never gives the answer away. Every placeholder on the stage
+says so while the check is open ("It will go up once you've answered the question."). The tutor is told such a slide is
 ready but held back until the verdict, and, once the check is closed, told once more that it is ready.
 
-What the learner sees (`src/live-view.ts`): the moment the voice reaches the tag, a card takes the place the slide
-will have on the stage, about a slide high, headed "Making a new slide for you", with the writer's progress lines (the
-newest is the step it is on), a moving bar, an elapsed clock and a quiet "Stop making it"; never a percentage. Until
-the first line arrives the card says "Working out what the slide should show. It usually takes a minute or two,
-sometimes longer." A slide waiting its turn has a card of its own headed "Another new slide is on its way", saying "It
-will be made as soon as the slide before it is done.", with no bar (nothing is being written for it yet, and a still
-bar would read as a part done), the clock since it was asked for and its own Stop. When it is made the card shows "Your new slide is ready" until the tutor puts it up; then the same card turns
-into the slide in place (no jump, no new element), with a "New" badge and a quiet "Put away" beside its title, and a
-screen-reader line "New slide: <title>". A slide that could not be made says "Your tutor couldn't make that slide.
-Carry on with the explanation." for four seconds. No learner-facing text names ids, models or "exhibits".
+What the learner sees (`src/live-view.ts`): the moment the voice reaches the tag, a quiet placeholder takes the place
+the slide will have on the stage, about a block high, with one line, "Your tutor is sketching this out…", and a quiet
+"Stop making it". No bar, progress lines or clock; the tutor says why there is a wait in its own words. Slides waiting
+their turn have no placeholder of their own, and Stop gives up every slide on its way. When a slide is made the
+placeholder says "Your new slide is ready" until the tutor puts it up; then the same element turns into the slide in
+place (no jump), with a "New" badge and a quiet "Put away" beside its title, and a screen-reader line "New slide:
+<title>". A slide that could not be made says "Your tutor couldn't make that slide. Carry on with the explanation."
+for four seconds; one that was stopped (Stop or Pause) just goes. No learner-facing text names ids, models or
+"exhibits".
 
 What the tutor is told (`src/live-class.ts`, notes from `scripts/lib/live-tutor.mjs`): every note lists each slide
 on its way, one line each: being made and for how long, or waiting to be made after the one before it and how long
@@ -659,16 +693,16 @@ when the learner puts one away, that they did. Several of each are told one line
 left. The tutor's own `<hide>` of a slide being made or waiting drops it quietly: no failure card for the learner and
 no failure line for the tutor (it chose to drop it). A tutor waiting for a slide is told when that slide ends, not
 when an earlier one does; a tutor waiting on a learner who is doing nothing (not answering a check, speaking or
-typing) is told when any slide ends, so nobody sits looking at a finished card. Waiting for a slide never counts as
+typing) is told when any slide ends, so nobody sits looking at a finished placeholder. Waiting for a slide never counts as
 silence; a `<wait for>` lasts at most three minutes, after which the tutor gets a note saying the slide is still being
 made and may wait again. A `<wait for="y1"/>` the voice reaches after y1 already finished (made or not) is a good
 ending that hands back at once, not a mistake.
 
 How it ends: the tutor shows it (a newer made slide shown replaces an older one on screen), hides it, or a later turn
 covers a later point than the one it was asked for (`moved-on`); the learner presses Put away (the tutor's next note
-says so) or Stop on its card; pausing the class or leaving the page stops every slide being made or waiting. A made
-slide that is not up yet stays waiting as a card when a newer one is asked for. Choices made where the spec was
-silent: a ready slide waits as a card rather than going up by itself, because the tutor decides when it fits what it
+says so) or Stop on the placeholder; pausing the class or leaving the page stops every slide being made or waiting. A made
+slide that is not up yet stays waiting in its place when a newer one is asked for. Choices made where the spec was
+silent: a ready slide waits in its place rather than going up by itself, because the tutor decides when it fits what it
 is saying.
 
 The record: each made slide is kept in the class's row as `made[]` (`{id, title?, block, facts, about, askedAt,
@@ -678,7 +712,7 @@ slide: {id, state}}` for each step (`making`, written when it is asked for, wait
 `gone`). A made slide's photo is protected from clean-up as long as its class is kept. A class picked up again has its
 made slides back; every one that was still being made or waiting is written down as failed and the tutor is told.
 One that was finished and kept but whose `ready` note never reached the store (the page died between the two saves) is
-ready, not failed: a `ready` note is written for it. A recording replays each card from the step notes (marked as a
+ready, not failed: a `ready` note is written for it. A recording replays each placeholder (one fixed line) from the step notes (marked as a
 recording, with no Stop or Put away) and then the slide, and seeking agrees; a made slide shown there takes an older
 one's place at once (the `gone` note comes a line later), so a recording never has two made slides up.
 
@@ -728,9 +762,8 @@ other failure of the opener turns it off for that class only.
 
 ### The finished and prepare screens and the hint
 
-The finished screen offers "Work on first" and "Take the question now" as the scripted class does. The prepare screen
-shows the app's own lines about what the class is planned from at once, then the plan author's, with an elapsed
-clock; "Planning your class. This usually takes a few minutes." shows only if there are no lines at all.
+The finished screen offers "Work on first" and "Take the question now" as the scripted class does. There is no prepare
+screen (see "Preparing").
 Not built, on purpose: a hint for speech heard while muted, and telling the tutor or the opener its voice's gender.
 
 ### What has and has not been run

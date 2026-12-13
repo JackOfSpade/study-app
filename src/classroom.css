@@ -1029,32 +1029,24 @@
 .live-exhibit-body .lesson-figure {
   position: relative;
 }
-/* A slide your tutor is having made (src/live-view.ts): a card in the place
-   the slide will take, about a block high, so the stage hardly moves when
+/* A slide your tutor is having made (src/live-view.ts): a quiet placeholder
+   where the slide will be, about a block high, so the stage hardly moves when
    the slide arrives in it. */
 .live-slide-card {
   box-sizing: border-box;
   min-height: 15rem;
   display: flex;
   flex-direction: column;
+  align-items: center;
   justify-content: center;
   gap: 0.9rem;
   padding: 1.1rem 1.25rem;
   border: 1px dashed var(--line);
   border-radius: 0.6rem;
-  background: color-mix(in srgb, var(--panel) 60%, transparent);
+  text-align: center;
 }
-.live-slide-progress {
-  gap: 0.75rem;
-}
-/* Waiting for the slide before it: nothing is being written yet, so its card
-   has no bar at all (live-view.ts leaves it out; a still bar would read as a
-   part done); the note and the clock say how long ago it was asked for. */
-/* Made: the clock has stopped and nothing is moving any more. */
-.live-slide-progress.is-done .generation-bar,
-.live-slide-progress.is-done .generation-elapsed {
-  display: none;
-}
+.live-slide-line,
+.live-slide-note,
 .live-slide-failed,
 .live-slide-recorded,
 .live-slide-after {
@@ -1064,7 +1056,7 @@
   line-height: 1.45;
 }
 .live-slide-actions {
-  justify-content: flex-start;
+  justify-content: center;
 }
 /* Stop and Put away are quiet: outlined, small, never the accent. */
 .classroom-row button.live-slide-quiet,
@@ -1119,6 +1111,14 @@
   line-height: 1.45;
   text-align: center;
   pointer-events: none;
+}
+/* While the class is prepared the tutor's line is all there is: it sits in
+   the middle of the stage. */
+.live-class.is-preparing .live-caption {
+  bottom: auto;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 1.2rem;
 }
 .live-caption-heard {
   color: var(--ink);

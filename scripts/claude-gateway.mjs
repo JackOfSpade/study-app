@@ -28,6 +28,10 @@ import { FINDING_STATUSES, OUTCOMES } from "./lib/probe-reply.mjs";
 import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
 import { SLIDE_BLOCK_KINDS } from "./lib/classroom-schema.mjs";
 import { LESSON_BLOCK_KINDS } from "./lib/lesson-schema.mjs";
+import {
+  applyClassPlanCheck,
+  classPlanCheckPrompt,
+} from "./lib/class-plan-check.mjs";
 
 /** Every AI task's model and effort. Every setting listed is a measured
  * quality knee unless its own comment says otherwise; the evidence is in the
@@ -158,6 +162,9 @@ const TASK_PROFILES = Object.freeze({
     // The same silence bound as `classroom`.
     idleMs: 180_000,
     stableKeys: ["curriculum"],
+    // A fresh read of the accepted plan for false claims and wrong answer
+    // keys (scripts/lib/class-plan-check.mjs), before the class is stored.
+    review: { model: "opus", effort: "medium", timeoutMs: 8 * 60_000 },
   },
   // One slide made during a live class, on the tutor's request, while the
   // learner waits (src/live-exhibit.ts). PLACEHOLDER, not measured: Opus
@@ -1248,13 +1255,92 @@ export function createClaudeGateway({
       };
     }
   }
-  /** Review one already generated question on its own (measurement: the
-   * same writer output reviewed by several settings). */
-  async function review(payload, answer, reviewer) {
+  /** The class-plan fact check (see scripts/lib/class-plan-check.mjs): one
+   * fresh read of a plan that has already passed validation. Like the question
+   * review it can only improve it: a failed call or a reply that cannot be
+   * used delivers the writer's plan, and only a cancellation stops. */
+  async function checkClassPlan(
+    payload,
+    answer,
+    reviewer,
+    { signal, cancelled, log = () => {} } = {},
+  ) {
+    const job = { operation: "class-plan", payload };
+    // Held to the strictness the writer's plan met: a plan accepted only as a
+    // last attempt cannot pass the strict rules after any correction.
+    const passes = (plan, final) => {
+      try {
+        validate(job, { ...answer, plan }, { final });
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    let done;
+    try {
+      done = await runOnce({
+        profile: reviewer,
+        ...classPlanCheckPrompt(answer),
+        signal,
+      });
+    } catch (error) {
+      if (signal?.aborted && cancelled) throw cancelled();
+      log(error.meta, failureOutcome(error), { stage: "review" });
+      console.error(
+        `Class plan check failed; kept the writer's plan: ${String(error?.message ?? error).slice(0, 200)}`,
+      );
+      return { answer, review: "kept", changes: [], meta: error.meta };
+    }
+    try {
+      const strict = passes(answer.plan, false);
+      const {
+        answer: checked,
+        changes,
+        skipped,
+      } = applyClassPlanCheck(answer, firstJsonObject(done.text), (plan) =>
+        passes(plan, !strict),
+      );
+      const review = checked === answer ? "ok" : "revised";
+      log(done.meta, "accepted", {
+        stage: "review",
+        review,
+        changes: changes.length,
+        skipped: skipped.length,
+      });
+      for (const line of skipped)
+        console.error(`Class plan check, left out: ${line.slice(0, 300)}`);
+      return {
+        answer: checked,
+        review,
+        changes,
+        skipped,
+        meta: done.meta,
+      };
+    } catch (error) {
+      log(done.meta, "rejected", { stage: "review" });
+      console.error(
+        `Class plan check refused; kept the writer's plan: ${String(error?.message ?? error).slice(0, 300)}`,
+      );
+      return {
+        answer,
+        review: "kept",
+        changes: [],
+        meta: done.meta,
+        problem: String(error?.message ?? error),
+      };
+    }
+  }
+  const reviewStages = {
+    generate: reviewGenerated,
+    "class-plan": checkClassPlan,
+  };
+  /** Run one review stage on its own (measurement: the same writer output
+   * reviewed by several settings). */
+  async function review(payload, answer, reviewer, operation = "generate") {
     await slot();
     try {
-      return await reviewGenerated(payload, answer, {
-        timeoutMs: taskProfile("generate").timeoutMs,
+      return await reviewStages[operation](payload, answer, {
+        timeoutMs: taskProfile(operation).timeoutMs,
         ...reviewer,
       });
     } finally {
@@ -1318,14 +1404,19 @@ export function createClaudeGateway({
         rows.push(row);
         logUsage?.(row);
       };
-      const reviewQuestion = async (answer) => {
+      const secondRead = async (answer) => {
         const reviewer = { timeoutMs: profile.timeoutMs, ...profile.review };
-        const result = await reviewGenerated(payload, answer, reviewer, {
-          signal,
-          cancelled,
-          log: (meta, outcome, shape) =>
-            logCall({ attempt: 0 }, meta, outcome, shape, reviewer),
-        });
+        const result = await reviewStages[operation](
+          payload,
+          answer,
+          reviewer,
+          {
+            signal,
+            cancelled,
+            log: (meta, outcome, shape) =>
+              logCall({ attempt: 0 }, meta, outcome, shape, reviewer),
+          },
+        );
         return result.answer;
       };
       let prompt = user,
@@ -1395,8 +1486,8 @@ export function createClaudeGateway({
           });
           logCall(call, measured, "accepted", replyShape(job, answer));
           answered =
-            operation === "generate" && profile.review
-              ? await reviewQuestion(answer)
+            reviewStages[operation] && profile.review
+              ? await secondRead(answer)
               : answer;
           return answered;
         } catch (error) {

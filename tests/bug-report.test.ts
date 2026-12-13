@@ -408,3 +408,35 @@ test("a report leaves old log lines out before folding repeats and says how many
     },
   );
 });
+
+test("a listening session that ended normally is not counted against the log", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "bug-report-listen-"));
+  const usageLog = join(scratch, "usage.jsonl");
+  writeFileSync(
+    usageLog,
+    ["closed", "idle", "replaced", "shutdown", "upstream"]
+      .map((outcome, i) =>
+        JSON.stringify({
+          at: `2026-12-01T00:00:0${i}.000Z`,
+          operation: "voice-listen",
+          outcome,
+          durationMs: 1000,
+        }),
+      )
+      .concat(
+        JSON.stringify({
+          at: "2026-12-01T00:00:09.000Z",
+          operation: "tutor",
+          outcome: "closed",
+        }),
+      )
+      .join("\n"),
+  );
+  await withRoute({ usageLog }, async (post) => {
+    const { markdown } = await (
+      await post({ mode: "render", description: "", client: "" })
+    ).json();
+    // The failed session and the one "closed" row that is not a session.
+    assert.match(markdown, /Newest 6 of the usage log; 2 did not end accepted/);
+  });
+});

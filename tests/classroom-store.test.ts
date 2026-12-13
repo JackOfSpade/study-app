@@ -698,6 +698,19 @@ test("validLiveRecord keeps a re-teach mark only when it is exactly true, and ne
   assert.equal(preparing?.replaces?.reteach, true);
 });
 
+test("a live class keeps the time spent; a row without it, or with a bad one, still reads", async () => {
+  assert.equal(validLiveRecord(live({ elapsedMs: 90_000 }))?.elapsedMs, 90_000);
+  for (const odd of [undefined, -1, Infinity, "90", null]) {
+    const kept = validLiveRecord({ ...live(), elapsedMs: odd });
+    assert.ok(kept, String(odd));
+    assert.equal("elapsedMs" in kept, false, String(odd));
+  }
+  const h = liveSetup();
+  await h.store.saveLiveClass(live());
+  await h.store.appendLiveLog("PY:windows", [], { elapsedMs: 5000 });
+  assert.equal((await h.store.loadLiveClass("PY:windows"))?.elapsedMs, 5000);
+});
+
 test("validLiveRecord checks every field and never throws", () => {
   assert.deepEqual(validLiveRecord(live()), live());
   const bad: Record<string, unknown>[] = [

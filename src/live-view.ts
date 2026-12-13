@@ -5,7 +5,9 @@
  * `LiveViewState`: the controller owns the class and calls `render` whenever
  * anything changes, and the view calls back with what the learner did. No
  * wording the tutor says is written here; the labels below only name
- * controls and say what the class is doing.
+ * controls and say what the class is doing. There is no loading screen: while
+ * a class is prepared this is the class screen, with the caption of what the
+ * tutor says to cover the wait (src/live-waiting.ts) and Cancel.
  *
  * Rendering is incremental. A thing on the stage is drawn once and kept (its
  * media, its step-through position and the scroll position survive every
@@ -40,7 +42,8 @@ import type { LessonBlock } from "./lesson-types";
 // ---------------------------------------------------------------------------
 
 export type LiveViewPhase =
-  /** The lesson plan is being written. */
+  /** The lesson plan is being written: the class screen, where the tutor
+   * asks the learner to wait. */
   | "preparing"
   /** The plan is ready and the tutor is being reached. */
   | "connecting"
@@ -81,28 +84,24 @@ export interface LiveViewExhibit {
    * shown as it stands, nothing drawn in (a class picked up again, a
    * recording moved to a place). */
   handDrawn?: { settled?: boolean };
-  /** A new slide your tutor is having made: drawn as a card in the place
-   * the slide will take, under the id it will have, so the card turns into
-   * the slide where the learner is already looking. `block` is not drawn. */
+  /** A new slide your tutor is having made: a quiet placeholder where the
+   * slide will be, under the id it will have, so it turns into the slide
+   * where the learner is already looking. `block` is not drawn. */
   making?: LiveSlideCard;
   /** A slide made during the class: it is temporary, says "New" on its
    * title row and, live, offers "Put away". */
   made?: { canPutAway: boolean };
 }
 
-/** The card of a slide being made. */
+/** The placeholder of a slide on its way. */
 export interface LiveSlideCard {
-  /** Being made; waiting for the slide asked for before it to be made
-   * (`queued`: slides are made one after another); made and waiting for the
-   * tutor to put it up; or it could not be made (shown for a few seconds). */
-  state: "making" | "queued" | "ready" | "failed";
+  /** Being made; made and waiting for the tutor to put it up; or it could
+   * not be made (shown for a few seconds). */
+  state: "making" | "ready" | "failed";
   /** A check is open: the slide goes up only once it is answered, and the
-   * card says so. */
+   * placeholder says so. */
   afterCheck?: boolean;
-  /** The lines the slide's writer has streamed so far, oldest first. */
-  lines: string[];
-  elapsedMs: number;
-  /** A recording: one fixed line instead of the progress, nothing to press. */
+  /** A recording: one fixed line, nothing to press. */
   recorded?: boolean;
 }
 
@@ -128,13 +127,14 @@ export interface LiveViewCheck {
 export interface LiveViewState {
   phase: LiveViewPhase;
   title: string;
-  /** Lines streamed while the plan is written, oldest first. */
-  progress?: { lines: string[] };
   /** What is on the stage, in the order it was put there. */
   shown: LiveViewExhibit[];
   /** The sentence being spoken; its first `heardChars` characters have been
    * heard. */
   caption?: { text: string; heardChars: number };
+  /** The caption is a waiting line, not teaching: it is shown whatever the
+   * captions choice, and stands in for the status under the conversation. */
+  waiting?: boolean;
   transcript: LiveViewTurn[];
   check?: LiveViewCheck;
   /** Teaching points covered, of `points`. */
@@ -143,7 +143,9 @@ export interface LiveViewState {
   elapsedMs: number;
   /** The length the class was planned for. */
   minutes: number;
-  voice: { on: boolean; available: boolean; name?: string };
+  /** `failed`: clips could not be had or played, and the class is going on
+   * in captions until one sounds again. */
+  voice: { on: boolean; available: boolean; failed?: boolean; name?: string };
   mic: {
     muted: boolean;
     available: boolean;
@@ -175,9 +177,6 @@ export interface LiveViewState {
   /** Finished class with more classes of its topic to follow: the number of
    * the next one, offered as "Continue to class N". */
   nextClass?: number;
-  /** "Continue to class N" was pressed and the class is going over how this
-   * one went before writing the next: the button waits, and says so. */
-  nextClassWaiting?: boolean;
   /** The seed of the class's drawing hand (its voice id, or its key). */
   hand?: string;
 }
@@ -222,7 +221,7 @@ export interface LiveViewCallbacks {
   onNextClass?(): void;
   /** A mark was taken away because what it pointed at left the stage. */
   onMarkGone?(key: string): void;
-  /** "Stop making it" on the card of a slide being made. */
+  /** "Stop making it" on the placeholder of a slide being made. */
   onStopSlide?(id: string): void;
   /** "Put away" on a slide made during the class. */
   onPutAway?(id: string): void;
@@ -276,31 +275,16 @@ export interface LiveView {
 // Labels
 // ---------------------------------------------------------------------------
 
-export const LIVE_PREPARING = "Preparing your class…";
-export const LIVE_PLANNING =
-  "Planning your class. This usually takes a few minutes.";
 export const LIVE_FAILED = "The class could not go on.";
 export const LIVE_REPLACED =
   "This class was closed because a class was opened in another window.";
 export const LIVE_FINISHED = "Class finished";
 /** The finished screen's way on to the topic's next class. */
 export const liveNextClassLabel = (n: number) => `Continue to class ${n}`;
-/** The same button while the next class waits for this one's results. */
-export const liveNextClassWaitingLabel = (n: number) =>
-  `Getting class ${n} ready…`;
-/** Said while it waits (a few seconds at most). */
-export const LIVE_NEXT_CLASS_WAIT =
-  "Going over how this class went, so the next one fits you.";
 export const LIVE_USE_SLIDES = "Use the slide class instead";
-/** The card of a slide being made, and what a made slide says. */
-export const LIVE_SLIDE_MAKING = "Making a new slide for you";
-export const LIVE_SLIDE_WAITING =
-  "Working out what the slide should show. It usually takes a minute or two, sometimes longer.";
-/** The card of a slide asked for while another is still being made. */
-export const LIVE_SLIDE_QUEUED = "Another new slide is on its way";
-export const LIVE_SLIDE_QUEUED_NOTE =
-  "It will be made as soon as the slide before it is done.";
-/** On a card while a check is open: the slide waits for the answer. */
+/** The placeholder of a slide being made, and what a made slide says. */
+export const LIVE_SLIDE_SKETCHING = "Your tutor is sketching this out…";
+/** On a placeholder while a check is open: the slide waits for the answer. */
 export const LIVE_SLIDE_AFTER_CHECK =
   "It will go up once you've answered the question.";
 export const LIVE_SLIDE_READY = "Your new slide is ready";
@@ -313,7 +297,9 @@ export const LIVE_SLIDE_PUT_AWAY = "Put away";
 export const LIVE_SLIDE_NEW = "New";
 /** How long a made slide's "New" label stays before it is taken away. */
 export const LIVE_SLIDE_NEW_MS = 8000;
-/** How long the "voice is off" notice stays; the voice button is the lasting cue. */
+export const LIVE_VOICE_OFF = "Voice off: the class goes on in captions.";
+/** How long the "voice is off" notice stays when there is no voice; the voice
+ * button is the lasting cue. */
 export const LIVE_VOICE_NOTICE_MS = 6000;
 /** Said when the card turns into the slide. */
 export const liveSlideShown = (title: string | undefined) =>
@@ -348,7 +334,6 @@ const SIDE_STEP = 24;
 
 /** Phases that show a message instead of the class itself. */
 const MESSAGE_PHASES: ReadonlySet<LiveViewPhase> = new Set([
-  "preparing",
   "finished",
   "failed",
   "replaced",
@@ -507,79 +492,6 @@ function targetElement(event: Event): Element | null {
   return t && typeof t.closest === "function" ? (t as Element) : null;
 }
 
-/** The progress of something being written: a line announced to a screen
- * reader, a note shown until the first line arrives, a bar, the streamed
- * lines (the newest active) and an elapsed clock. The preparing screen and
- * the card of a slide being made both use it. */
-interface ProgressParts {
-  wrap: HTMLElement;
-  status: HTMLElement;
-  note: HTMLElement;
-  list: HTMLElement;
-  clock: HTMLElement;
-  lines: string[];
-}
-
-/** `moving` false: nothing is being written yet, so there is no moving bar
- * (a still bar would read as a part done); the note and clock say it all. */
-function progressParts(
-  className: string,
-  noteText: string,
-  moving = true,
-): ProgressParts {
-  // The line being worked on is announced here, not the whole list.
-  const status = make("p", "visually-hidden");
-  status.setAttribute("role", "status");
-  const bar = make("div", "generation-bar");
-  bar.setAttribute("aria-hidden", "true");
-  bar.appendChild(make("span"));
-  const list = make("ol", "generation-steps");
-  list.setAttribute("aria-label", "Progress");
-  const clock = make("strong");
-  const elapsed = make("p", "generation-elapsed");
-  elapsed.setAttribute("aria-hidden", "true");
-  elapsed.append("Elapsed ", clock);
-  // Until the first line arrives this is the only thing that says it is
-  // being written.
-  const note = make("p", "generation-note generation-planning", noteText);
-  const wrap = make("div", `generation-progress ${className}`);
-  wrap.append(status, note, ...(moving ? [bar] : []), list, elapsed);
-  return { wrap, status, note, list, clock, lines: [] };
-}
-
-/** Brings progress up to `lines` and `elapsedMs`: lines are added (or the
- * list starts over when they do not continue it), the newest is the active
- * one and is announced after `announce`. */
-function updateProgress(
-  parts: ProgressParts,
-  given: readonly string[],
-  elapsedMs: number,
-  announce: string,
-) {
-  const lines = given.filter((l) => l.trim());
-  setHidden(parts.note, lines.length > 0);
-  const { list, status } = parts;
-  if (lines.join("\n") !== parts.lines.join("\n")) {
-    const grew =
-      lines.length >= parts.lines.length &&
-      parts.lines.every((l, i) => l === lines[i]);
-    if (!grew) {
-      list.replaceChildren();
-      parts.lines = [];
-    }
-    const before = list.children;
-    // The line that was being worked on is done once another follows it.
-    if (before.length) before[before.length - 1].className = "done";
-    for (const line of lines.slice(parts.lines.length))
-      list.appendChild(make("li", "done", line));
-    const now = list.children;
-    if (now.length) now[now.length - 1].className = "active";
-    parts.lines = lines;
-    setText(status, `${announce} ${lines[lines.length - 1] ?? ""}`);
-  }
-  setText(parts.clock, liveClock(elapsedMs));
-}
-
 /** How many exhibits this page has drawn, so each one's figure ids are its
  * own (see `drawExhibit`). */
 let exhibitSerial = 0;
@@ -628,12 +540,8 @@ interface StageItem {
     badge: HTMLElement;
     putAway: HTMLButtonElement;
   };
-  /** The card of a slide being made, while it is one. */
-  card?: {
-    key: string;
-    progress?: ProgressParts;
-    stop?: HTMLButtonElement;
-  };
+  /** The placeholder of a slide being made, while it is one. */
+  card?: { key: string };
   body: HTMLElement;
   mounted: MountedExhibit | undefined;
   /** A hand-drawn board's pen, kept across its redraws, and the hand it
@@ -695,20 +603,18 @@ export function mountLiveView(
   if (options.tools) header.appendChild(options.tools);
   header.appendChild(closeButton);
 
-  // The message screen: preparing, finished, failed, replaced --------------
+  // The message screen: finished, failed, replaced -------------------------
   const screen = make("div", "classroom-message live-screen");
   screen.hidden = true;
   let screenKind: LiveViewPhase | undefined;
   /** The parts of the screen now up that later renders update. */
   let screenParts:
     | {
-        progress?: ProgressParts;
         text?: HTMLElement;
         /** The finished screen's "Work on first" list, and what it holds. */
         work?: HTMLElement;
         workList?: HTMLElement;
         workKey?: string;
-        lines: string[];
       }
     | undefined;
 
@@ -847,6 +753,7 @@ export function mountLiveView(
   let pausedBefore = false;
   let pauseCount = 0;
   let voiceNoticeStarted = false;
+  let voiceFailShown = false;
   let voiceNoticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Slides whose "New" label ran out: it does not come back for them. */
   const newBadgeExpired = new Set<string>();
@@ -868,7 +775,10 @@ export function mountLiveView(
 
   /** A recording takes no messages; neither does a class that is over. */
   const composerOpen = () =>
-    !!last && !MESSAGE_PHASES.has(last.phase) && !last.replay;
+    !!last &&
+    !MESSAGE_PHASES.has(last.phase) &&
+    last.phase !== "preparing" &&
+    !last.replay;
   const checkOpen = () =>
     !!last &&
     last.phase === "check" &&
@@ -1047,12 +957,25 @@ export function mountLiveView(
   );
   const micChip = make("span", "classroom-mic-chip");
   micChip.setAttribute("role", "status");
+  // Only while the class is being prepared.
+  const cancelButton = control(
+    "Cancel",
+    "Cancel",
+    "classroom-action live-cancel",
+    () => {
+      // One press is enough: the button goes quiet while the class closes.
+      cancelButton.disabled = true;
+      callbacks.onCancel();
+    },
+  );
+  cancelButton.hidden = true;
   controls.append(
     playButton,
     interruptButton,
     timeLabel,
     seekBar,
     spacer,
+    cancelButton,
     speedButton,
     captionsButton,
     voiceButton,
@@ -1062,6 +985,7 @@ export function mountLiveView(
 
   function togglePause() {
     if (!last || MESSAGE_PHASES.has(last.phase)) return;
+    if (last.phase === "preparing") return;
     const stopped = last.replay
       ? !last.replay.playing
       : last.phase === "paused";
@@ -1240,88 +1164,65 @@ export function mountLiveView(
   }
 
   /** Builds the screen for a phase. It is built once per phase; what changes
-   * while it is up (the streamed lines, the clock) is updated in place. */
+   * while it is up is updated in place. */
   function buildScreen(state: LiveViewState) {
     screenKind = state.phase;
-    screenParts = { lines: [] };
+    screenParts = {};
     const title =
-      state.phase === "preparing"
-        ? LIVE_PREPARING
-        : state.phase === "finished"
-          ? LIVE_FINISHED
-          : state.phase === "replaced"
-            ? "Class closed"
-            : "Something went wrong";
+      state.phase === "finished"
+        ? LIVE_FINISHED
+        : state.phase === "replaced"
+          ? "Class closed"
+          : "Something went wrong";
     const head = make("h2", "classroom-title", title);
     head.tabIndex = -1;
     const row = make("div", "classroom-row classroom-preparing-actions");
     const parts: HTMLElement[] = [head];
-    if (state.phase === "preparing") {
-      // Until the first line arrives (it can take minutes) the note is the
-      // only thing that says the class is being written.
-      const progress = progressParts("classroom-preparing", LIVE_PLANNING);
-      parts.push(progress.wrap);
-      const cancel = button("Cancel", () => {
-        // One press is enough: the button goes quiet while the class closes.
-        cancel.disabled = true;
-        callbacks.onCancel();
-      });
-      row.appendChild(cancel);
-      screenParts = { progress, lines: [] };
-    } else {
-      const text = make("p", "classroom-message-text");
-      if (state.phase !== "finished") text.setAttribute("role", "alert");
-      parts.push(text);
-      screenParts.text = text;
-      if (state.phase === "finished") {
-        // The scripted class's finished screen, with the same words and
-        // class names (src/classroom.ts, showFinished).
-        const work = make("section", "classroom-finish-work");
-        work.setAttribute("aria-label", "Work on first");
-        work.hidden = true;
-        work.appendChild(
-          make("h3", "classroom-finish-heading", "Work on first"),
-        );
-        const workList = make("ul", "classroom-finish-list");
-        work.appendChild(workList);
-        const reason = make("p", "classroom-error");
-        reason.setAttribute("role", "status");
-        parts.push(work, reason);
-        screenParts.work = work;
-        screenParts.workList = workList;
-        if (state.nextClass !== undefined && !state.replay) {
-          const waiting = state.nextClassWaiting === true;
-          const next = button(
-            waiting
-              ? liveNextClassWaitingLabel(state.nextClass)
-              : liveNextClassLabel(state.nextClass),
-            () => callbacks.onNextClass?.(),
-          );
-          next.disabled = waiting;
-          row.appendChild(next);
-          if (waiting) setText(reason, LIVE_NEXT_CLASS_WAIT);
-        } else if (state.canTakeQuestion && !state.replay)
-          row.appendChild(
-            button("Take the question now", () => {
-              const why = callbacks.onTakeQuestion?.();
-              if (why) setText(reason, why);
-            }),
-          );
-      }
-      if (state.phase === "failed")
-        row.appendChild(button("Retry", () => callbacks.onRetry()));
-      if (state.phase === "failed" && state.slides)
-        row.appendChild(button(LIVE_USE_SLIDES, () => callbacks.onSlides?.()));
-      if (state.phase === "finished" && state.canReplay)
-        row.appendChild(button("Watch it again", () => callbacks.onReplay()));
-      if (state.phase === "finished" && callbacks.onDiagnostics)
+    const text = make("p", "classroom-message-text");
+    if (state.phase !== "finished") text.setAttribute("role", "alert");
+    parts.push(text);
+    screenParts.text = text;
+    if (state.phase === "finished") {
+      // The scripted class's finished screen, with the same words and
+      // class names (src/classroom.ts, showFinished).
+      const work = make("section", "classroom-finish-work");
+      work.setAttribute("aria-label", "Work on first");
+      work.hidden = true;
+      work.appendChild(make("h3", "classroom-finish-heading", "Work on first"));
+      const workList = make("ul", "classroom-finish-list");
+      work.appendChild(workList);
+      const reason = make("p", "classroom-error");
+      reason.setAttribute("role", "status");
+      parts.push(work, reason);
+      screenParts.work = work;
+      screenParts.workList = workList;
+      if (state.nextClass !== undefined && !state.replay)
         row.appendChild(
-          button("Download lesson diagnostics", () =>
-            callbacks.onDiagnostics?.(),
+          button(liveNextClassLabel(state.nextClass), () =>
+            callbacks.onNextClass?.(),
           ),
         );
-      row.appendChild(button("Close", () => callbacks.onClose()));
+      else if (state.canTakeQuestion && !state.replay)
+        row.appendChild(
+          button("Take the question now", () => {
+            const why = callbacks.onTakeQuestion?.();
+            if (why) setText(reason, why);
+          }),
+        );
     }
+    if (state.phase === "failed")
+      row.appendChild(button("Retry", () => callbacks.onRetry()));
+    if (state.phase === "failed" && state.slides)
+      row.appendChild(button(LIVE_USE_SLIDES, () => callbacks.onSlides?.()));
+    if (state.phase === "finished" && state.canReplay)
+      row.appendChild(button("Watch it again", () => callbacks.onReplay()));
+    if (state.phase === "finished" && callbacks.onDiagnostics)
+      row.appendChild(
+        button("Download lesson diagnostics", () =>
+          callbacks.onDiagnostics?.(),
+        ),
+      );
+    row.appendChild(button("Close", () => callbacks.onClose()));
     parts.push(row);
     screen.replaceChildren(...parts);
     // A screen reader starts at the heading of the new screen.
@@ -1330,7 +1231,7 @@ export function mountLiveView(
 
   function renderScreen(state: LiveViewState) {
     // Whether a recording is on offer decides the finished screen's buttons.
-    const kind = `${state.phase}|${state.canReplay === true}|${state.slides === true}|${state.canTakeQuestion === true && !state.replay}|${state.replay ? "" : (state.nextClass ?? "")}|${state.nextClassWaiting === true && !state.replay}`;
+    const kind = `${state.phase}|${state.canReplay === true}|${state.slides === true}|${state.canTakeQuestion === true && !state.replay}|${state.replay ? "" : (state.nextClass ?? "")}`;
     if (
       screenKind !== state.phase ||
       screen.getAttribute("data-kind") !== kind
@@ -1340,16 +1241,6 @@ export function mountLiveView(
     }
     const parts = screenParts;
     if (!parts) return;
-    if (state.phase === "preparing") {
-      if (parts.progress)
-        updateProgress(
-          parts.progress,
-          state.progress?.lines ?? [],
-          state.elapsedMs,
-          LIVE_PREPARING,
-        );
-      return;
-    }
     if (!parts.text) return;
     if (parts.work && parts.workList) {
       const items = state.replay ? [] : (state.workOnFirst ?? []);
@@ -1429,95 +1320,63 @@ export function mountLiveView(
     }
   }
 
-  /** Draws (or brings up to date) the card of a slide being made in an
-   * item. A card is rebuilt only when its state changes; new lines and the
-   * clock are written in place. */
+  /** Draws (or brings up to date) the placeholder of a slide being made in
+   * an item. It is rebuilt only when its state changes. */
   function mountCard(item: StageItem, exhibit: LiveViewExhibit) {
     const card = exhibit.making!;
     const key = `${card.state}|${card.recorded === true}|${card.afterCheck === true}`;
-    if (item.card?.key !== key) {
-      item.mounted?.destroy();
-      item.mounted = undefined;
-      item.ink?.destroy();
-      item.ink = undefined;
-      item.handKey = undefined;
-      item.block = undefined;
-      item.blockKey = undefined;
-      item.labels = undefined;
-      item.photoUrl = undefined;
-      const wrap = make("div", "live-slide-card");
-      wrap.setAttribute("data-state", card.recorded ? "recorded" : card.state);
-      const next: NonNullable<StageItem["card"]> = { key };
-      if (card.state === "failed") {
-        const text = make("p", "live-slide-failed", LIVE_SLIDE_FAILED);
-        text.setAttribute("role", "alert");
-        wrap.appendChild(text);
-      } else if (card.recorded) {
-        const bar = make("div", "generation-bar");
-        bar.setAttribute("aria-hidden", "true");
-        bar.appendChild(make("span"));
-        wrap.append(
-          make("p", "generation-note live-slide-recorded", LIVE_SLIDE_RECORDED),
-          bar,
+    if (item.card?.key === key) return;
+    item.mounted?.destroy();
+    item.mounted = undefined;
+    item.ink?.destroy();
+    item.ink = undefined;
+    item.handKey = undefined;
+    item.block = undefined;
+    item.blockKey = undefined;
+    item.labels = undefined;
+    item.photoUrl = undefined;
+    const wrap = make("div", "live-slide-card");
+    wrap.setAttribute("data-state", card.recorded ? "recorded" : card.state);
+    const line = (className: string, text: string) => {
+      const p = make("p", className, text);
+      wrap.appendChild(p);
+      return p;
+    };
+    if (card.state === "failed")
+      line("live-slide-failed", LIVE_SLIDE_FAILED).setAttribute(
+        "role",
+        "alert",
+      );
+    else if (card.recorded) line("live-slide-recorded", LIVE_SLIDE_RECORDED);
+    else {
+      line(
+        "live-slide-line",
+        card.state === "ready" ? LIVE_SLIDE_READY : LIVE_SLIDE_SKETCHING,
+      );
+      // While a check is open, it says when the slide will go up.
+      if (card.afterCheck) line("live-slide-after", LIVE_SLIDE_AFTER_CHECK);
+      else if (card.state === "ready")
+        line("live-slide-note", LIVE_SLIDE_READY_NOTE);
+      if (card.state === "making") {
+        const stop = make(
+          "button",
+          "classroom-action live-slide-quiet",
+          LIVE_SLIDE_STOP,
         );
-      } else {
-        const progress = progressParts(
-          "live-slide-progress",
-          card.state === "ready"
-            ? card.afterCheck
-              ? LIVE_SLIDE_AFTER_CHECK
-              : LIVE_SLIDE_READY_NOTE
-            : card.state === "queued"
-              ? LIVE_SLIDE_QUEUED_NOTE
-              : LIVE_SLIDE_WAITING,
-          card.state !== "queued",
-        );
-        wrap.appendChild(progress.wrap);
-        next.progress = progress;
-        // While it is still on its way, the card says when it will go up.
-        if (card.afterCheck && card.state !== "ready")
-          wrap.appendChild(
-            make(
-              "p",
-              "generation-note live-slide-after",
-              LIVE_SLIDE_AFTER_CHECK,
-            ),
-          );
-        if (card.state === "making" || card.state === "queued") {
-          const stop = make(
-            "button",
-            "classroom-action live-slide-quiet",
-            LIVE_SLIDE_STOP,
-          );
-          stop.type = "button";
-          stop.addEventListener("click", () => {
-            // One press is enough: the button goes quiet while it stops.
-            stop.disabled = true;
-            callbacks.onStopSlide?.(exhibit.id);
-          });
-          const row = make("div", "classroom-row live-slide-actions");
-          row.appendChild(stop);
-          wrap.appendChild(row);
-          next.stop = stop;
-        } else {
-          // Made: the lines are all done and the clock has stopped.
-          progress.wrap.classList.add("is-done");
-        }
-      }
-      item.body.replaceChildren(wrap);
-      item.card = next;
-      redrawn = true;
-    }
-    const progress = item.card.progress;
-    if (progress) {
-      updateProgress(progress, card.lines, card.elapsedMs, LIVE_SLIDE_MAKING);
-      if (card.state === "ready") {
-        // Every line is done, and the note says what happens next.
-        for (const li of Array.from(progress.list.children))
-          li.className = "done";
-        setHidden(progress.note, false);
+        stop.type = "button";
+        stop.addEventListener("click", () => {
+          // One press is enough: the button goes quiet while it stops.
+          stop.disabled = true;
+          callbacks.onStopSlide?.(exhibit.id);
+        });
+        const row = make("div", "classroom-row live-slide-actions");
+        row.appendChild(stop);
+        wrap.appendChild(row);
       }
     }
+    item.body.replaceChildren(wrap);
+    item.card = { key };
+    redrawn = true;
   }
 
   /** Takes the voice notice away for the rest of the view. */
@@ -1751,15 +1610,8 @@ export function mountLiveView(
       } else if (stale(item, exhibit, state.hand))
         mountItem(item, exhibit, state.hand);
       item.el.classList.toggle("is-making", !!exhibit.making);
-      const title = exhibit.making
-        ? exhibit.making.state === "ready" && !exhibit.making.recorded
-          ? LIVE_SLIDE_READY
-          : exhibit.making.state === "failed"
-            ? ""
-            : exhibit.making.state === "queued"
-              ? LIVE_SLIDE_QUEUED
-              : LIVE_SLIDE_MAKING
-        : (exhibit.title ?? "");
+      // A placeholder says it all in its own line.
+      const title = exhibit.making ? "" : (exhibit.title ?? "");
       setText(item.title, title);
       setHidden(item.title, !title);
       syncTools(item, exhibit);
@@ -1780,20 +1632,34 @@ export function mountLiveView(
       const exhibit = shownAs(into);
       if (became) setText(live, liveSlideShown(exhibit?.title));
       else if (exhibit?.making) {
-        if (exhibit.making.state !== "failed")
+        const { state: at, recorded } = exhibit.making;
+        if (at !== "failed")
           setText(
             live,
-            exhibit.making.state === "queued"
-              ? LIVE_SLIDE_QUEUED
-              : LIVE_SLIDE_MAKING,
+            recorded
+              ? LIVE_SLIDE_RECORDED
+              : at === "ready"
+                ? LIVE_SLIDE_READY
+                : LIVE_SLIDE_SKETCHING,
           );
       } else if (exhibit?.title) setText(live, `Now showing: ${exhibit.title}`);
     }
   }
 
+  /** The waiting line a screen reader was last told. */
+  let announced = "";
+
   function renderCaption(state: LiveViewState) {
     const caption = state.caption;
-    const on = captionsOn && !!caption && caption.text.trim() !== "";
+    const waiting = state.waiting === true;
+    // A waiting line is shown whatever the choice: it is all there is.
+    const on = (captionsOn || waiting) && !!caption?.text.trim();
+    // It is not in the conversation, so a screen reader is told it here.
+    const line = waiting ? (caption?.text ?? "") : "";
+    if (line !== announced) {
+      announced = line;
+      if (line) setText(live, line);
+    }
     setHidden(captionEl, !on);
     setAttr(captionsButton, "aria-pressed", String(captionsOn));
     setAttr(
@@ -1919,8 +1785,10 @@ export function mountLiveView(
     // Without a working microphone the button tries it again, so it says so
     // instead of offering a mute that would not happen.
     const retry = !mic.available && !mic.muted;
-    setHidden(micButton, !!state.replay);
-    setHidden(micChip, !!state.replay);
+    // The microphone is not on while the class is being prepared.
+    const off = !!state.replay || state.phase === "preparing";
+    setHidden(micButton, off);
+    setHidden(micChip, off);
     setAttr(
       micButton,
       "aria-label",
@@ -1977,6 +1845,7 @@ export function mountLiveView(
 
   function renderControls(state: LiveViewState) {
     const { phase, replay } = state;
+    const preparing = phase === "preparing";
     const stopped = replay ? !replay.playing : phase === "paused";
     const label = stopped ? (replay ? "Play" : "Resume") : "Pause";
     if (playButton.getAttribute("data-label") !== label) {
@@ -1984,10 +1853,22 @@ export function mountLiveView(
       playButton.replaceChildren(stopped ? ICONS.play() : ICONS.pause());
     }
     setAttr(playButton, "aria-label", `${label} (Space)`);
-    // Nothing is running yet while the tutor is being reached.
-    playButton.disabled = phase === "connecting" && !replay;
-    setHidden(interruptButton, !!replay);
+    // Nothing is running yet while the class is prepared and the tutor is
+    // being reached.
+    playButton.disabled = preparing || (phase === "connecting" && !replay);
+    setHidden(playButton, preparing);
+    setHidden(interruptButton, !!replay || preparing);
     interruptButton.disabled = !canInterrupt(state);
+    setHidden(timeLabel, preparing);
+    setHidden(speedButton, preparing);
+    setHidden(captionsButton, preparing);
+    if (!preparing) {
+      // A hidden button keeps no focus: it goes to the class.
+      const held = document.activeElement === cancelButton;
+      cancelButton.disabled = false;
+      setHidden(cancelButton, true);
+      if (held) root.focus({ preventScroll: true });
+    } else setHidden(cancelButton, false);
 
     setHidden(seekBar, !replay);
     if (replay) {
@@ -2004,12 +1885,8 @@ export function mountLiveView(
       setText(timeLabel, `${liveClock(position)} / ${liveClock(length)}`);
     } else {
       dragAt = undefined;
-      setText(
-        timeLabel,
-        state.minutes > 0
-          ? `${liveClock(state.elapsedMs)} / about ${state.minutes} min`
-          : liveClock(state.elapsedMs),
-      );
+      // The time so far only: a live class has no length.
+      setText(timeLabel, liveClock(state.elapsedMs));
     }
 
     setText(speedButton, `${state.rate}x`);
@@ -2037,11 +1914,24 @@ export function mountLiveView(
     setAttr(voiceButton, "aria-pressed", String(!sounding));
     voiceButton.disabled = !voice.available;
     voiceButton.title = voice.name ? `Voice: ${voice.name}` : "";
-    if (voice.available) {
-      if (voiceNoticeStarted) endVoiceNotice();
+    // Nothing is said of the voice before it is known.
+    if (preparing) {
+      renderMic(state);
+      return;
+    }
+    if (voice.available && voice.on && voice.failed) {
+      // Stays for as long as the class is silent for it.
+      if (voiceNoticeTimer !== undefined) clearTimeout(voiceNoticeTimer);
+      voiceNoticeTimer = undefined;
+      voiceFailShown = true;
+      setText(notice, LIVE_VOICE_OFF);
+      setHidden(notice, false);
+    } else if (voice.available) {
+      if (voiceNoticeStarted || voiceFailShown) endVoiceNotice();
+      voiceFailShown = false;
     } else if (!voiceNoticeStarted) {
       voiceNoticeStarted = true;
-      setText(notice, "Voice off: the class goes on in captions.");
+      setText(notice, LIVE_VOICE_OFF);
       setHidden(notice, false);
       voiceNoticeTimer = setTimeout(endVoiceNotice, LIVE_VOICE_NOTICE_MS);
     }
@@ -2053,6 +1943,12 @@ export function mountLiveView(
 
   function renderClass(state: LiveViewState, prev: LiveViewState | undefined) {
     const { phase } = state;
+    // While the class is prepared there is no conversation yet: the stage,
+    // the tutor's line on it and Cancel.
+    const preparing = phase === "preparing";
+    root.classList.toggle("is-preparing", preparing);
+    setHidden(side, preparing);
+    setHidden(handle, preparing);
     setText(
       progress,
       state.replay
@@ -2077,9 +1973,16 @@ export function mountLiveView(
     root.classList.toggle("is-paused", paused);
     setHidden(
       speakingEl,
-      !(phase === "teaching" && state.voice.available && state.voice.on),
+      !(
+        phase === "teaching" &&
+        state.voice.available &&
+        state.voice.on &&
+        !state.voice.failed
+      ),
     );
-    const status = state.replay ? "" : (LIVE_STATUS[phase] ?? "");
+    // A waiting line says it instead of "joining" or "thinking".
+    const status =
+      state.replay || state.waiting ? "" : (LIVE_STATUS[phase] ?? "");
     setText(statusEl, status);
     setHidden(statusEl, status === "");
     setText(errorEl, state.error ?? "");
@@ -2164,6 +2067,21 @@ export function mountLiveView(
   const onKey = (event: KeyboardEvent) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
     const target = targetElement(event);
+    // "Press Space to resume": an empty message box has nothing to put a
+    // space into, so it resumes there too (the box often holds the focus
+    // when the class pauses itself).
+    if (
+      (event.key === " " || event.key === "Spacebar") &&
+      event.target === composerText &&
+      composerText.value === "" &&
+      !event.isComposing &&
+      last?.phase === "paused" &&
+      !last.replay
+    ) {
+      event.preventDefault();
+      if (!event.repeat) togglePause();
+      return;
+    }
     const typing = !!target?.closest("textarea, input, select");
     if (event.key === "Escape") {
       // Esc in a text box belongs to the box: it never opens the app's menu
@@ -2188,10 +2106,11 @@ export function mountLiveView(
       event.preventDefault();
       interrupt();
     } else if (key === "m") {
-      if (last.replay) return;
+      if (last.replay || last.phase === "preparing") return;
       event.preventDefault();
       callbacks.onToggleMic();
     } else if (key === "c") {
+      if (last.phase === "preparing") return;
       event.preventDefault();
       captionsButton.click();
     } else if ((key === "j" || key === "l") && last.replay) {

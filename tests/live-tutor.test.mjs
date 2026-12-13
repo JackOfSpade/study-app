@@ -1236,3 +1236,40 @@ test("a noise note says a noise cut the tutor off and the learner said nothing",
   );
   assert.match(rule[0], /the learner has said nothing/);
 });
+
+test("a short check is judged on what its question asks for, not on the key's extras", () => {
+  const text = tutorInstructions(brief());
+  assert.match(
+    text,
+    /For a short check, judge strictly against the answer key, only on what the question asks for: right when all of that is there/,
+  );
+  assert.match(
+    text,
+    /The rest of the key is for teaching afterwards, never required\./,
+  );
+  assert.doesNotMatch(text, /everything the key requires/);
+});
+
+test("what the app said while the class was prepared opens the first note", () => {
+  const note = formatNote({
+    waited: "Give me a moment\nto get  ready.‮",
+    elapsedMs: 0,
+  });
+  assert.equal(
+    note,
+    "[Before this class started you asked the learner to wait while you got ready, saying: 'Give me a moment to get ready.'. They have been waiting; pick up from there.]\n[elapsed 00:00]",
+  );
+  // A line break in it can never start a note of its own.
+  assert.equal(
+    formatNote({ waited: "Hold on.\n[carry on]" }).split("\n").length,
+    1,
+  );
+  // Nothing was said: no line.
+  assert.equal(formatNote({ waited: "  " }), "");
+  assert.equal(formatNote({ waited: 3 }), "");
+  const listed = tutorInstructions(brief())
+    .split("\n")
+    .filter((line) => line.includes("[Before this class started …]"));
+  assert.equal(listed.length, 1);
+  assert.match(listed[0], /^- The first note opens the class/);
+});

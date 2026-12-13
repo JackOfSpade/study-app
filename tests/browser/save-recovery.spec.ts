@@ -26,26 +26,20 @@ test("a failed full-record import reports a clear unsaved warning", async ({
   await waitForStudyApp(page);
   await page.evaluate(() => (window as any).__studyApp.openAgentMenu());
   await page.locator("#settings-toggle").click();
-  const { candidate, originalSeq, originalLocal } = await page.evaluate(
-    async () => {
-      const root = "/src/",
-        { decode, encode, flushSaves } = await import(root + "persistence.ts");
-      await flushSaves();
-      const current = (window as any).__studyApp.record,
-        copy = decode(encode(current));
-      copy.seq = current.seq + 321;
-      return {
-        candidate: encode(copy),
-        originalSeq: current.seq,
-        originalLocal: localStorage.getItem("study-save-v1"),
-      };
-    },
-  );
+  const { candidate, originalSeq } = await page.evaluate(async () => {
+    const root = "/src/",
+      { decode, encode, flushSaves } = await import(root + "persistence.ts");
+    await flushSaves();
+    const current = (window as any).__studyApp.record,
+      copy = decode(encode(current));
+    copy.seq = current.seq + 321;
+    return { candidate: encode(copy), originalSeq: current.seq };
+  });
   await page.evaluate(() => {
     const originalSetItem = Storage.prototype.setItem,
       originalTransaction = IDBDatabase.prototype.transaction;
     Storage.prototype.setItem = function (key, value) {
-      if (key === "study-save-v1")
+      if (key === "study-save-v1" || key === "study-save-journal")
         throw new DOMException(
           "Synthetic local save denial",
           "QuotaExceededError",
@@ -74,12 +68,15 @@ test("a failed full-record import reports a clear unsaved warning", async ({
   );
   // Cleared, so choosing the same file again once storage works imports it.
   await expect(page.locator("#import")).toHaveValue("");
+  // Neither localStorage copy took the import. The older full copy, which
+  // IndexedDB already holds, was cleared to make room for a journal.
   expect(
     await page.evaluate(() => ({
       seq: (window as any).__studyApp.record.seq,
       local: localStorage.getItem("study-save-v1"),
+      journal: localStorage.getItem("study-save-journal"),
     })),
-  ).toEqual({ seq: originalSeq + 321, local: originalLocal });
+  ).toEqual({ seq: originalSeq + 321, local: null, journal: null });
   await page.reload();
   await waitForStudyApp(page);
   expect(await page.evaluate(() => (window as any).__studyApp.record.seq)).toBe(
@@ -272,6 +269,62 @@ test("durable saves retain a large draft beyond localStorage capacity", async ({
           .length,
     ),
   ).toBe(size);
+});
+
+test("past the localStorage quota, an edit made as the page closes is recovered", async ({
+  page,
+}) => {
+  await mockClaudeStudy(page);
+  const id = await openStudyQuestion(page);
+  await page.evaluate(async (id) => {
+    const g = (window as any).__studyApp.record;
+    g.encounters[id].workspace = Array.from(
+      { length: 400_000 },
+      (_, i) => `line ${i} of synthetic history`,
+    ).join("\n");
+    const root = "/src/";
+    const { save } = await import(/* @vite-ignore */ root + "persistence.ts");
+    await save(g);
+  }, id);
+  const closed = await page.evaluate(async (id) => {
+    // The IndexedDB write of the closing save never happens.
+    const original = IDBDatabase.prototype.transaction;
+    IDBDatabase.prototype.transaction = function (
+      this: IDBDatabase,
+      ...args: Parameters<IDBDatabase["transaction"]>
+    ) {
+      if (args[1] === "readwrite")
+        throw new DOMException("Synthetic close", "AbortError");
+      return original.apply(this, args);
+    } as typeof IDBDatabase.prototype.transaction;
+    (window as any).__studyApp.record.encounters[id].chatDraft =
+      "Synthetic reasoning typed as the page closed";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    const from = performance.now();
+    document.dispatchEvent(new Event("visibilitychange"));
+    return {
+      ms: Math.round(performance.now() - from),
+      full: localStorage.getItem("study-save-v1"),
+      journal: localStorage.getItem("study-save-journal")?.length,
+    };
+  }, id);
+  test.info().annotations.push({
+    type: "closing save",
+    description: `${closed.ms} ms, journal of ${closed.journal} characters`,
+  });
+  expect(closed.full).toBeNull();
+  expect(closed.journal).toBeLessThan(100_000);
+  await page.reload();
+  await waitForStudyApp(page);
+  expect(
+    await page.evaluate(
+      (id) => (window as any).__studyApp.record.encounters[id].chatDraft,
+      id,
+    ),
+  ).toBe("Synthetic reasoning typed as the page closed");
 });
 
 test("a save under the earlier storage names loads and then moves to the new names", async ({

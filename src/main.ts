@@ -2076,9 +2076,9 @@ window.addEventListener("storage", (event) => {
   studySession.render();
 });
 // A closing tab gets a full save. Its synchronous localStorage copy lands
-// even when the IndexedDB write cannot finish before the page goes away, but
-// only while the save fits the browser's localStorage quota; past that the
-// IndexedDB write is the only copy.
+// even when the IndexedDB write cannot finish before the page goes away; past
+// the browser's localStorage quota that copy is a journal of what IndexedDB
+// does not hold yet (src/save-journal.ts).
 window.addEventListener("pagehide", () => {
   void persistNow();
   void lessons.flush();

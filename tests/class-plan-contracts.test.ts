@@ -112,8 +112,8 @@ test("the scripted class prompt baselines match their recorded digests", () => {
 // The class-plan prompt baseline, kept independently of the scripted class
 // because it composes shared class rules with its own planning policy.
 const PLAN_BASELINE: [number, string] = [
-  29419,
-  "b737a009eaab767a5bc9745ed525d02f2785a9793f0dd08dcda4e6968993feb3",
+  30563,
+  "0a1618f018dd1dd74c1380193e496b5e8b4cecb3783d271df62b615d3b91c225",
 ];
 
 test("the lesson plan prompt matches its recorded digest", () => {
@@ -325,6 +325,7 @@ test("the plan prompt asks for a lecture of about 30 minutes and how to continue
     /When payload\.attemptRecord is present too, .* re-teaches them/,
     /the whole topic only when plan\.lastPart is true/,
     /about 30 when plan\.lastPart is false/,
+    /Whatever a short check's answer requires must be asked for in its prompt/,
   ])
     assert.match(policy, rule);
 });

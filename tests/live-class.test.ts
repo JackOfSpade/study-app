@@ -25,6 +25,8 @@ import type { LiveClassHost } from "../src/live-class";
 import { LiveError } from "../src/live-client";
 import { LiveSlideError } from "../src/live-exhibit";
 import type { LiveEvent, ReplyTag } from "../src/live-client";
+import type { LiveAudio } from "../src/live-player";
+import { silentAlignment } from "../src/classroom-timing";
 import type { LiveListen, LiveListenOptions } from "../src/live-listen";
 import type { MarkCheck } from "../src/live-overlay";
 import { LIVE_PREPARE_CANCELLED, LivePrepareError } from "../src/live-prepare";
@@ -35,7 +37,12 @@ import type {
   LiveClassRecord,
   LiveLogEntry,
 } from "../src/live-types";
-import { LIVE_NEXT_CLASS_WAIT } from "../src/live-view";
+import {
+  LIVE_CHECK_IN_LINES,
+  LIVE_CHECK_IN_MS,
+  LIVE_PREPARING_LINES,
+  LIVE_RESTART_LINE,
+} from "../src/live-waiting";
 import type { LiveViewCallbacks, LiveViewState } from "../src/live-view";
 import { lecturePlan, planFixture } from "./class-plan-fixture";
 import { LIVE_LIMITS as LIVE_ROUTE_LIMITS } from "../scripts/live-route.mjs";
@@ -130,6 +137,12 @@ function setup(
     makeSlide?: LiveClassHost["makeSlide"];
     /** Photos the store holds, by id. */
     pictures?: Map<string, Blob>;
+    /** Clips in the test's place (the voice is then available). */
+    speak?: (text: string, voiceId?: string) => Promise<unknown>;
+    /** The view's audio element: without one no clip is ever sounded. */
+    audio?: LiveAudio;
+    /** Drawing the class's voice fails. */
+    drawFails?: boolean;
   } = {},
 ) {
   // The clock -----------------------------------------------------------
@@ -341,12 +354,14 @@ function setup(
     },
     voice: {
       async status() {
-        return { available: options.mic === true };
+        return { available: options.mic === true || !!options.speak };
       },
       async draw() {
+        if (options.drawFails) throw new Error("no voice could be drawn");
         return { voiceId: "voice1", gender: "female" as const };
       },
-      async speak() {
+      async speak(text: string, _signal: AbortSignal, voiceId?: string) {
+        if (options.speak) return options.speak(text, voiceId);
         // No clip: the sentence is spoken on the silent clock.
         throw new Error("no voice in this test");
       },
@@ -464,7 +479,7 @@ function setup(
       return {
         render: (state: LiveViewState) => states.push(structuredClone(state)),
         destroy() {},
-        audio: undefined,
+        audio: options.audio,
         stageElement: () => ({}) as HTMLElement,
         exhibitElement: () => undefined,
         overlayElement: () => ({}) as HTMLElement,
@@ -592,9 +607,13 @@ function setup(
   };
 }
 
-/** Opens a class and returns once the first note has been sent. */
+/** Opens a class and returns once the first note has been sent. Unless a
+ * test says otherwise the class is already written, so nothing is said before
+ * the tutor's own first words (a class still to be prepared has the tutor
+ * asking the learner to wait; see the waiting line tests). */
 async function started(options: Parameters<typeof setup>[0] = {}) {
-  const s = setup(options);
+  const written = options.stored || options.lectures || options.prepare;
+  const s = setup(written ? options : { stored: readyRecord(), ...options });
   void s.live.open(TOPIC);
   await settle();
   assert.equal(s.turns.length, 1, "the first note was sent");
@@ -602,12 +621,20 @@ async function started(options: Parameters<typeof setup>[0] = {}) {
 }
 
 test("a class runs from one click to its end and hands its result on", async () => {
-  const s = await started();
+  const s = setup();
+  void s.live.open(TOPIC);
+  await settle();
+  assert.equal(s.turns.length, 1, "the first note was sent");
   assert.equal(s.prepares(), 1);
   assert.equal(s.opens.length, 1);
   assert.match(s.opens[0].instructions, /How a queue works/);
   assert.match(s.opens[0].instructions, /READY/);
-  assert.match(s.turns[0].note, /^\[elapsed 00:00\]/);
+  // The tutor is told what the learner heard while the class was made ready.
+  assert.match(
+    s.turns[0].note,
+    /^\[Before this class started you asked the learner to wait/,
+  );
+  assert.match(s.turns[0].note, /\n\[elapsed 00:00\]/);
   assert.match(s.turns[0].note, /\[not yet covered: p1, p2, p3\]/);
   assert.match(s.turns[0].note, /\[on screen: nothing\]/);
   assert.match(s.turns[0].note, /\[carry on\]$/);
@@ -622,7 +649,8 @@ test("a class runs from one click to its end and hands its result on", async () 
   s.turns[0].say(bye, [tag("end-class", {}, bye.length)]);
   s.turns[0].done();
   await settle();
-  assert.equal(s.view().phase, "teaching");
+  // The tutor's words queue behind the line still asking the learner to wait.
+  await s.until(() => s.view().phase === "teaching", "the tutor to begin");
   await s.until(() => s.view().phase === "finished", "the class to finish");
 
   const row = s.row()!;
@@ -1047,7 +1075,6 @@ test("cancel while the class is being prepared goes back", async () => {
     prepare: (input) =>
       new Promise((_resolve, reject) => {
         signal = input.signal;
-        input.onProgress?.(["What order a queue gives things back in"]);
         input.signal?.addEventListener("abort", () =>
           reject(new LivePrepareError(LIVE_PREPARE_CANCELLED, true)),
         );
@@ -1056,10 +1083,10 @@ test("cancel while the class is being prepared goes back", async () => {
   void s.live.open(TOPIC);
   await settle();
   assert.equal(s.view().phase, "preparing");
-  assert.deepEqual(s.view().progress?.lines, [
-    "What order a queue gives things back in",
-  ]);
+  assert.ok(s.view().caption, "the tutor is asking the learner to wait");
   s.callbacks().onCancel();
+  // The tutor stops at once, before the preparation has ended.
+  assert.equal(s.view().caption, undefined);
   await settle();
   assert.equal(signal?.aborted, true);
   assert.equal(s.closes(), 1);
@@ -3455,40 +3482,450 @@ test("at most as many items as the scripted screen lists are put on the list", a
   assert.equal(items.length, MAX_WORK_ON);
 });
 
-test("preparing with no progress shows a clock that ticks and stops with the preparing", async () => {
-  let progress: ((lines: string[]) => void) | undefined;
-  let fail: (() => void) | undefined;
-  const s = setup({
-    prepare: (input) =>
-      new Promise((_resolve, reject) => {
-        progress = input.onProgress;
-        fail = () =>
-          reject(new LivePrepareError("The class could not be written."));
-      }),
-  });
+/** A preparation the test ends by hand, as live-prepare would: the record it
+ * gives has the voice that was drawn for it. */
+function heldPreparation(rows: () => ReturnType<typeof setup>["rows"]) {
+  let finish!: () => Promise<void>;
+  let fail!: () => void;
+  const prepare = (input: PrepareLiveClassInput) =>
+    new Promise<LiveClassRecord>((resolve, reject) => {
+      const voice = input.drawVoice?.(input.signal!);
+      finish = async () => {
+        const voiced = await voice;
+        const row = readyRecord(voiced?.voiceId ? voiced : {});
+        rows().set(row.key, row);
+        resolve(structuredClone(row));
+        await settle();
+      };
+      fail = () =>
+        reject(new LivePrepareError("The class could not be written."));
+    });
+  return { prepare, finish: () => finish(), fail: () => fail() };
+}
+
+/** A class being prepared. */
+async function preparing(options: Parameters<typeof setup>[0] = {}) {
+  let s!: ReturnType<typeof setup>;
+  const held = heldPreparation(() => s.rows);
+  s = setup({ prepare: held.prepare, ...options });
   void s.live.open(TOPIC);
   await settle();
   assert.equal(s.view().phase, "preparing");
-  assert.deepEqual(s.view().progress?.lines, []);
-  const at0 = s.view().elapsedMs;
-  await s.advance(1000);
-  assert.equal(s.view().elapsedMs - at0, 1000);
-  await s.advance(2000);
-  assert.equal(s.view().elapsedMs - at0, 3000);
-  // A line arrives: shown, and the clock goes on.
-  progress?.(["What order a queue gives things back in"]);
-  await s.advance(1000);
-  assert.deepEqual(s.view().progress?.lines, [
-    "What order a queue gives things back in",
-  ]);
-  assert.equal(s.view().elapsedMs - at0, 4000);
-  // Preparing ends: nothing is drawn any more, so no timer is left running.
-  fail?.();
+  return { s, held };
+}
+
+const isCheckIn = (text = "") => LIVE_CHECK_IN_LINES.includes(text);
+
+test("while a class is prepared the tutor asks the learner to wait, checks in once after five minutes, and nothing of it is teaching", async () => {
+  const { s, held } = await preparing();
+  const line = s.view().caption!.text;
+  assert.ok(LIVE_PREPARING_LINES.includes(line), line);
+  assert.equal(s.view().waiting, true);
+  // No clock, no conversation: just the line.
+  assert.equal(s.view().elapsedMs, 0);
+  await s.advance(3000);
+  assert.equal(s.view().elapsedMs, 0);
+  assert.equal(s.view().phase, "preparing", "a waiting line is not teaching");
+  assert.ok(s.view().caption!.heardChars > 0);
+  assert.deepEqual(s.view().transcript, []);
+  await s.advance(60_000);
+  assert.equal(
+    s.view().caption?.text,
+    line,
+    "the line stays; nothing is added",
+  );
+  await s.advance(LIVE_CHECK_IN_MS - 63_000);
+  const more = s.view().caption!.text;
+  assert.ok(isCheckIn(more), more);
+  await s.advance(LIVE_CHECK_IN_MS * 2);
+  assert.equal(s.view().caption?.text, more, "one check-in only");
+  assert.ok(!s.events.some((e) => e.type === "live-first-audio"));
+  assert.equal(s.turns.length, 0);
+
+  // Ready: teaching starts by itself, and the tutor is told once what the
+  // learner heard.
+  await held.finish();
+  assert.equal(s.turns.length, 1);
+  assert.ok(
+    s.turns[0].note.startsWith(
+      "[Before this class started you asked the learner to wait",
+    ),
+    s.turns[0].note,
+  );
+  assert.ok(s.turns[0].note.includes(`${line} ${more}`), s.turns[0].note);
+  assert.equal(s.row()!.startedAt, undefined);
+  assert.deepEqual(s.row()!.log, []);
+  const first = "A queue hands things back in order.";
+  s.turns[0].say(first, [tag("wait", { s: "20" }, first.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  assert.equal(s.view().waiting, undefined);
+  assert.ok(s.row()!.startedAt);
+  assert.deepEqual(
+    s.row()!.log.map((e) => e.text),
+    [first],
+  );
+  assert.deepEqual(
+    s.view().transcript.map((t) => t.text),
+    [first],
+  );
+  s.callbacks().onSay("ok");
+  await settle();
+  assert.doesNotMatch(s.turns[1].note, /asked the learner to wait/);
+});
+
+test("a preparation that fails or is closed stops the line and leaves no timer", async () => {
+  const { s, held } = await preparing();
+  held.fail();
   await settle();
   assert.equal(s.view().phase, "failed");
+  assert.equal(s.view().caption, undefined);
   const drawn = s.states.length;
+  await s.advance(LIVE_CHECK_IN_MS * 2);
+  assert.equal(s.states.length, drawn, "nothing is drawn any more");
+
+  const closed = await preparing();
+  closed.s.callbacks().onClose();
+  const after = closed.s.states.length;
+  await closed.s.advance(LIVE_CHECK_IN_MS * 2);
+  assert.equal(closed.s.states.length, after);
+});
+
+test("the waiting line is spoken in the class's voice, is not cut when the class is ready, and the tutor's words follow it", async () => {
+  const spoken: { text: string; voiceId?: string }[] = [];
+  const clips: { text: string; voiceId?: string }[] = [];
+  const { s, held } = await preparing({
+    speak: async (text, voiceId) => {
+      spoken.push({ text, voiceId });
+      clips.push({ text, voiceId });
+      throw new Error("no clip in this test");
+    },
+  });
+  const line = s.view().caption!.text;
+  await s.advance(500);
+  await held.finish();
+  assert.equal(s.turns.length, 1);
+  // Still being said as the class connects, and no "thinking" over it.
+  assert.equal(s.view().phase, "thinking");
+  assert.equal(s.view().waiting, true);
+  assert.equal(s.view().caption?.text, line);
+  const first = "Here we go.";
+  s.turns[0].say(first, [tag("wait", { s: "20" }, first.length)]);
+  s.turns[0].done();
+  await settle();
+  assert.equal(s.view().caption?.text, line, "the line is left to finish");
+  await s.until(() => s.view().phase === "listening", "the tutor");
+  assert.equal(
+    clips.filter((c) => c.text === line).length,
+    1,
+    "asked for once, never said again",
+  );
+  assert.ok(
+    spoken.every((c) => c.voiceId === "voice1"),
+    JSON.stringify(spoken),
+  );
+});
+
+test("with no voice to draw, the waiting line is captions only, never in a default voice", async () => {
+  const spoken: string[] = [];
+  const { s } = await preparing({
+    drawFails: true,
+    speak: async (text) => {
+      spoken.push(text);
+      throw new Error("no clip");
+    },
+  });
   await s.advance(5000);
-  assert.equal(s.states.length, drawn);
+  assert.ok(s.view().caption!.heardChars > 0);
+  assert.deepEqual(spoken, []);
+});
+
+test("taking the floor while the waiting line is still being said does not put it in what was heard", async () => {
+  const { s, held } = await preparing();
+  const line = s.view().caption!.text;
+  await s.advance(1500);
+  await held.finish();
+  s.turns[0].say("The front is where things leave.");
+  await settle();
+  assert.equal(s.callbacks().onSay("Why?"), true);
+  await settle();
+  const note = s.turns[1].note;
+  assert.ok(
+    note.includes("Not heard: 'The front is where things leave.'"),
+    note,
+  );
+  const cut = note.split("\n").find((l) => l.includes("interrupted"))!;
+  assert.ok(!cut.includes(line.slice(0, 20)), cut);
+  // The tutor had answered nothing yet: it is told about the wait again.
+  assert.ok(note.startsWith("[Before this class started"), note);
+  assert.deepEqual(
+    s.row()!.log.map((e) => e.role),
+    ["learner"],
+  );
+});
+
+test("a join that fails while the line's clip is on its way leaves nothing to sound", async () => {
+  const clips: (() => void)[] = [];
+  const played: string[] = [];
+  let s!: ReturnType<typeof setup>;
+  const held = heldPreparation(() => s.rows);
+  const audio = soundingAudio(() => 0);
+  const play = audio.play.bind(audio);
+  audio.play = (url, from) => {
+    played.push(url);
+    return play(url, from);
+  };
+  s = setup({
+    prepare: held.prepare,
+    audio,
+    speak: (text) =>
+      new Promise((resolve) =>
+        clips.push(() =>
+          resolve({ url: "clip", alignment: silentAlignment(text) }),
+        ),
+      ),
+  });
+  void s.live.open(TOPIC);
+  await settle();
+  s.failOpen("LIVE_UNREACHABLE");
+  await held.finish();
+  assert.equal(s.view().phase, "failed");
+  for (const arrive of clips.splice(0)) arrive();
+  await settle();
+  assert.deepEqual(played, []);
+  assert.equal(s.view().caption, undefined);
+  assert.equal(s.view().waiting, undefined);
+});
+
+test("a join tried again still tells the tutor what the learner heard", async () => {
+  const { s, held } = await preparing();
+  const line = s.view().caption!.text;
+  s.failOpen("LIVE_UNREACHABLE");
+  await held.finish();
+  assert.equal(s.view().phase, "failed");
+  s.failOpen(undefined);
+  s.callbacks().onRetry();
+  await settle();
+  assert.ok(
+    s.turns[0].note.startsWith("[Before this class started"),
+    s.turns[0].note,
+  );
+  assert.ok(s.turns[0].note.includes(line));
+});
+
+test("a session started again before the tutor spoke is still told about the wait", async () => {
+  const { s, held } = await preparing({ holdRestart: true });
+  await held.finish();
+  s.turns[0].fail("WARM_TURN_IDLE");
+  await settle();
+  s.callbacks().onSay("are you there");
+  await settle();
+  s.heldRestarts[0]();
+  await settle();
+  assert.match(s.turns[1].note, /asked the learner to wait/);
+  assert.match(s.turns[1].note, /are you there/);
+  // Answered once, it is not said again.
+  const text = "Yes, here I am.";
+  s.turns[1].say(text, [tag("wait", { s: "20" }, text.length)]);
+  s.turns[1].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  s.callbacks().onSay("good");
+  await settle();
+  assert.doesNotMatch(s.turns[2].note, /asked the learner to wait/);
+});
+
+test("a short sound while the restart line's clip is loading does not mark the reply as unspoken", async () => {
+  const s = await started({
+    holdRestart: true,
+    mic: true,
+    holdTranscribe: true,
+    speak: (text) =>
+      text === LIVE_RESTART_LINE
+        ? new Promise(() => {})
+        : Promise.resolve({ url: "clip", alignment: silentAlignment(text) }),
+  });
+  s.turns[0].fail("WARM_TURN_IDLE");
+  await settle();
+  s.mic().onSpeechStart();
+  s.mic().onShort();
+  await settle();
+  s.heldRestarts[0]();
+  await settle();
+  const text = "A queue hands things back in order.";
+  s.turns[1].say(text, [tag("wait", { s: "20" }, text.length)]);
+  s.turns[1].done();
+  await s.until(() => s.turns.length > 2, "the silence note");
+  assert.match(s.turns[2].note, /learner silent/);
+  assert.doesNotMatch(s.turns[2].note, /interrupted|not spoken/);
+});
+
+test("a restarted session says one line meanwhile, which is in no record, and a paused class says nothing and stays paused", async () => {
+  const s = await started({ holdRestart: true });
+  const text = "We start with the front.";
+  s.turns[0].say(text, [tag("wait", { s: "20" }, text.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  s.callbacks().onSay("go on");
+  await settle();
+  s.turns[1].fail("WARM_TURN_IDLE");
+  await settle();
+  assert.equal(s.view().caption?.text, LIVE_RESTART_LINE);
+  assert.equal(s.view().waiting, true);
+  await s.advance(1000);
+  assert.equal(s.view().phase, "thinking");
+  s.heldRestarts[0]();
+  await settle();
+  assert.equal(s.turns.length, 3);
+  assert.doesNotMatch(s.turns[2].note, /lost my place/);
+  assert.ok(!s.row()!.log.some((e) => e.text === LIVE_RESTART_LINE));
+  assert.ok(!s.view().transcript.some((t) => t.text === LIVE_RESTART_LINE));
+
+  // Paused while a restart is under way: it stays paused.
+  const p = await started({ holdRestart: true });
+  p.turns[0].say(text);
+  await settle();
+  p.turns[0].fail("WARM_TURN_IDLE");
+  p.callbacks().onPause();
+  await settle();
+  assert.equal(p.view().phase, "paused");
+  assert.notEqual(p.view().caption?.text, LIVE_RESTART_LINE);
+  p.heldRestarts[0]();
+  await settle();
+  assert.equal(p.view().phase, "paused");
+});
+
+test("a session the relay lost is opened again behind the same line", async () => {
+  const s = await started();
+  const text = "We start with the front.";
+  s.turns[0].say(text, [tag("wait", { s: "20" }, text.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  s.callbacks().onSay("go on");
+  await settle();
+  const from = s.states.length;
+  s.turns[1].fail("LIVE_NO_SESSION");
+  await settle();
+  assert.equal(s.opens.length, 2);
+  assert.equal(s.turns.length, 3);
+  assert.ok(
+    s.states
+      .slice(from)
+      .some((state) => state.caption?.text === LIVE_RESTART_LINE),
+  );
+  // Only the fixed line is ever marked as a waiting line.
+  assert.ok(
+    s.states.every(
+      (state) => !state.waiting || state.caption?.text === LIVE_RESTART_LINE,
+    ),
+  );
+  assert.ok(!s.row()!.log.some((e) => e.text === LIVE_RESTART_LINE));
+
+  // Paused as the session was found gone: it stays paused.
+  const p = await started();
+  p.turns[0].say(text);
+  await settle();
+  p.turns[0].fail("LIVE_NO_SESSION");
+  p.callbacks().onPause();
+  await settle();
+  assert.equal(p.view().phase, "paused");
+});
+
+test("the time spent is kept on the record and carried on when the class is picked up, and the finished screen shows it", async () => {
+  const s = await started();
+  const text = "Think about that for a while.";
+  s.turns[0].say(text, [tag("wait", { s: "90" }, text.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  await s.advance(40_000);
+  s.callbacks().onPause();
+  await settle();
+  const spent = s.view().elapsedMs;
+  assert.ok(spent >= 40_000);
+  assert.equal(s.row()!.elapsedMs, spent);
+  s.callbacks().onClose();
+  await settle();
+
+  const again = await started({ stored: s.row()! });
+  assert.equal(again.view().elapsedMs, spent);
+
+  // Finished, opened fresh: the time the class took, not the last class's.
+  const done = setup({
+    stored: { ...s.row()!, state: "finished", elapsedMs: 700_000 },
+  });
+  void done.live.open(TOPIC);
+  await settle();
+  // It opens as its recording, and ends on the finished screen.
+  await done.until(() => done.view().phase === "finished", "the recording");
+  assert.equal(done.view().elapsedMs, 700_000);
+  assert.equal(done.row()!.elapsedMs, 700_000, "and it is not rewritten");
+
+  // A record from before the time was kept goes by its last line.
+  const { elapsedMs: _gone, ...older } = s.row()!;
+  const old = setup({ stored: { ...older, state: "finished" } });
+  void old.live.open(TOPIC);
+  await settle();
+  await old.until(() => old.view().phase === "finished", "the recording");
+  assert.equal(old.view().elapsedMs, older.log.at(-1)!.t);
+});
+
+/** An audio element that plays whatever it is given, on no real clock. */
+function soundingAudio(now: () => number): LiveAudio {
+  let started = 0;
+  let at = 0;
+  let playing = false;
+  return {
+    play(_url, from = 0) {
+      at = from;
+      started = now();
+      playing = true;
+    },
+    pause() {
+      if (playing) at += (now() - started) / 1000;
+      playing = false;
+    },
+    time: () => (playing ? at + (now() - started) / 1000 : at),
+    onEnded() {},
+  };
+}
+
+test("clips that cannot be had are said on screen and logged once, and the notice goes when the voice sounds again", async () => {
+  let broken = true;
+  let s!: ReturnType<typeof setup>;
+  let clock = 0;
+  s = setup({
+    stored: readyRecord(),
+    audio: soundingAudio(() => clock),
+    speak: async (text) => {
+      if (broken) throw new LiveError("VOICE_QUOTA");
+      return { url: "clip", alignment: silentAlignment(text, 300) };
+    },
+  });
+  const step = async (ms: number) => {
+    for (let gone = 0; gone < ms; gone += 50) {
+      clock += 50;
+      await s.advance(50);
+    }
+  };
+  void s.live.open(TOPIC);
+  await settle();
+  assert.equal(s.view().voice.failed, undefined);
+  s.turns[0].say("One two three.");
+  await step(200);
+  assert.equal(s.view().voice.failed, true);
+  assert.equal(s.view().voice.available, true, "the button stays usable");
+  assert.equal(s.view().voice.on, true);
+  await step(3000);
+  broken = false;
+  s.turns[0].say("Four five six seven eight nine ten.", [
+    tag("wait", { s: "20" }, 5),
+  ]);
+  s.turns[0].done();
+  await step(600);
+  assert.equal(s.view().voice.failed, undefined);
+  assert.equal(
+    s.events.filter((e) => e.type === "live-voice-failed").length,
+    1,
+  );
 });
 
 test("speech with no words shows a hint once, which goes after three seconds", async () => {
@@ -4657,12 +5094,13 @@ test("Continue to class N waits for the finished class's profile update before w
   await endClass(s);
   assert.equal(s.afterClass.length, 1);
   assert.equal(s.view().nextClass, 2);
-  assert.equal(s.view().nextClassWaiting, undefined);
   s.callbacks().onNextClass?.();
   await settle();
-  // Waiting, and saying so; a second press does nothing more.
-  assert.equal(s.view().nextClassWaiting, true);
-  assert.equal(s.view().phase, "finished");
+  // The tutor covers the wait on the class screen, not a progress message;
+  // a second press does nothing more.
+  assert.equal(s.view().phase, "preparing");
+  assert.equal(s.view().title, `${TOPIC.name}, class 2`);
+  assert.ok(LIVE_PREPARING_LINES.includes(s.view().caption!.text));
   s.callbacks().onNextClass?.();
   await settle();
   assert.equal(s.prepared.length, 1, "class 2 is not written yet");
@@ -4732,18 +5170,17 @@ test("Regenerate class does nothing while Continue to class N waits, and Continu
   await endClass(s);
   s.callbacks().onNextClass?.();
   await settle();
-  assert.equal(s.view().nextClassWaiting, true);
+  assert.equal(s.view().phase, "preparing");
   await s.live.newClass();
   await settle();
   assert.equal(s.prepared.length, 1, "nothing is rewritten while it waits");
-  assert.equal(s.view().nextClassWaiting, true);
+  assert.equal(s.view().phase, "preparing");
   s.heldAfterClass[0]();
   await settle();
   assert.deepEqual(
     s.prepared.map((p) => p.lecture?.n),
     [1, 2],
   );
-  assert.equal(s.view().nextClassWaiting, undefined);
 });
 
 test("reopening a topic just after a class finished waits for its profile update before writing the next", async () => {
@@ -4763,7 +5200,8 @@ test("reopening a topic just after a class finished waits for its profile update
   await settle();
   assert.equal(s.prepared.length, 1, "class 2 is not written yet");
   assert.equal(s.view().phase, "preparing");
-  assert.deepEqual(s.view().progress?.lines, [LIVE_NEXT_CLASS_WAIT]);
+  // The tutor covers this wait too.
+  assert.ok(LIVE_PREPARING_LINES.includes(s.view().caption!.text));
   assert.equal(s.view().title, `${TOPIC.name}, class 2`);
   s.heldAfterClass[0]();
   await settle();
@@ -5117,13 +5555,11 @@ test("a slide is asked for when the voice reaches its tag, made while the learne
         JSON.stringify(e.data) === JSON.stringify({ turn: 1, id: "y1" }),
     ),
   );
-  maker.asked[0].options?.onLine?.(["Reading your question"]);
-  assert.deepEqual(card()?.making?.lines, ["Reading your question"]);
+  assert.deepEqual(card()?.making, { state: "making" }, "no progress on it");
   await s.until(() => s.view().phase === "listening", "the wait for it");
   // Waiting for a slide is not silence: a long wait asks nothing.
   await s.advance(90_000);
   assert.equal(s.turns.length, 1);
-  assert.ok(card()!.making!.elapsedMs >= 90_000, "the clock runs from the ask");
 
   maker.finish();
   await settle();
@@ -5228,7 +5664,8 @@ test("Stop, a failure and the tutor's hide each end a slide", async () => {
   await settle();
   assert.equal(maker.asked[0].options?.signal?.aborted, true);
   const card = () => s.view().shown.find((x) => x.id === "y1");
-  assert.equal(card()?.making?.state, "failed");
+  // Stopped, not failed: it just goes, and nothing says it could not be made.
+  assert.equal(card(), undefined);
   // The learner was only waiting: the tutor is told at once.
   assert.equal(s.turns.length, 2);
   const told = s.turns[1].note;
@@ -5236,8 +5673,6 @@ test("Stop, a failure and the tutor's hide each end a slide", async () => {
     told,
     /\[slide y1 could not be made \(the learner stopped it\); carry on/,
   );
-  await s.advance(4100);
-  assert.equal(card(), undefined, "the failure card goes after a moment");
 
   // A writer that stopped making progress.
   const t = s.turns[s.turns.length - 1];
@@ -5256,6 +5691,10 @@ test("Stop, a failure and the tutor's hide each end a slide", async () => {
     ),
   );
   assert.equal(s.turns.length, 3, "told at once again");
+  const failed = () => s.view().shown.find((x) => x.id === "y2");
+  assert.equal(failed()?.making?.state, "failed");
+  await s.advance(4100);
+  assert.equal(failed(), undefined, "the failure card goes after a moment");
   const later = s.turns[2].note;
   assert.match(
     later,
@@ -5320,12 +5759,12 @@ test("slides asked back to back are made one after another, one asked during a c
   ]);
   s.turns[0].done();
   await s.until(() => s.view().phase === "listening", "the wait");
-  // Never refused: y2 waits its turn, with a card of its own.
+  // Never refused: y2 waits its turn. One placeholder is enough.
   assert.equal(maker.asked.length, 1, "one is made at a time");
   const state = (id: string) =>
     s.view().shown.find((x) => x.id === id)?.making?.state;
   assert.equal(state("y1"), "making");
-  assert.equal(state("y2"), "queued");
+  assert.equal(state("y2"), undefined);
   await s.advance(3000);
   s.callbacks().onSay("ok");
   await settle();
@@ -5366,8 +5805,8 @@ test("slides asked back to back are made one after another, one asked during a c
   s.turns[1].done();
   await s.until(() => s.view().phase === "check", "the check");
   assert.equal(maker.asked.length, 2);
-  assert.equal(state("y3"), "queued");
-  for (const id of ["y1", "y2", "y3"])
+  assert.equal(state("y3"), undefined);
+  for (const id of ["y1", "y2"])
     assert.equal(
       s.view().shown.find((x) => x.id === id)?.making?.afterCheck,
       true,
@@ -5431,7 +5870,7 @@ test("slides asked back to back are made one after another, one asked during a c
   assert.match(off.turns[1].note, /new slides cannot be made in this class/);
 });
 
-test("a class has no slide limit; a slide waiting its turn can be waited for, stopped by the learner or the tutor, and pause stops them all", async () => {
+test("a class has no slide limit; a slide waiting its turn can be waited for, the learner's Stop and pause stop them all, and the tutor can drop one", async () => {
   const maker = slideMaker();
   const s = await started({ slides: true, makeSlide: maker.make });
   const state = (id: string) =>
@@ -5463,32 +5902,31 @@ test("a class has no slide limit; a slide waiting its turn can be waited for, st
   t.done();
   await s.until(() => s.view().phase === "listening", "the wait for y8");
   assert.equal(maker.asked.length, 6);
+  // One placeholder for the three of them.
   assert.deepEqual(["y6", "y7", "y8"].map(state), [
     "making",
-    "queued",
-    "queued",
+    undefined,
+    undefined,
   ]);
   const turns = s.turns.length;
-  // The learner stops y7 from its card: y6 goes on, y8 keeps its place.
-  s.callbacks().onStopSlide?.("y7");
-  await settle();
-  assert.equal(state("y7"), "failed");
-  assert.equal(maker.asked.length, 6, "nothing was being made for y7");
-  assert.equal(maker.asked[5].options?.signal?.aborted, false);
-  assert.equal(s.turns.length, turns, "still waiting for y8");
   // y6 is done: the wait is for y8, so the tutor is not told yet.
   maker.finish();
   await settle();
   assert.equal(maker.asked.length, 7);
-  assert.equal(maker.asked[6].input.id, "y8");
+  assert.equal(maker.asked[6].input.id, "y7");
+  assert.equal(state("y7"), "making");
   assert.equal(s.turns.length, turns, "the wait for y8 goes on");
-  maker.finish();
+  // The learner's Stop gives up every slide on its way, in one note.
+  s.callbacks().onStopSlide?.("y7");
   await settle();
-  assert.equal(s.turns.length, turns + 1, "y8 ended the wait");
+  assert.equal(maker.asked[6].options?.signal?.aborted, true);
+  assert.equal(maker.asked.length, 7, "y8 is not started");
+  assert.deepEqual(["y7", "y8"].map(state), [undefined, undefined]);
+  assert.equal(s.turns.length, turns + 1, "the wait is over");
   const told = s.turns[turns].note;
   assert.match(told, /\[slide y6 is ready/);
   assert.match(told, /\[slide y7 could not be made \(the learner stopped it\)/);
-  assert.match(told, /\[slide y8 is ready/);
+  assert.match(told, /\[slide y8 could not be made \(the learner stopped it\)/);
 
   // The tutor drops one waiting its turn; pause stops the rest.
   const u = s.turns[s.turns.length - 1];
@@ -5504,7 +5942,7 @@ test("a class has no slide limit; a slide waiting its turn can be waited for, st
   u.done();
   await s.until(() => s.view().phase === "listening", "the last wait");
   assert.equal(state("y10"), undefined, "no card for the tutor's own drop");
-  assert.equal(state("y11"), "queued");
+  assert.equal(state("y9"), "making");
   s.callbacks().onPause();
   assert.equal(maker.asked[7].options?.signal?.aborted, true);
   assert.equal(maker.asked.length, 8, "nothing more is started while paused");
@@ -5512,8 +5950,8 @@ test("a class has no slide limit; a slide waiting its turn can be waited for, st
   const told2 = () => s.view().shown.map((x) => x.id);
   assert.deepEqual(
     told2().filter((id) => ["y9", "y11"].includes(id)),
-    ["y9", "y11"],
-    "their cards say they could not be made",
+    [],
+    "stopped by the pause: nothing says they could not be made",
   );
   assert.deepEqual(
     s

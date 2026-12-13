@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { LIVE_PREPARING_LINES } from "../../src/live-waiting";
 import {
   DRAWN_SVG,
   PROGRESS_TEXT,
@@ -224,6 +225,26 @@ async function mockLiveClass(page: Page) {
   return live;
 }
 
+/** There is no loading screen: the class screen, where the tutor asks the
+ * learner to wait, and Cancel. */
+async function expectWaiting(page: Page) {
+  const caption = page.locator(".live-caption");
+  await expect(caption).toBeVisible();
+  expect(LIVE_PREPARING_LINES).toContain(await caption.textContent());
+  await expect(
+    page.getByRole("button", { name: "Cancel", exact: true }),
+  ).toBeVisible();
+  await expect(page.locator(".live-screen")).toBeHidden();
+  await expect(page.locator(".classroom-side")).toBeHidden();
+  await expect(page.locator(".classroom-play")).toBeHidden();
+  await expect(page.locator(".classroom-time")).toBeHidden();
+  for (const gone of [".generation-steps", ".generation-bar"])
+    await expect(page.locator(`#study-classroom-slot ${gone}`)).toHaveCount(0);
+  await expect(page.locator("#study-classroom-slot")).not.toContainText(
+    /Preparing|Elapsed/,
+  );
+}
+
 /** One click on Start next, then the topic's note: the class starts itself,
  * with nothing to review or approve in between. */
 async function startClass(page: Page) {
@@ -282,13 +303,13 @@ test("a live class from one click: prepared, taught, interrupted, checked, finis
   await waitForStudyApp(page);
   await startClass(page);
 
-  // Preparing: the plan author's lines as they were streamed, no slide deck.
+  // Preparing: the tutor asks the learner to wait, and nothing more.
   const screen = page.locator(".live-screen");
-  await expect(screen.getByRole("heading")).toHaveText("Preparing your class…");
-  const steps = screen.locator(".generation-steps li");
-  for (const line of PROGRESS_TEXT.split("\n"))
-    await expect(steps.filter({ hasText: line })).toHaveCount(1);
-  await expect(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  await expectWaiting(page);
+  if (process.env.STUDY_LIVE_SHOTS)
+    await page.screenshot({
+      path: `${process.env.STUDY_LIVE_SHOTS}/waiting.png`,
+    });
   expect(live.planCalls).toHaveLength(1);
   expect(live.study.classroomCalls()).toHaveLength(0);
   const asked = live.planCalls[0].payload;
@@ -301,15 +322,21 @@ test("a live class from one click: prepared, taught, interrupted, checked, finis
   live.release();
 
   // The tutor's first sentences: captions on the stage, words in the
-  // conversation, with the voice off.
-  await expect(page.locator(".live-caption")).toContainText(WELCOME);
-  await expect(transcript(page)).toContainText(WELCOME);
+  // conversation, with the voice off. They follow the line still being said,
+  // which is not part of the conversation.
   await expect(page.locator(".classroom-notice")).toContainText("Voice off");
+  await expect(page.locator(".live-caption")).toContainText(WELCOME, {
+    timeout: 30_000,
+  });
+  await expect(transcript(page)).toContainText(WELCOME);
+  for (const line of LIVE_PREPARING_LINES)
+    await expect(transcript(page)).not.toContainText(line);
   expect(live.opens).toHaveLength(1);
   expect(live.opens[0].role).toBe("tutor");
   expect(live.opens[0].instructions).toContain("How a queue works");
   expect(live.notes).toHaveLength(1);
   expect(live.notes[0]).toContain("[carry on]");
+  expect(live.notes[0]).toContain("you asked the learner to wait");
   await expect(page.locator(".classroom-title").first()).toHaveText(
     "How a queue works",
   );
@@ -415,10 +442,9 @@ test("Cancel while a live class is being prepared leaves no class behind", async
   await waitForStudyApp(page);
   await startClass(page);
 
-  const screen = page.locator(".live-screen");
-  await expect(screen.getByRole("heading")).toHaveText("Preparing your class…");
+  await expectWaiting(page);
   await expect.poll(() => live.planCalls.length).toBe(1);
-  await screen.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
   await expect(page.locator("#study-classroom-slot")).toBeHidden();
   await expect(page.locator("#study-next")).toBeVisible();
@@ -429,7 +455,7 @@ test("Cancel while a live class is being prepared leaves no class behind", async
   // Nothing was kept: starting again writes a class from the beginning.
   await page.locator("#study-next").click();
   await expect(page.locator(".live-caption")).toContainText(WELCOME, {
-    timeout: 20_000,
+    timeout: 30_000,
   });
   expect(live.planCalls).toHaveLength(2);
   expect(live.opens).toHaveLength(1);

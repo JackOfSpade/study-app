@@ -1,5 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, statSync } from "node:fs";
+import {
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -70,6 +76,31 @@ test("a write that descends from the stored one replaces it", async () => {
   assert.equal(vault.read("record").data, "two");
 });
 
+test("a write that never saw the stored copy keeps it in history first", async () => {
+  const stored = () =>
+    vault
+      .history("unseen")
+      .map((h) => [
+        h.file.split("-").pop(),
+        JSON.parse(readFileSync(h.file, "utf8")).data,
+      ]);
+  await put("unseen", { serial: 1, data: "first", base: 0 });
+  clock += 1000;
+  // Within the periodic interval, so the history holds "first" only.
+  await put("unseen", { serial: 2, data: "theirs", base: 1 });
+  assert.ok(!stored().some(([, data]) => data === "theirs"));
+  clock += 1000;
+  // A newer serial than the stored one, from a writer that never read it.
+  const response = await put("unseen", { serial: 4, data: "mine", base: 3 });
+  assert.equal(response.status, 200);
+  assert.deepEqual(stored()[0], ["replaced.json", "theirs"]);
+  clock += 1000;
+  // A write that descends from the stored one keeps nothing extra.
+  const copies = stored().length;
+  await put("unseen", { serial: 5, data: "next", base: 4 });
+  assert.equal(stored().length, copies);
+});
+
 test("a forced write replaces anything, keeping the replaced copy", async () => {
   clock += 1000;
   const response = await put("record", {
@@ -98,4 +129,11 @@ test("bad requests are refused", async () => {
   assert.equal((await put("record", { serial: 1, data: "" })).status, 400);
   assert.equal((await put("Bad_Name", { serial: 1, data: "x" })).status, 404);
   assert.equal((await fetch(url("record"), { method: "DELETE" })).status, 405);
+});
+
+test("an unreadable stored file is told apart from any other failure", async () => {
+  writeFileSync(join(directory, "broken.json"), '{"serial":1,"data":"trunc');
+  const response = await fetch(url("broken"));
+  assert.equal(response.status, 500);
+  assert.equal((await response.json()).damaged, true);
 });

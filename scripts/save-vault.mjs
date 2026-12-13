@@ -10,7 +10,8 @@ import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
  * git-ignored `.local/saves`. Each entry holds exactly the bytes the browser
  * stored (for the record, its `format: 2` checkpoint, envelope untouched).
  *
- *   GET /api/vault/<name>  -> { serial, data, savedAt } or 404
+ *   GET /api/vault/<name>  -> { serial, data, savedAt } or 404; 500 with
+ *                             `damaged: true` when the stored file is unreadable
  *   PUT /api/vault/<name>  <- { serial, data, base?, force? }
  *
  * A write is accepted when nothing newer than `base` (the serial the writer's
@@ -19,11 +20,15 @@ import { privateDirectory, writePrivate } from "./lib/private-fs.mjs";
  * so no browser's work is ever thrown away. History keeps the newest
  * `keepRecent` copies plus the newest copy of each of the last `keepDays`
  * days; a new history copy is taken at most every `historyEveryMs`, and
- * always before a forced write replaces a stored one.
+ * always before a stored one is replaced by a forced write or by one whose
+ * `base` is not its serial (the writer never saw it).
  */
 export const VAULT_PATH = /^\/api\/vault\/([a-z0-9][a-z0-9-]{0,63})$/;
 /** Saves can carry drafts, archives and pictures; far above any real one. */
 const MAX_BODY = 256 * 1024 * 1024;
+
+/** The stored file is there but is not a save. */
+class DamagedSave extends Error {}
 
 export function createSaveVault({
   directory,
@@ -39,12 +44,18 @@ export function createSaveVault({
   function read(name) {
     const file = current(name);
     if (!existsSync(file)) return null;
-    const parsed = JSON.parse(readFileSync(file, "utf8"));
+    const text = readFileSync(file, "utf8");
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = undefined;
+    }
     if (
       !Number.isSafeInteger(parsed?.serial) ||
       typeof parsed?.data !== "string"
     )
-      throw Error(`Stored ${name} save is damaged`);
+      throw new DamagedSave(`Stored ${name} save is damaged`);
     return parsed;
   }
 
@@ -112,7 +123,8 @@ export function createSaveVault({
       keepCopy(name, entry, "conflict");
       return { status: 409, reply: { serial: stored.serial } };
     }
-    if (force && stored) keepCopy(name, stored, "replaced");
+    if (stored && (force || base !== stored.serial))
+      keepCopy(name, stored, "replaced");
     writePrivate(current(name), JSON.stringify(entry));
     const latest = history(name)[0];
     if (!latest || now() - latest.time >= historyEveryMs)
@@ -135,7 +147,12 @@ export function createSaveVault({
           stored = read(name);
         } catch (error) {
           res.writeHead(500);
-          res.end(JSON.stringify({ error: error.message }));
+          res.end(
+            JSON.stringify({
+              error: error.message,
+              ...(error instanceof DamagedSave ? { damaged: true } : {}),
+            }),
+          );
           return true;
         }
         if (!stored) {

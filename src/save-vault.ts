@@ -16,6 +16,14 @@ export interface VaultTransport {
   put(name: string, entry: VaultWrite): Promise<"ok" | "conflict">;
 }
 
+/** The vault holds a file for this name that it cannot read. A forced write
+ * replaces it, keeping the damaged file in history. */
+export class DamagedVaultCopy extends Error {
+  constructor() {
+    super("The save vault's copy is damaged");
+  }
+}
+
 const validEntry = (value: unknown): value is VaultEntry =>
   !!value &&
   typeof value === "object" &&
@@ -52,7 +60,11 @@ export function httpVault(
         if (body?.error === "No save on disk") return null;
         throw Error("Save vault unavailable");
       }
-      if (!response.ok) throw Error(`Save vault answered ${response.status}`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => null);
+        if (body?.damaged === true) throw new DamagedVaultCopy();
+        throw Error(`Save vault answered ${response.status}`);
+      }
       const body: unknown = await response.json();
       if (!validEntry(body)) throw Error("Save vault reply is not a save");
       return { serial: body.serial, data: body.data };
