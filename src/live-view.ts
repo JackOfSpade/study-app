@@ -866,7 +866,8 @@ export function mountLiveView(
   function sendMessage() {
     const text = composerText.value.trim();
     if (!text || sending || !composerOpen()) return;
-    const hadFocus = document.activeElement === composerText;
+    // Clicking Send leaves the focus on the button: the box still takes it back.
+    const hadFocus = composer.contains(document.activeElement);
     sending = true;
     setText(composerNote, "");
     syncComposer();

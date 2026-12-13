@@ -2367,3 +2367,22 @@ test(
     assert.ok(m.root.textContent.includes(LIVE_CANCEL_KEEPS));
   }),
 );
+
+test("clicking Send gives the focus back to the message box", async () => {
+  const m = mounted({ onSay: () => true });
+  try {
+    m.view.render(state({ phase: "listening" }));
+    const box = m.composer();
+    const send = m.byLabel("Send message")!;
+    box.value = "Why a queue?";
+    box.dispatch("input");
+    // A real click focuses the button first.
+    send.focus();
+    send.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(doc.activeElement, box);
+  } finally {
+    m.restore();
+  }
+});
