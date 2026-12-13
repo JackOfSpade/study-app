@@ -126,7 +126,12 @@ import {
   previousOfPlan,
   storedPlan,
 } from "./live-prepare";
-import type { LivePrepareHost, PreviousLiveClass } from "./live-prepare";
+import type {
+  LivePrepareHost,
+  PrepareStep,
+  PreviousLiveClass,
+} from "./live-prepare";
+import { prepSteps } from "./classroom-progress";
 import {
   MAX_LECTURES,
   isLastLecture,
@@ -304,6 +309,10 @@ export interface LiveOpenOptions {
   failedAt?: number;
   /** A new class was asked for: whatever is stored is replaced. */
   fresh?: boolean;
+  /** The learner asked for a new class ("Regenerate class" on a stored slide
+   * class): it is prepared behind the loading screen, with no waiting line.
+   * Absent for an automatic re-teach, which also arrives with `fresh`. */
+  regenerate?: boolean;
   /** The class a new one replaces, when it is not a stored live class. */
   previous?: PreviousLiveClass;
   /** Opens this lecture of the topic as it is stored (its recording, or the
@@ -830,9 +839,16 @@ export function createLiveClass(host: LiveClassHost) {
   let voiceErrorCode: string | undefined;
 
   // Waiting --------------------------------------------------------------------
-  /** The waiting line on screen, and whether it has been reached. */
+  /** The preparation under way is a regeneration: it shows the loading
+   * screen (progress lines, no waiting line). */
+  let regenerating = false;
+  /** That regeneration replaces a class Cancel goes back to. */
+  let keepsClass = false;
+  let planLines: string[] = [];
+  let stepLine: string | undefined;
+  let prepStarted = 0;
+  /** The waiting line in hand. */
   let waitLine: string | undefined;
-  let waitLineSaid = false;
   /** The preparation the waiting lines cover: the voice drawn for it (and
    * for the class it writes), and whether there is a player to say them. */
   let waitRun:
@@ -1162,26 +1178,26 @@ export function createLiveClass(host: LiveClassHost) {
   }
 
   function viewState(): LiveViewState {
-    let caption: LiveViewState["caption"];
-    /** The caption is a waiting line, not the tutor teaching. */
-    let waiting = false;
-    if (speaking?.text.trim() && player) {
-      const said = player.spokenSoFar().length;
-      const before = speaking.before + (speaking.before ? 1 : 0);
-      caption = {
-        text: speaking.text,
-        heardChars: Math.max(0, Math.min(speaking.text.length, said - before)),
-      };
-      waiting = !!speaking.filler;
-    } else if (
-      waitLine &&
-      (phase === "preparing" || phase === "connecting" || phase === "thinking")
-    ) {
-      caption = {
-        text: waitLine,
-        heardChars: waitLineSaid ? waitLine.length : 0,
-      };
-      waiting = true;
+    // A waiting line is never drawn on the stage. While it can be heard the
+    // view shows the speaking mark; otherwise it is a display-only message
+    // in the conversation.
+    let waiting: LiveViewState["waiting"];
+    const line =
+      speaking?.filler && speaking.text.trim() && player
+        ? speaking.text
+        : waitLine &&
+            (phase === "preparing" ||
+              phase === "connecting" ||
+              phase === "thinking")
+          ? waitLine
+          : undefined;
+    if (line && !(regenerating && phase === "preparing")) {
+      const audible =
+        voiceOn &&
+        voiceAvailable &&
+        !voiceFailed &&
+        !(player && playerVoice === undefined && waitRun?.ready);
+      waiting = { text: line, spoken: audible };
     }
     return {
       phase,
@@ -1210,15 +1226,26 @@ export function createLiveClass(host: LiveClassHost) {
       ],
       ...(books.marks.list.length ? { marks: books.marks.list } : {}),
       ...(handSeed !== undefined ? { hand: handSeed } : {}),
-      ...(caption ? { caption } : {}),
       ...(waiting ? { waiting } : {}),
+      ...(regenerating && phase === "preparing"
+        ? {
+            progress: {
+              lines: stepLine ? [...planLines, stepLine] : planLines,
+              ...(keepsClass ? { keeps: true } : {}),
+            },
+          }
+        : {}),
       ...(partial ? { hearing: partial } : {}),
       ...(hint && !replay ? { hint } : {}),
       transcript: books.transcript,
       ...(books.panel ? { check: books.panel } : {}),
       covered: books.covered.length,
       points: plan?.points.length ?? 0,
-      elapsedMs: replay ? replay.position : clock(),
+      elapsedMs: replay
+        ? replay.position
+        : regenerating && phase === "preparing"
+          ? now() - prepStarted
+          : clock(),
       minutes: plan?.minutes ?? 0,
       voice: {
         on: voiceOn && voiceAvailable,
@@ -2630,7 +2657,6 @@ export function createLiveClass(host: LiveClassHost) {
       // Not teaching: no line in the record, nothing in the conversation,
       // and the class stays in the phase it is in.
       sentences.set(at, sentence);
-      waitLineSaid = true;
       render();
       return;
     }
@@ -2748,7 +2774,6 @@ export function createLiveClass(host: LiveClassHost) {
    * words queue behind it. */
   function sayWaiting(text: string) {
     waitLine = text;
-    waitLineSaid = false;
     enqueue({ turn: 0, text, filler: true }, []);
     player?.endOfReply();
     render();
@@ -2767,7 +2792,6 @@ export function createLiveClass(host: LiveClassHost) {
     const abort = new AbortController();
     const line = pickLine(LIVE_PREPARING_LINES);
     waitLine = line;
-    waitLineSaid = false;
     waited = [line];
     const run = {
       seq: mine,
@@ -4873,6 +4897,19 @@ export function createLiveClass(host: LiveClassHost) {
     return before.length ? seriesPayloadOf(before, n) : undefined;
   }
 
+  /** The line shown on the loading screen while the figures are drawn and
+   * the class is stored: the scripted class's own steps. */
+  function stepLabel(step: PrepareStep): string | undefined {
+    const none = { title: "", slides: [] };
+    const steps =
+      step.stage === "drawing"
+        ? prepSteps("drawing", none, { total: step.total, drawn: step.drawn })
+        : step.stage === "saving"
+          ? prepSteps("checking", none)
+          : [];
+    return steps.find((s) => s.state === "active")?.label;
+  }
+
   async function prepare(
     t: ClassroomTopic,
     previous: PreviousLiveClass | undefined,
@@ -4881,8 +4918,14 @@ export function createLiveClass(host: LiveClassHost) {
     avoidVoice: string | undefined,
     n: number,
     reteach = false,
+    regenerate = false,
+    keeps = previous !== undefined,
   ) {
     stopLive(true, waitRun?.seq === mine);
+    regenerating = regenerate;
+    keepsClass = keeps;
+    planLines = [];
+    stepLine = undefined;
     replay = undefined;
     lecture = n;
     earlierLecture = false;
@@ -4901,9 +4944,12 @@ export function createLiveClass(host: LiveClassHost) {
     const early = cancelAsked;
     cancelAsked = false;
     const started = now();
+    prepStarted = started;
     setPhase("preparing");
     // The tutor asks the learner to wait, in the voice the class will have.
-    const voice = early ? undefined : beginWaiting(mine, [avoidVoice]);
+    // A regeneration has the loading screen instead: no line is said.
+    const voice =
+      early || regenerate ? undefined : beginWaiting(mine, [avoidVoice]);
     try {
       await earlier;
       if (mine !== seq) return;
@@ -4929,12 +4975,30 @@ export function createLiveClass(host: LiveClassHost) {
           ...(series ? { series } : {}),
           ...(reteach ? { reteach: true } : {}),
         },
+        ...(regenerate ? { regenerate: true } : {}),
         signal: abort.signal,
         resume: resumeHalf,
         newId,
         // Drawn while the plan is written: a new voice's first line is slow,
         // and the relay's warm-up of it is over by the time the class opens.
-        drawVoice: () => voice ?? Promise.resolve(undefined),
+        ...(regenerate
+          ? {
+              onProgress: (lines: string[]) => {
+                if (mine !== seq) return;
+                planLines = lines;
+                render();
+              },
+              onStep: (step: PrepareStep) => {
+                if (mine !== seq) return;
+                stepLine = stepLabel(step);
+                render();
+              },
+            }
+          : {}),
+        drawVoice: (signal) =>
+          regenerate
+            ? drawVoice([avoidVoice], signal)
+            : (voice ?? Promise.resolve(undefined)),
       });
       prepRun = run.then(
         () => undefined,
@@ -4954,7 +5018,17 @@ export function createLiveClass(host: LiveClassHost) {
         return cancelledEnd(t, mine, n);
       lastError = "LIVE_PREPARE_FAILED";
       retry = () =>
-        void prepare(t, previous, ++seq, true, avoidVoice, n, reteach);
+        void prepare(
+          t,
+          previous,
+          ++seq,
+          true,
+          avoidVoice,
+          n,
+          reteach,
+          regenerate,
+          keeps,
+        );
       setPhase(
         "failed",
         error instanceof Error && error.message
@@ -5031,6 +5105,7 @@ export function createLiveClass(host: LiveClassHost) {
       old?.voiceId,
       n,
       old?.reteach === true || afterLast || reteachLecture === n,
+      true,
     );
   }
 
@@ -5321,6 +5396,9 @@ export function createLiveClass(host: LiveClassHost) {
     clockUnsaved = false;
     waited = [];
     waitLine = undefined;
+    regenerating = false;
+    planLines = [];
+    stepLine = undefined;
     voiceFailed = false;
   }
 
@@ -5377,6 +5455,10 @@ export function createLiveClass(host: LiveClassHost) {
     turnSeq = 0;
     lastTurn = 0;
     voiceFailureLogged = false;
+    // "Regenerate class" on a stored slide class shows the loading screen
+    // from the start, while the stored classes are read.
+    regenerating = options.regenerate === true;
+    prepStarted = now();
     host.log("live-opened", { topic: topicKey(t), depth: t.depth });
     mount(t);
     // The page going away: what was said is saved and the session let go, so
@@ -5489,6 +5571,11 @@ export function createLiveClass(host: LiveClassHost) {
         // A re-teach whose writing failed (or was left half done) is
         // written again as one.
         existing?.reteach === true,
+        // A regeneration picked up again after a reload is still one; an
+        // automatic rewrite picked up again is not.
+        options.regenerate === true ||
+          (existing?.state === "preparing" && existing.regenerate === true),
+        options.previous !== undefined || !!usable || !!kept,
       );
       return;
     }

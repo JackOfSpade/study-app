@@ -111,6 +111,9 @@ export interface PrepareLiveClassInput {
    * lecture after the first what the earlier lectures taught and how the
    * learner took part in the last one (`seriesPayloadOf`). */
   lecture?: { n: number; series?: SeriesPayload; reteach?: boolean };
+  /** The learner pressed "Regenerate class"; kept in the row until the class
+   * is ready. */
+  regenerate?: boolean;
   /** Cancel: stops the plan call and the figure pass at once. */
   signal?: AbortSignal;
   /** The progress lines so far, each time they change: first what the class
@@ -422,6 +425,7 @@ export async function prepareLiveClass(
           // Written after a failed test: a reload still teaches it as a
           // re-teach (src/live-class.ts, openSession).
           ...(input.lecture?.reteach === true ? { reteach: true } : {}),
+          ...(input.regenerate ? { regenerate: true } : {}),
         };
   const { requestId } = base;
 
@@ -685,7 +689,7 @@ export async function prepareLiveClass(
       host.log("live-prepare-methods-save-failed", String(error));
     }
     live();
-    const { error: _was, replaces: _old, ...clean } = base;
+    const { error: _was, replaces: _old, regenerate: _asked, ...clean } = base;
     await stillOurs();
     const ready: LiveClassRecord = {
       ...clean,

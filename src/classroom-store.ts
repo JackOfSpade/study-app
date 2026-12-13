@@ -658,6 +658,7 @@ export function validLiveRecord(
     log,
     replaces,
     reteach,
+    regenerate,
     made,
     elapsedMs,
   } = value;
@@ -760,6 +761,9 @@ export function validLiveRecord(
     ...(cleanHand ? { hand: cleanHand } : {}),
     // Kept only when exactly true; anything else is dropped, not the row.
     ...(reteach === true ? { reteach: true } : {}),
+    ...(state === "preparing" && regenerate === true
+      ? { regenerate: true }
+      : {}),
     covered: cleanCovered,
     checks: cleanChecks,
     // Like a time in the log; anything else is dropped, not the row.

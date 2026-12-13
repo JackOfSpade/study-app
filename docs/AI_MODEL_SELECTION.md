@@ -951,6 +951,8 @@ The one exception is relay-side and not the model's: since 2026-12-08 `classroom
 - 2026-12-13, `generate`, `tutor`, `assess`, `reconcile-roadmap`, `review-environment`, `lesson`, `lesson-chat`, `classroom`, `classroom-turn`, `classroom-figure`, `classroom-picture`, `class-exhibit`, `topic-intake`, `cheat-sheet`, `plan-path`: level 1. Only the class-plan policy and its lint changed; these calls' prompts, contracts and validators are unchanged
 - 2026-12-13, `generate`, `tutor`, `assess`, `reconcile-roadmap`, `review-environment`, `lesson`, `lesson-chat`, `classroom`, `classroom-turn`, `classroom-figure`, `classroom-picture`, `class-exhibit`, `topic-intake`, `cheat-sheet`, `plan-path`: level 1. The gateway gained a second-read stage for class-plan only; these calls' prompts, profiles and validators are unchanged and generate's review stage behaves as before
 - 2026-12-13, `class-plan`: level 3. New fact-check stage after the plan writer (Opus medium, scripts/lib/class-plan-check.mjs); measured 2026-12-13 on six real plans, writer prompt unchanged
+- 2026-12-13, `classroom`, `classroom-turn`, `class-plan`: level 1. classroom.ts only passes a regenerate flag to the live class so it shows its loading screen; no prompt or payload change
+- 2026-12-13, `generate`, `tutor`, `assess`, `reconcile-roadmap`, `review-environment`, `lesson`, `lesson-chat`, `classroom`, `classroom-turn`, `classroom-figure`, `classroom-picture`, `class-plan`, `class-exhibit`, `topic-intake`, `cheat-sheet`, `plan-path`: level 1. host-only progress: the relay adds a 'Checking the facts' line while the plan check runs, and the class row keeps a regenerate mark; no prompt or payload change
 
 ## Measured results (2026-12-13): the `class-plan` fact check
 

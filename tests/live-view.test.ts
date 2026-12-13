@@ -4,6 +4,8 @@ import { createLiveAudio } from "../src/live-audio";
 import {
   LIVE_ANSWER_FAILED,
   LIVE_FAILED,
+  LIVE_PLANNING,
+  LIVE_PREPARING,
   LIVE_REPLACED,
   LIVE_REPLAY_STEP_SEC,
   LIVE_SEND_FAILED,
@@ -22,6 +24,7 @@ import {
   LIVE_USE_SLIDES,
   LIVE_VOICE_NOTICE_MS,
   LIVE_VOICE_OFF,
+  LIVE_CANCEL_KEEPS,
   liveClock,
   mountLiveView,
 } from "../src/live-view";
@@ -378,15 +381,18 @@ test(
     const line = {
       phase: "preparing" as const,
       title: "Queues",
-      caption: { text: WAIT_LINE, heardChars: 7 },
-      waiting: true,
+      waiting: { text: WAIT_LINE, spoken: true },
     };
     m.view.render(state(line));
     assert.equal(m.one("classroom-main").hidden, false);
     assert.equal(m.one("live-screen").hidden, true);
-    const caption = m.one("live-caption");
-    assert.equal(visible(caption), true);
-    assert.equal(caption.textContent, WAIT_LINE);
+    // Never drawn on the stage: the speaking mark says the tutor is talking.
+    assert.equal(m.byClass("live-caption").length, 0);
+    assert.equal(visible(m.one("classroom-speaking")), true);
+    assert.equal(
+      m.one("classroom-stage").textContent.includes(WAIT_LINE),
+      false,
+    );
     assert.equal(hasClass(m.root, "is-preparing"), true);
     // Nothing that reads like something loading, or like a video.
     for (const gone of ["generation-steps", "generation-bar"])
@@ -414,21 +420,96 @@ test(
     cancel.click();
     cancel.click();
     assert.deepEqual(m.calls, [["cancel"]], "one press is enough");
-    // Shown even with captions off: it is all there is on the screen.
-    m.view.render(state({ ...line, phase: "listening", waiting: undefined }));
+    // Once the line is over the speaking mark goes with it.
+    m.view.render(state({ ...line, waiting: undefined }));
+    assert.equal(visible(m.one("classroom-speaking")), false);
+  }),
+);
+
+test(
+  "a waiting line that cannot be heard is a tutor message in the conversation, display only",
+  withView((m) => {
+    m.view.render(
+      state({
+        phase: "preparing",
+        waiting: { text: WAIT_LINE, spoken: false },
+        voice: { on: false, available: false },
+      }),
+    );
+    assert.equal(m.byClass("live-caption").length, 0);
+    assert.equal(visible(m.one("classroom-speaking")), false);
+    const turns = m.byClass("classroom-turn");
+    assert.equal(turns.length, 1);
+    assert.match(turns[0].textContent, /Your tutor/);
+    assert.ok(turns[0].textContent.includes(WAIT_LINE));
+    assert.equal(visible(m.one("classroom-side")), true, "the panel is open");
+    // Nothing can be typed while the class is prepared.
+    assert.equal(m.composer().disabled, true);
+    m.view.render(state({ phase: "listening" }));
+    assert.equal(m.byClass("classroom-turn").length, 0, "never kept");
+  }),
+);
+
+test(
+  "a regenerated class's preparing screen is the loading screen with progress and Cancel",
+  withView((m) => {
+    m.view.render(
+      state({
+        phase: "preparing",
+        title: "Queues",
+        elapsedMs: 65_000,
+        progress: { lines: [] },
+      }),
+    );
+    assert.equal(m.one("live-screen").hidden, false);
+    assert.equal(m.one("classroom-main").hidden, true);
+    assert.ok(
+      m
+        .byClass("classroom-title")
+        .some((e) => e.textContent === LIVE_PREPARING),
+    );
+    assert.equal(m.one("generation-planning").textContent, LIVE_PLANNING);
+    assert.equal(m.byClass("generation-bar").length, 1);
+    m.view.render(
+      state({
+        phase: "preparing",
+        elapsedMs: 65_000,
+        progress: { lines: ["Reading your notes", "Planning point 1"] },
+      }),
+    );
+    const items = m.byClass("generation-steps")[0].children;
+    assert.equal(items.length, 2);
+    assert.equal(items[1].className, "active");
+    assert.equal(m.one("generation-elapsed").textContent, "Elapsed 1:05");
+    m.button("Cancel")!.click();
+    assert.deepEqual(m.calls, [["cancel"]]);
+    assert.equal(m.byClass("live-caption").length, 0);
+  }),
+);
+
+test(
+  "a class has no caption element and no captions toggle, and C does nothing",
+  withView((m) => {
+    m.view.render(state({ phase: "teaching" }));
+    for (const gone of [
+      "live-caption",
+      "live-caption-heard",
+      "live-caption-rest",
+      "live-captions-toggle",
+    ])
+      assert.equal(m.byClass(gone).length, 0, gone);
+    assert.doesNotMatch(m.root.textContent, /captions?/i);
     m.key("c");
-    assert.equal(visible(caption), false);
-    m.view.render(state(line));
-    assert.equal(visible(caption), true);
+    assert.deepEqual(m.calls, []);
   }),
 );
 
 test(
   "while a waiting line covers the handshake there is no joining or thinking line",
   withView((m) => {
-    const caption = { text: WAIT_LINE, heardChars: 0 };
+    const waiting = { text: WAIT_LINE, spoken: true };
     for (const phase of ["connecting", "thinking"] as const) {
-      m.view.render(state({ phase, caption, waiting: true }));
+      m.view.render(state({ phase, waiting }));
       assert.equal(visible(m.one("classroom-status")), false, phase);
       m.view.render(state({ phase }));
       assert.equal(m.one("classroom-status").textContent, LIVE_STATUS[phase]);
@@ -1162,37 +1243,6 @@ test(
   }),
 );
 
-test(
-  "the caption shows the sentence with the heard part set apart, and C hides it",
-  withView((m) => {
-    m.view.render(state());
-    const caption = m.one("live-caption");
-    assert.equal(caption.hidden, true, "nothing is being said");
-    const text = "A queue serves the oldest item first.";
-    m.view.render(state({ caption: { text, heardChars: 7 } }));
-    assert.equal(caption.hidden, false);
-    assert.equal(m.one("live-caption-heard").textContent, "A queue");
-    assert.equal(
-      m.one("live-caption-rest").textContent,
-      " serves the oldest item first.",
-    );
-    // Read by a screen reader from the conversation, not twice.
-    assert.equal(caption.getAttribute("aria-hidden"), "true");
-    m.view.render(state({ caption: { text, heardChars: 999 } }));
-    assert.equal(m.one("live-caption-heard").textContent, text);
-    assert.equal(m.one("live-caption-rest").textContent, "");
-
-    const toggle = m.one("live-captions-toggle");
-    assert.equal(toggle.getAttribute("aria-pressed"), "true");
-    assert.equal(toggle.getAttribute("aria-label"), "Hide captions (C)");
-    m.key("c");
-    assert.equal(caption.hidden, true);
-    assert.equal(toggle.getAttribute("aria-label"), "Show captions (C)");
-    m.key("C");
-    assert.equal(caption.hidden, false);
-  }),
-);
-
 // ---------------------------------------------------------------------------
 // The conversation
 // ---------------------------------------------------------------------------
@@ -1346,9 +1396,9 @@ test(
     const phases: Partial<LiveViewState>[] = [
       {
         phase: "preparing",
-        caption: { text: WAIT_LINE, heardChars: 0 },
-        waiting: true,
+        waiting: { text: WAIT_LINE, spoken: false },
       },
+      { phase: "preparing", progress: { lines: ["Planning"] } },
       { phase: "connecting" },
       { phase: "teaching", shown: [exhibit("x1")] },
       { phase: "listening" },
@@ -2194,7 +2244,7 @@ test(
     assert.equal(notice.hidden, false);
     assert.equal(
       notice.textContent,
-      "Voice off: the class goes on in captions.",
+      "Voice off: what your tutor says is in the conversation.",
     );
     // More renders do not start the clock again.
     mock.timers.tick(LIVE_VOICE_NOTICE_MS - 1);
@@ -2305,3 +2355,15 @@ test("destroying the view clears the 'New' label timers", () => {
     mock.timers.reset();
   }
 });
+
+test(
+  "the loading screen says the current class is kept only when there is one to go back to",
+  withView((m) => {
+    const loading = { phase: "preparing" as const, progress: { lines: [] } };
+    m.view.render(state(loading));
+    assert.ok(!m.root.textContent.includes(LIVE_CANCEL_KEEPS));
+    m.view.render(state({ phase: "listening" }));
+    m.view.render(state({ ...loading, progress: { lines: [], keeps: true } }));
+    assert.ok(m.root.textContent.includes(LIVE_CANCEL_KEEPS));
+  }),
+);

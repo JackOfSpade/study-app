@@ -1740,3 +1740,16 @@ test("a made slide's photo is loaded with the class and kept from every other cl
   await h.store.deleteLiveClass("PY:windows");
   assert.deepEqual(await stored(), []);
 });
+
+test("validLiveRecord keeps the asked-for-rewrite mark only on a class still being prepared", () => {
+  const half = live({ state: "preparing", plan: undefined, regenerate: true });
+  assert.equal(validLiveRecord(half)?.regenerate, true);
+  for (const row of [
+    live({ regenerate: true }),
+    { ...half, regenerate: "yes" },
+  ]) {
+    const kept = validLiveRecord(row);
+    assert.ok(kept);
+    assert.equal("regenerate" in kept, false);
+  }
+});

@@ -494,14 +494,14 @@ test("the tutor's marks land on what they point at, survive a resize and are dra
 
   // The tutor was briefed to draw. Its first words follow the line that asked
   // the learner to wait while the class was prepared.
-  await expect(page.locator(".live-caption")).toContainText(SHOWN, {
+  await expect(page.locator(".classroom-history")).toContainText(SHOWN, {
     timeout: 30_000,
   });
   expect(live.opens[0].instructions).toContain("\nDRAWING\n");
 
   // Each mark appears when its sentence is said: none before, four after.
   await expect(marks(page)).toHaveCount(4, { timeout: 30_000 });
-  await expect(page.locator(".live-caption")).toContainText(MISSED, {
+  await expect(page.locator(".classroom-history")).toContainText(MISSED, {
     timeout: 15_000,
   });
   await expect(marks(page)).toHaveCount(4);
@@ -583,7 +583,7 @@ test("the tutor's marks land on what they point at, survive a resize and are dra
 
   // The second change adds one box: it is drawn in, and what the first
   // change drew stays as it was the whole time.
-  await expect(page.locator(".live-caption")).toContainText(FAREWELL, {
+  await expect(page.locator(".classroom-history")).toContainText(FAREWELL, {
     timeout: 30_000,
   });
   const added = await boardSettled(page, 3);

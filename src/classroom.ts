@@ -110,6 +110,8 @@ export interface ClassroomHost {
       rating?: Rating;
       /** The stored class the new one replaces. */
       previous?: { title: string; outline: string[] };
+      /** The learner pressed "Regenerate class" (not an automatic re-teach). */
+      regenerate?: boolean;
     },
   ) => boolean;
 }
@@ -925,14 +927,14 @@ export function createClassroom(host: ClassroomHost) {
     tools.appendChild(
       button("Regenerate class", "classroom-action", () => {
         const m = ++seq;
-        void generate(t, rating, previousClassOf(deck), m);
+        void generate(t, rating, previousClassOf(deck), m, undefined, true);
       }),
     );
     if (isDevServer())
       tools.appendChild(
         button("Regenerate (dev)", "classroom-action", () => {
           const m = ++seq;
-          void generate(t, rating, undefined, m);
+          void generate(t, rating, undefined, m, undefined, true);
         }),
       );
 
@@ -1090,10 +1092,14 @@ export function createClassroom(host: ClassroomHost) {
     previous: PreviousClass | undefined,
     mine: number,
     lead?: string,
+    regenerating = false,
   ) {
     if (
       host.newClass?.(t, {
         ...(rate !== undefined ? { rating: rate } : {}),
+        // Only the "Regenerate class" button: a re-teach after a failure
+        // also arrives here with a previous class, and is not one.
+        ...(regenerating ? { regenerate: true } : {}),
         ...(previous
           ? { previous: { title: previous.title, outline: previous.outline } }
           : {}),

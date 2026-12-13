@@ -31,6 +31,7 @@ import { LESSON_BLOCK_KINDS } from "./lib/lesson-schema.mjs";
 import {
   applyClassPlanCheck,
   classPlanCheckPrompt,
+  CLASS_PLAN_CHECK_LINE,
 } from "./lib/class-plan-check.mjs";
 
 /** Every AI task's model and effort. Every setting listed is a measured
@@ -1406,6 +1407,12 @@ export function createClaudeGateway({
       };
       const secondRead = async (answer) => {
         const reviewer = { timeoutMs: profile.timeoutMs, ...profile.review };
+        // The plan's check takes minutes and streams nothing: the loading
+        // screen is told it began, as one more line after the outline.
+        if (operation === "class-plan")
+          onText?.(
+            [answer.text, CLASS_PLAN_CHECK_LINE].filter(Boolean).join("\n"),
+          );
         const result = await reviewStages[operation](
           payload,
           answer,

@@ -225,17 +225,20 @@ async function mockLiveClass(page: Page) {
   return live;
 }
 
-/** There is no loading screen: the class screen, where the tutor asks the
- * learner to wait, and Cancel. */
+/** There is no loading screen (and never a subtitle): the class screen, where
+ * the tutor's waiting line (the voice is off here, so it cannot be heard) is a
+ * message in the conversation, and Cancel. */
 async function expectWaiting(page: Page) {
-  const caption = page.locator(".live-caption");
-  await expect(caption).toBeVisible();
-  expect(LIVE_PREPARING_LINES).toContain(await caption.textContent());
+  await expect(page.locator(".live-caption")).toHaveCount(0);
+  await expect(page.locator(".live-captions-toggle")).toHaveCount(0);
+  const said = page.locator(".classroom-history .classroom-said");
+  await expect(said).toHaveCount(1);
+  expect(LIVE_PREPARING_LINES).toContain(await said.textContent());
   await expect(
     page.getByRole("button", { name: "Cancel", exact: true }),
   ).toBeVisible();
   await expect(page.locator(".live-screen")).toBeHidden();
-  await expect(page.locator(".classroom-side")).toBeHidden();
+  await expect(page.locator(".classroom-side")).toBeVisible();
   await expect(page.locator(".classroom-play")).toBeHidden();
   await expect(page.locator(".classroom-time")).toBeHidden();
   for (const gone of [".generation-steps", ".generation-bar"])
@@ -321,14 +324,11 @@ test("a live class from one click: prepared, taught, interrupted, checked, finis
   await expect.poll(() => live.figureCalls.length).toBe(1);
   live.release();
 
-  // The tutor's first sentences: captions on the stage, words in the
-  // conversation, with the voice off. They follow the line still being said,
-  // which is not part of the conversation.
+  // The tutor's first sentences: words in the conversation, with the voice
+  // off, and no subtitle anywhere.
   await expect(page.locator(".classroom-notice")).toContainText("Voice off");
-  await expect(page.locator(".live-caption")).toContainText(WELCOME, {
-    timeout: 30_000,
-  });
-  await expect(transcript(page)).toContainText(WELCOME);
+  await expect(transcript(page)).toContainText(WELCOME, { timeout: 30_000 });
+  await expect(page.locator(".live-caption")).toHaveCount(0);
   for (const line of LIVE_PREPARING_LINES)
     await expect(transcript(page)).not.toContainText(line);
   expect(live.opens).toHaveLength(1);
@@ -352,7 +352,7 @@ test("a live class from one click: prepared, taught, interrupted, checked, finis
   );
 
   // Typing while the tutor is mid-sentence stops it and gets a new reply.
-  await expect(page.locator(".live-caption")).toContainText(LONG.slice(0, 20), {
+  await expect(transcript(page)).toContainText(LONG.slice(0, 20), {
     timeout: 20_000,
   });
   await page.locator("#live-message").fill("Which end do items leave from?");
@@ -454,9 +454,7 @@ test("Cancel while a live class is being prepared leaves no class behind", async
 
   // Nothing was kept: starting again writes a class from the beginning.
   await page.locator("#study-next").click();
-  await expect(page.locator(".live-caption")).toContainText(WELCOME, {
-    timeout: 30_000,
-  });
+  await expect(transcript(page)).toContainText(WELCOME, { timeout: 30_000 });
   expect(live.planCalls).toHaveLength(2);
   expect(live.opens).toHaveLength(1);
 });

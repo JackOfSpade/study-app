@@ -931,7 +931,7 @@
 
 /* The live class (src/live-view.ts): the same shell, panel and controls as
    the scripted class above, with a stage that keeps everything the tutor has
-   shown, a caption of the sentence being said and no timeline. */
+   shown, no subtitles and no timeline. */
 .live-class [hidden] {
   display: none !important;
 }
@@ -939,7 +939,7 @@
   /* Exhibits stack from the top; the newest is scrolled into view. */
   justify-content: flex-start;
   scroll-behavior: smooth;
-  /* Room under the last exhibit, so the caption never covers it. */
+  /* Room under the last exhibit, so the speaking mark never covers it. */
   padding-bottom: 6rem;
 }
 /* One positioned box around everything shown. The drawing layer covers it,
@@ -1091,42 +1091,6 @@
   border-left: 0;
   padding-left: 0;
 }
-/* The sentence being said, over the bottom of the stage. What has been heard
-   is at full strength; the rest of the sentence is dimmed. */
-.live-caption {
-  position: absolute;
-  left: 50%;
-  bottom: 0.9rem;
-  z-index: 2;
-  transform: translateX(-50%);
-  box-sizing: border-box;
-  width: max-content;
-  max-width: min(46rem, calc(100% - 2rem));
-  margin: 0;
-  padding: 0.45rem 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, var(--panel) 92%, transparent);
-  font-size: 1.05rem;
-  line-height: 1.45;
-  text-align: center;
-  pointer-events: none;
-}
-/* While the class is prepared the tutor's line is all there is: it sits in
-   the middle of the stage. */
-.live-class.is-preparing .live-caption {
-  bottom: auto;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  font-size: 1.2rem;
-}
-.live-caption-heard {
-  color: var(--ink);
-  font-weight: 600;
-}
-.live-caption-rest {
-  color: var(--muted);
-}
 .live-turn-cut {
   color: var(--muted);
   font-size: 0.8rem;
@@ -1136,18 +1100,6 @@
 }
 .live-controls .classroom-time {
   margin-left: 0.4rem;
-}
-.classroom-controls button.live-captions-toggle {
-  font-size: 0.8rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-.classroom-controls button.live-captions-toggle[aria-pressed="true"] {
-  border-color: var(--line);
-}
-.classroom-controls button.live-captions-toggle[aria-pressed="false"] {
-  color: var(--muted);
-  text-decoration: line-through;
 }
 /* The slider of a recording being watched again. */
 .live-seek {

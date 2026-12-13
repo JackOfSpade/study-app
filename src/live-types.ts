@@ -162,6 +162,10 @@ export interface LiveClassRecord {
    * the preparation never costs the learner the class they had. Readers see
    * it through `usableLiveClass`; it is dropped when the new class is ready. */
   replaces?: LiveClassRecord;
+  /** Only on a class that is being prepared: the learner pressed "Regenerate
+   * class" for it, so picking it up after a reload shows the loading screen.
+   * An automatic rewrite never sets it. */
+  regenerate?: boolean;
 }
 
 /** The class a reader should see for a stored row: the row itself, or, while

@@ -1207,3 +1207,30 @@ test("a class with little left to teach is told its size, one under a lecture it
     "curriculum",
   ]);
 });
+
+test("the row remembers that the learner asked for the rewrite, until the class is ready", async () => {
+  for (const regenerate of [true, false]) {
+    const store = fakeStore(ready(planFixture(), { state: "finished" }));
+    const first = fakeHost(store);
+    // The page goes away mid-plan: the run is never heard from again.
+    void prepareLiveClass({
+      host: first.host,
+      topic,
+      newId: ids,
+      ...(regenerate ? { regenerate } : {}),
+    }).catch(() => undefined);
+    await first.until(1);
+    assert.equal(
+      store.rows.get(KEY)?.regenerate,
+      regenerate ? true : undefined,
+    );
+  }
+  const store = fakeStore({
+    ...ready(planFixture(), { state: "preparing", requestId: "half" }),
+    regenerate: true,
+  } as LiveClassRecord);
+  const { host } = fakeHost(store);
+  const done = await prepareLiveClass({ host, topic, newId: ids });
+  assert.equal(done.state, "ready");
+  assert.equal("regenerate" in done, false);
+});

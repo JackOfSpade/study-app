@@ -2549,6 +2549,8 @@ test("a lesson plan streams its progress lines, and a refused plan is corrected 
     "",
     "First",
     "First part\nSecond part",
+    // The fact check has begun.
+    "First part\nSecond part\nChecking the facts",
   ]);
   assert.match(
     calls[1].input,

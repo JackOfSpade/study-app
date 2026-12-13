@@ -1,13 +1,14 @@
 /**
  * The screen of a live class (docs/LIVE_TUTOR_PLAN.md): the stage the tutor
- * puts things on, the caption of what is being said, the conversation, the
- * check being asked and the controls. It is a pure function of
+ * puts things on, the conversation, the check being asked and the controls.
+ * It is a pure function of
  * `LiveViewState`: the controller owns the class and calls `render` whenever
  * anything changes, and the view calls back with what the learner did. No
  * wording the tutor says is written here; the labels below only name
- * controls and say what the class is doing. There is no loading screen: while
- * a class is prepared this is the class screen, with the caption of what the
- * tutor says to cover the wait (src/live-waiting.ts) and Cancel.
+ * controls and say what the class is doing. There are no subtitles. There
+ * is a loading screen only while a class is regenerated (`progress`); any
+ * other preparation is the class screen, with a spoken waiting line
+ * (src/live-waiting.ts) and Cancel.
  *
  * Rendering is incremental. A thing on the stage is drawn once and kept (its
  * media, its step-through position and the scroll position survive every
@@ -129,12 +130,18 @@ export interface LiveViewState {
   title: string;
   /** What is on the stage, in the order it was put there. */
   shown: LiveViewExhibit[];
-  /** The sentence being spoken; its first `heardChars` characters have been
-   * heard. */
-  caption?: { text: string; heardChars: number };
-  /** The caption is a waiting line, not teaching: it is shown whatever the
-   * captions choice, and stands in for the status under the conversation. */
-  waiting?: boolean;
+  /** Lines streamed while the plan of a regenerated class is written,
+   * oldest first. Present only then: it makes the preparing phase the
+   * loading screen instead of the class screen. */
+  progress?: {
+    lines: string[];
+    /** A class is being replaced, and Cancel goes back to it. */
+    keeps?: boolean;
+  };
+  /** A waiting line (src/live-waiting.ts) said while the class is prepared.
+   * Never shown on the stage: `spoken` (it can be heard) shows the speaking
+   * indicator, otherwise the line shows in the conversation, display only. */
+  waiting?: { text: string; spoken: boolean };
   transcript: LiveViewTurn[];
   check?: LiveViewCheck;
   /** Teaching points covered, of `points`. */
@@ -144,7 +151,7 @@ export interface LiveViewState {
   /** The length the class was planned for. */
   minutes: number;
   /** `failed`: clips could not be had or played, and the class is going on
-   * in captions until one sounds again. */
+   * silently until one sounds again. */
   voice: { on: boolean; available: boolean; failed?: boolean; name?: string };
   mic: {
     muted: boolean;
@@ -275,6 +282,10 @@ export interface LiveView {
 // Labels
 // ---------------------------------------------------------------------------
 
+export const LIVE_PREPARING = "Preparing your class…";
+export const LIVE_PLANNING =
+  "Planning your class. This usually takes a few minutes.";
+export const LIVE_CANCEL_KEEPS = "Your current class is kept if you cancel.";
 export const LIVE_FAILED = "The class could not go on.";
 export const LIVE_REPLACED =
   "This class was closed because a class was opened in another window.";
@@ -297,7 +308,8 @@ export const LIVE_SLIDE_PUT_AWAY = "Put away";
 export const LIVE_SLIDE_NEW = "New";
 /** How long a made slide's "New" label stays before it is taken away. */
 export const LIVE_SLIDE_NEW_MS = 8000;
-export const LIVE_VOICE_OFF = "Voice off: the class goes on in captions.";
+export const LIVE_VOICE_OFF =
+  "Voice off: what your tutor says is in the conversation.";
 /** How long the "voice is off" notice stays when there is no voice; the voice
  * button is the lasting cue. */
 export const LIVE_VOICE_NOTICE_MS = 6000;
@@ -325,7 +337,6 @@ export const LIVE_STATUS: Readonly<Partial<Record<LiveViewPhase, string>>> = {
 /** Seconds a replay moves with J, L and the arrow keys on its slider. */
 export const LIVE_REPLAY_STEP_SEC = 10;
 
-const CAPTIONS_KEY = "study:live-captions";
 const SIDE_KEY = "study:classroom-side-width";
 const SIDE_DEFAULT = 360;
 const SIDE_MIN = 280;
@@ -492,6 +503,78 @@ function targetElement(event: Event): Element | null {
   return t && typeof t.closest === "function" ? (t as Element) : null;
 }
 
+/** The progress of a class being written, on the loading screen of a
+ * regenerated class: a line announced to a screen reader, a note shown
+ * until the first line arrives, a bar, the streamed lines (the newest
+ * active) and an elapsed clock. */
+interface ProgressParts {
+  wrap: HTMLElement;
+  status: HTMLElement;
+  note: HTMLElement;
+  list: HTMLElement;
+  clock: HTMLElement;
+  lines: string[];
+}
+
+function progressParts(className: string, noteText: string): ProgressParts {
+  // The line being worked on is announced here, not the whole list.
+  const status = make("p", "visually-hidden");
+  status.setAttribute("role", "status");
+  const bar = make("div", "generation-bar");
+  bar.setAttribute("aria-hidden", "true");
+  bar.appendChild(make("span"));
+  const list = make("ol", "generation-steps");
+  list.setAttribute("aria-label", "Progress");
+  const clock = make("strong");
+  const elapsed = make("p", "generation-elapsed");
+  elapsed.setAttribute("aria-hidden", "true");
+  elapsed.append("Elapsed ", clock);
+  // Until the first line arrives this is the only thing that says it is
+  // being written.
+  const note = make("p", "generation-note generation-planning", noteText);
+  const wrap = make("div", `generation-progress ${className}`);
+  wrap.append(status, note, bar, list, elapsed);
+  return { wrap, status, note, list, clock, lines: [] };
+}
+
+/** Brings progress up to `lines` and `elapsedMs`: lines are added (or the
+ * list starts over when they do not continue it), the newest is the active
+ * one and is announced after `announce`. */
+function updateProgress(
+  parts: ProgressParts,
+  given: readonly string[],
+  elapsedMs: number,
+  announce: string,
+) {
+  const lines = given.filter((l) => l.trim());
+  setHidden(parts.note, lines.length > 0);
+  const { list, status } = parts;
+  if (lines.join("\n") !== parts.lines.join("\n")) {
+    const grew =
+      lines.length >= parts.lines.length &&
+      parts.lines.every((l, i) => l === lines[i]);
+    if (!grew) {
+      list.replaceChildren();
+      parts.lines = [];
+    }
+    const before = list.children;
+    // The line that was being worked on is done once another follows it.
+    if (before.length) before[before.length - 1].className = "done";
+    for (const line of lines.slice(parts.lines.length))
+      list.appendChild(make("li", "done", line));
+    const now = list.children;
+    if (now.length) now[now.length - 1].className = "active";
+    parts.lines = lines;
+    setText(status, `${announce} ${lines[lines.length - 1] ?? ""}`);
+  }
+  setText(parts.clock, liveClock(elapsedMs));
+}
+
+/** The loading screen is only the regeneration's: the plan of any other
+ * class is written behind the class screen. */
+const isLoading = (state: LiveViewState) =>
+  state.phase === "preparing" && state.progress !== undefined;
+
 /** How many exhibits this page has drawn, so each one's figure ids are its
  * own (see `drawExhibit`). */
 let exhibitSerial = 0;
@@ -576,7 +659,6 @@ export function mountLiveView(
   let destroyed = false;
   let sending = false;
   let answering = false;
-  let captionsOn = readStored(CAPTIONS_KEY) !== "0";
   let typedAt = 0;
 
   const root = make("div", "classroom live-class");
@@ -615,6 +697,7 @@ export function mountLiveView(
         work?: HTMLElement;
         workList?: HTMLElement;
         workKey?: string;
+        progress?: ProgressParts;
       }
     | undefined;
 
@@ -649,15 +732,7 @@ export function mountLiveView(
     bars,
     make("span", "classroom-speaking-text", "Your tutor is speaking"),
   );
-  // The caption is the sentence being said, for the eye. A screen reader
-  // gets the same words from the conversation, so it is hidden from it.
-  const captionEl = make("p", "live-caption");
-  captionEl.hidden = true;
-  captionEl.setAttribute("aria-hidden", "true");
-  const captionHeard = make("span", "live-caption-heard");
-  const captionRest = make("span", "live-caption-rest");
-  captionEl.append(captionHeard, captionRest);
-  stageWrap.append(stage, pausedEl, speakingEl, captionEl);
+  stageWrap.append(stage, pausedEl, speakingEl);
   const notice = make("p", "classroom-notice");
   notice.hidden = true;
 
@@ -935,17 +1010,6 @@ export function mountLiveView(
     callbacks.onRate(SPEEDS[(at + 1) % SPEEDS.length]);
   });
   speedButton.title = "Speaking speed";
-  const captionsButton = control(
-    "Captions",
-    "CC",
-    "live-captions-toggle",
-    () => {
-      captionsOn = !captionsOn;
-      // On is the default, so only "off" is remembered.
-      writeStored(CAPTIONS_KEY, captionsOn ? null : "0");
-      if (last) renderCaption(last);
-    },
-  );
   const voiceButton = iconControl(
     "Turn your tutor's voice off",
     "classroom-mute",
@@ -977,7 +1041,6 @@ export function mountLiveView(
     spacer,
     cancelButton,
     speedButton,
-    captionsButton,
     voiceButton,
     micButton,
     micChip,
@@ -1169,15 +1232,36 @@ export function mountLiveView(
     screenKind = state.phase;
     screenParts = {};
     const title =
-      state.phase === "finished"
-        ? LIVE_FINISHED
-        : state.phase === "replaced"
-          ? "Class closed"
-          : "Something went wrong";
+      state.phase === "preparing"
+        ? LIVE_PREPARING
+        : state.phase === "finished"
+          ? LIVE_FINISHED
+          : state.phase === "replaced"
+            ? "Class closed"
+            : "Something went wrong";
     const head = make("h2", "classroom-title", title);
     head.tabIndex = -1;
     const row = make("div", "classroom-row classroom-preparing-actions");
     const parts: HTMLElement[] = [head];
+    if (state.phase === "preparing") {
+      // Until the first line arrives (it can take minutes) the note is the
+      // only thing that says the class is being written.
+      const progress = progressParts("classroom-preparing", LIVE_PLANNING);
+      parts.push(progress.wrap);
+      const cancel = button("Cancel", () => {
+        // One press is enough: the button goes quiet while the class closes.
+        cancel.disabled = true;
+        callbacks.onCancel();
+      });
+      row.appendChild(cancel);
+      screenParts.progress = progress;
+      if (state.progress?.keeps)
+        parts.push(make("p", "generation-note", LIVE_CANCEL_KEEPS));
+      parts.push(row);
+      screen.replaceChildren(...parts);
+      head.focus({ preventScroll: true });
+      return;
+    }
     const text = make("p", "classroom-message-text");
     if (state.phase !== "finished") text.setAttribute("role", "alert");
     parts.push(text);
@@ -1231,7 +1315,7 @@ export function mountLiveView(
 
   function renderScreen(state: LiveViewState) {
     // Whether a recording is on offer decides the finished screen's buttons.
-    const kind = `${state.phase}|${state.canReplay === true}|${state.slides === true}|${state.canTakeQuestion === true && !state.replay}|${state.replay ? "" : (state.nextClass ?? "")}`;
+    const kind = `${state.phase}|${isLoading(state)}|${state.canReplay === true}|${state.slides === true}|${state.canTakeQuestion === true && !state.replay}|${state.replay ? "" : (state.nextClass ?? "")}`;
     if (
       screenKind !== state.phase ||
       screen.getAttribute("data-kind") !== kind
@@ -1241,6 +1325,16 @@ export function mountLiveView(
     }
     const parts = screenParts;
     if (!parts) return;
+    if (state.phase === "preparing") {
+      if (parts.progress)
+        updateProgress(
+          parts.progress,
+          state.progress?.lines ?? [],
+          state.elapsedMs,
+          LIVE_PREPARING,
+        );
+      return;
+    }
     if (!parts.text) return;
     if (parts.work && parts.workList) {
       const items = state.replay ? [] : (state.workOnFirst ?? []);
@@ -1513,7 +1607,11 @@ export function mountLiveView(
       reducedMotion,
       onGone: (key) => callbacks.onMarkGone?.(key),
       announce: (text) => setText(live, text),
-      caption: () => last?.caption?.text ?? "",
+      // What the tutor is saying (the newest of its words), so a label it
+      // already says aloud is not announced twice.
+      caption: () =>
+        [...(last?.transcript ?? [])].reverse().find((t) => t.role === "tutor")
+          ?.text ?? "",
     });
     return marksLayer;
   }
@@ -1649,31 +1747,23 @@ export function mountLiveView(
   /** The waiting line a screen reader was last told. */
   let announced = "";
 
-  function renderCaption(state: LiveViewState) {
-    const caption = state.caption;
-    const waiting = state.waiting === true;
-    // A waiting line is shown whatever the choice: it is all there is.
-    const on = (captionsOn || waiting) && !!caption?.text.trim();
-    // It is not in the conversation, so a screen reader is told it here.
-    const line = waiting ? (caption?.text ?? "") : "";
+  /** A waiting line is announced to a screen reader through the (visually
+   * hidden) live region; nothing of it is drawn on the stage. */
+  function announceWaiting(state: LiveViewState) {
+    const line = state.waiting?.text.trim() ?? "";
     if (line !== announced) {
       announced = line;
       if (line) setText(live, line);
     }
-    setHidden(captionEl, !on);
-    setAttr(captionsButton, "aria-pressed", String(captionsOn));
-    setAttr(
-      captionsButton,
-      "aria-label",
-      captionsOn ? "Hide captions (C)" : "Show captions (C)",
-    );
-    if (!on || !caption) return;
-    const cut = Math.max(
-      0,
-      Math.min(caption.text.length, Math.floor(caption.heardChars) || 0),
-    );
-    setText(captionHeard, caption.text.slice(0, cut));
-    setText(captionRest, caption.text.slice(cut));
+  }
+
+  /** The conversation as drawn: a waiting line that cannot be heard (the
+   * voice is off or unavailable) is a tutor message here, display only. */
+  function shownTurns(state: LiveViewState): LiveViewTurn[] {
+    const w = state.waiting;
+    return w && !w.spoken && w.text.trim()
+      ? [...state.transcript, { role: "tutor", text: w.text }]
+      : state.transcript;
   }
 
   // The conversation ---------------------------------------------------------
@@ -1861,7 +1951,6 @@ export function mountLiveView(
     interruptButton.disabled = !canInterrupt(state);
     setHidden(timeLabel, preparing);
     setHidden(speedButton, preparing);
-    setHidden(captionsButton, preparing);
     if (!preparing) {
       // A hidden button keeps no focus: it goes to the class.
       const held = document.activeElement === cancelButton;
@@ -1943,12 +2032,13 @@ export function mountLiveView(
 
   function renderClass(state: LiveViewState, prev: LiveViewState | undefined) {
     const { phase } = state;
-    // While the class is prepared there is no conversation yet: the stage,
-    // the tutor's line on it and Cancel.
+    // While the class is prepared there is no conversation yet: the stage
+    // and Cancel. Only a waiting line that cannot be heard opens it.
     const preparing = phase === "preparing";
+    const unheard = !!state.waiting && !state.waiting.spoken;
     root.classList.toggle("is-preparing", preparing);
-    setHidden(side, preparing);
-    setHidden(handle, preparing);
+    setHidden(side, preparing && !unheard);
+    setHidden(handle, preparing && !unheard);
     setText(
       progress,
       state.replay
@@ -1959,8 +2049,8 @@ export function mountLiveView(
     );
     renderStage(state);
     renderMarks(state);
-    renderCaption(state);
-    renderTranscript(state.transcript);
+    announceWaiting(state);
+    renderTranscript(shownTurns(state));
     renderCheck(state);
     renderControls(state);
 
@@ -1974,10 +2064,12 @@ export function mountLiveView(
     setHidden(
       speakingEl,
       !(
-        phase === "teaching" &&
-        state.voice.available &&
-        state.voice.on &&
-        !state.voice.failed
+        (phase === "teaching" &&
+          state.voice.available &&
+          state.voice.on &&
+          !state.voice.failed) ||
+        // A waiting line being said aloud: the stage is not silent-looking.
+        state.waiting?.spoken === true
       ),
     );
     // A waiting line says it instead of "joining" or "thinking".
@@ -2016,7 +2108,7 @@ export function mountLiveView(
     last = state;
     setText(heading, state.title);
     root.classList.toggle("is-reduced-motion", reducedMotion());
-    const message = MESSAGE_PHASES.has(state.phase);
+    const message = MESSAGE_PHASES.has(state.phase) || isLoading(state);
     setHidden(screen, !message);
     setHidden(main, message);
     setHidden(progress, message);
@@ -2109,10 +2201,6 @@ export function mountLiveView(
       if (last.replay || last.phase === "preparing") return;
       event.preventDefault();
       callbacks.onToggleMic();
-    } else if (key === "c") {
-      if (last.phase === "preparing") return;
-      event.preventDefault();
-      captionsButton.click();
     } else if ((key === "j" || key === "l") && last.replay) {
       event.preventDefault();
       seekBy(key === "j" ? -LIVE_REPLAY_STEP_SEC : LIVE_REPLAY_STEP_SEC);

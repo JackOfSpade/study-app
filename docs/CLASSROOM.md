@@ -206,12 +206,22 @@ the tutor's waiting line covers it. It lowers the number of false claims and doe
 ([AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md)).
 
 `text` is written before the plan: one short line per point, in teaching order. The live class does not show it.
-The plan author thinks for minutes, and a live class has **no loading screen**: no progress bar, outline, step list,
-clock or heading. The class screen is up, and the tutor says one line asking the learner to wait (see "Waiting
-lines"); then nothing happens until the class is ready, when teaching starts by itself. The only controls are a quiet
-Cancel, the voice button and Close. (`planningLines`, `onProgress` and `onStep` of `src/live-prepare.ts` are still
-there for a screen that wants them.) The class's voice is drawn first, so the waiting line is said in it, while the
-plan is written; then the figure pass runs (below).
+The plan author thinks for minutes. A live class has **no loading screen, with one exception: Regenerate class**.
+Every other preparation (the first class, the next class of a series, an automatic re-teach after a failure, an
+automatic reload of those) shows the class screen, where the tutor says one line asking the learner to wait (see
+"Waiting lines"); then nothing happens until the class is ready, when teaching starts by itself. The only controls are
+a quiet Cancel, the voice button and Close. The class's voice is drawn first, so the waiting line is said in it, while
+the plan is written; then the figure pass runs (below).
+
+**Regenerating** a class (the "Regenerate class" button of a live class, its Retry after a failure, a half-done
+regeneration picked up again after a reload, and "Regenerate class" on a stored slide class, which reaches
+`LiveClass.open` with `fresh` and `regenerate`) shows the loading screen instead: the "Preparing your class…" heading,
+the planning note, a moving bar, the lines `onProgress` and `onStep` of `src/live-prepare.ts` stream, the elapsed
+clock and Cancel, with a line saying the current class is kept when there is one to go back to. The relay adds\n"Checking the facts" after the outline when the plan's check begins. No waiting line is picked, said or announced, there is no check-in, and the tutor is told nothing was
+heard (`waited` stays empty). The class voice is still drawn (`drawVoice`) while the plan is written. Cancel goes back
+to the class being replaced, as above. Once the plan is ready the normal connecting and class flow follows.
+The button's preparation is marked `regenerate: true` in its row until the class is ready, so a reload tells it from
+an automatic rewrite, which carries no mark and is picked up with a waiting line.
 
 The record is saved at each step (`state: "preparing"`, then with its plan, then `"ready"`). A reload while the plan
 is being written asks for the plan again under a new request (the relay stops a `class-plan` call the moment its
@@ -237,15 +247,19 @@ prepares again.
 `src/live-waiting.ts` holds the only sentences the app writes for the tutor to say. They are fixed (no AI call), name
 no gender, and never mention loading, generating or AI.
 
-- **Preparing** a class (the first, the next, a regenerated one, or an unfinished preparation picked up again,
-  including the short wait for the last class's profile update): one of a few in-character excuses that says it will
+- **Preparing** a class (the first, the next, an automatic re-teach, or an unfinished such preparation picked up
+  again, including the short wait for the last class's profile update; **not** a regeneration, which has the loading
+  screen and no line): one of a few in-character excuses that says it will
   take a few minutes. If the preparation runs past 5 minutes (`LIVE_CHECK_IN_MS`), one more line checks in; there is
   never a third. A learner who reloads mid-preparation hears a line again.
 - **A session started again** during a class (restart or reconnect): "Sorry, give me a second, I lost my place in my
   notes." A paused class says nothing and stays paused.
 
-A waiting line goes through the class's own speech queue, as a reply of its own, and is shown as the caption **even
-with captions off**, since it may be all there is on screen (a screen reader is told it). It is spoken in the class's
+A waiting line goes through the class's own speech queue, as a reply of its own. It is only spoken: nothing is drawn
+on the stage (**the live class has no subtitles**). While it is being said during preparation the "Your tutor is
+speaking" mark shows. When the voice is off or unavailable, so the line cannot be heard, it is shown as a tutor message
+in the conversation panel instead (display only: never stored, logged or in the transcript), and the panel is open
+during preparation for that case only, with no composer in use. A screen reader is told it either way. It is spoken in the class's
 voice; when no voice could be drawn it runs on the silent clock, never in a default voice followed by another. It is
 not teaching: it is not logged, sets no `startedAt`, is not in the conversation, does not count as heard or unheard
 when the learner takes the floor, and never makes the class "teaching". A line still being said when the class is
@@ -311,18 +325,17 @@ is dropped until the learner has said or sent something since the check was open
 exhibits of the point that asks it and of earlier points can be shown; and an open check is closed as skipped, its
 answer box removed, when the tutor writes `value="skipped"`, marks a later point covered, or ends the class.
 
-### Speech, captions and the conversation
+### Speech and the conversation
 
 `live-player.ts` keeps a queue of sentences. Each sentence is one `/api/voice/speak` request in the class's voice;
 clips play back to back and the next is fetched while one plays. From the clip's character timings the player knows,
-to the word, what has been heard. The stage shows the sentence being said as a caption, its heard part brighter (the
-CC button or C hides captions, except a waiting line's; the choice is kept in `study:live-captions`). The control
+to the word, what has been heard. There are no subtitles: no caption on the stage and no captions button or key. The control
 bar shows the time spent so far and no length: a live class has none. The conversation panel lists every tutor
 line as it is spoken ("Your tutor") and every learner line ("You"), and is what a screen reader follows.
 
 Without a voice (ElevenLabs unavailable, a clip that fails, or the learner turned the voice off) the same queue runs
 on a silent clock of 440 ms a word, so tags, checks and the order of everything are unchanged and the class goes on
-in captions; a notice says "Voice off: the class goes on in captions." With no voice at all it shows for six seconds
+with the words in the conversation; a notice says "Voice off: what your tutor says is in the conversation." With no voice at all it shows for six seconds
 (the disabled voice button is the lasting cue). When clips cannot be had or played mid-class it stays until one
 sounds again, the voice button stays usable, and `live-voice-failed` is logged once per class with its code.
 

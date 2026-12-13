@@ -103,3 +103,6 @@ export function applyClassPlanCheck(answer, reply, accepts) {
     skipped,
   };
 }
+
+/** The progress line the relay adds while the plan is being checked. */
+export const CLASS_PLAN_CHECK_LINE = "Checking the facts";
