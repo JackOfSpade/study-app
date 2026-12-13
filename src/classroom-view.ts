@@ -762,7 +762,8 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
       composerNote.textContent = PAUSED_SEND;
       return;
     }
-    refocus = document.activeElement === composerText;
+    // Clicking Send leaves the focus on the button: the box still takes it back.
+    refocus = composer.contains(document.activeElement);
     composerNote.textContent = "";
     composerText.value = "";
     growBox(composerText, true);

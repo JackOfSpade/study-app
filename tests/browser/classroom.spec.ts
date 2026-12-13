@@ -848,6 +848,9 @@ test("keys keep working after the question box closes, and a stray arrow never s
   // Send a question: the box stays, with its focus, like a chat; once the
   // learner is back on the class its keys work.
   await page.locator(".classroom-hand").click();
+  // Asked once the class has stopped: the box then takes the focus back after
+  // the answer, however long the sentence before the stop took.
+  await expect(page.getByText("Waiting for you")).toBeVisible();
   await page.locator("#classroom-question").fill("Why?");
   await page.locator(".classroom-composer .classroom-send").click();
   await expect(page.locator(".classroom-history")).toContainText(
