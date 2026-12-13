@@ -521,15 +521,14 @@ test("the conversation panel resizes by drag and by keyboard, and the width is r
   await expect(sep).toBeVisible();
   const width = async () => Math.round((await side.boundingBox())!.width);
   expect(await width()).toBe(360);
-  await sep.focus();
-  await page.keyboard.press("ArrowLeft");
+  await sep.press("ArrowLeft");
   expect(await width()).toBe(384);
   await expect(sep).toHaveAttribute("aria-valuenow", "384");
-  await page.keyboard.press("Shift+ArrowRight");
+  await sep.press("Shift+ArrowRight");
   expect(await width()).toBe(288);
   // Clamped at the smallest.
-  await page.keyboard.press("Shift+ArrowRight");
-  await page.keyboard.press("Shift+ArrowRight");
+  await sep.press("Shift+ArrowRight");
+  await sep.press("Shift+ArrowRight");
   expect(await width()).toBe(280);
   // The arrow keys did not change the slide.
   await expect(page.locator(".classroom-slide-title")).toHaveText(
@@ -546,8 +545,7 @@ test("the conversation panel resizes by drag and by keyboard, and the width is r
     localStorage.getItem("study:classroom-side-width"),
   );
   expect(Number(saved)).toBe(await width());
-  await sep.focus();
-  await page.keyboard.press("Home");
+  await sep.press("Home");
   expect(await width()).toBe(360);
 });
 
