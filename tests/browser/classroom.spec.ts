@@ -517,6 +517,9 @@ test("the conversation panel resizes by drag and by keyboard, and the width is r
   await page.locator(".classroom-hand").click();
   const side = page.locator(".classroom-side");
   await expect(side).toBeVisible();
+  // The message box takes the focus again once the class stops at the end of
+  // its sentence: a key pressed before that could go to the box instead.
+  await expect(page.getByText("Waiting for you")).toBeVisible();
   const sep = page.getByRole("separator", { name: "Resize the conversation" });
   await expect(sep).toBeVisible();
   const width = async () => Math.round((await side.boundingBox())!.width);
