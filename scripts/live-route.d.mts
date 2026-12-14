@@ -22,9 +22,6 @@ export const LIVE_OPERATIONS: Readonly<Record<LiveRole, string>>;
 export const LIVE_MODELS: readonly LiveModel[];
 
 export interface LiveLimits {
-  /** Open sessions at once, all of one class: an open for another class
-   * closes the sessions of the one before it. */
-  sessions: number;
   /** A session with no turn and no heartbeat for this long is closed. */
   idleMs: number;
   instructionsBytes: number;
@@ -47,7 +44,6 @@ export type LiveRouteErrorCode =
   | "LIVE_BAD_INPUT"
   | "LIVE_NO_SESSION"
   | "LIVE_REPLACED"
-  | "LIVE_FULL"
   | "LIVE_BUSY"
   | "LIVE_FAILED";
 

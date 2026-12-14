@@ -31,9 +31,7 @@ export const LIVE_OPERATIONS = Object.freeze({
 export const LIVE_MODELS = Object.freeze(["opus", "sonnet"]);
 
 export const LIVE_LIMITS = Object.freeze({
-  /** One class at a time (the newest one asked for): its tutor and its
-   * opener. */
-  sessions: 2,
+  // One class at a time (the newest one asked for): one tutor and one opener.
   /** A page that has gone away stops sending heartbeats; its sessions are
    * closed so they stop holding a Claude process (and the bridge's restart). */
   idleMs: 90_000,
@@ -408,14 +406,11 @@ export function createLiveRoute({
       // its open's reply cannot close what it left, and the route cannot tell
       // those sessions from a class still being watched; refusing instead
       // would lock the learner out of their own class until the idle limit.
+      // A session of the same class and role goes too: a restart's close
+      // calls may arrive after its open, and the open must not be refused.
       for (const other of [...sessions.values()])
-        if (other.classId !== body.classId) drop(other, true);
-      if (sessions.size >= limits.sessions)
-        throw new LiveError(
-          429,
-          "LIVE_FULL",
-          "This live class already has all its sessions open.",
-        );
+        if (other.classId !== body.classId || other.role === body.role)
+          drop(other, true);
       session = create({
         requestId: body.requestId,
         classId: body.classId,

@@ -1056,9 +1056,10 @@ The live routes (`scripts/live-route.mjs`), all `POST` with JSON:
 | `/api/live/beat`    | `{ sessionId }`                                               | `{ ok: true }`                                                                                    |
 
 A tag is `{ name, attrs, at, body? }` with `at` the character offset in its sentence. `done` is `{ ms, firstSayMs,
-aborted, usage, costUsd }`. The same `requestId` joins the session it already opened. At most two sessions exist
-(one class's tutor and, from stage 4, its opener), and an open with a new `classId` closes the earlier class's
-sessions, so a page that left uncleanly never locks the learner out. A refusal is `{ error, code }` (`LIVE_*`,
+aborted, usage, costUsd }`. The same `requestId` joins the session it already opened. At most one tutor and one
+opener exist (one class's tutor and, from stage 4, its opener). A new open replaces the same role's session of the
+same class (a restart's close calls may arrive after its open), and an open with a new `classId` replaces both, so
+a page that left uncleanly never locks the learner out; calls on a replaced session get `LIVE_REPLACED`. A refusal is `{ error, code }` (`LIVE_*`,
 `WARM_*` or `CLAUDE_*` codes with fixed messages); once a turn is streaming its last line is `{ error: { code,
 message } }` instead. Limits: instructions 700,000 bytes, a note 16,000, `spoken` 200,000.
 

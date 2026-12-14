@@ -604,19 +604,10 @@ test("a session without a turn or a heartbeat for the idle limit is closed", asy
   assert.equal((await late.json()).code, "LIVE_NO_SESSION");
 });
 
-test("a class has at most two sessions; the same request joins its own session", async (t) => {
+test("the same request joins its own session; a new open replaces the same role's session of the class", async (t) => {
   const { post, open, made, live } = await relay(t);
   const tutor = await open({ requestId: "class-tutor" });
-  await open({ requestId: "class-opener", role: "opener" });
-  assert.equal(LIVE_LIMITS.sessions, 2);
-  const third = await post("open", {
-    requestId: "class-third",
-    classId: "class",
-    role: "tutor",
-    instructions: INSTRUCTIONS,
-  });
-  assert.equal(third.status, 429);
-  assert.equal((await third.json()).code, "LIVE_FULL");
+  const opener = await open({ requestId: "class-opener", role: "opener" });
   assert.equal(made.length, 2);
 
   // A retry or a reload with the same request id pays for nothing new.
@@ -630,11 +621,26 @@ test("a class has at most two sessions; the same request joins its own session",
   assert.equal((await again.json()).sessionId, tutor.sessionId);
   assert.equal(made.length, 2);
 
-  const closed = await post("close", { sessionId: tutor.sessionId });
-  assert.deepEqual(await closed.json(), { closed: true });
+  // A restart's open can beat its close calls: a second tutor open with a new
+  // request id for the same class succeeds and replaces the old tutor only.
+  const newer = await open({ requestId: "class-tutor-new" });
+  assert.notEqual(newer.sessionId, tutor.sessionId);
+  assert.equal(made.length, 3);
   assert.equal(tutor.session.closed, true);
+  assert.equal(opener.session.closed, false);
+  assert.equal(newer.session.closed, false);
+  assert.equal(live.busy(), 2);
+  const stale = await post("beat", { sessionId: tutor.sessionId });
+  assert.equal(stale.status, 410);
+  assert.equal((await stale.json()).code, "LIVE_REPLACED");
+  const openerBeat = await post("beat", { sessionId: opener.sessionId });
+  assert.deepEqual(await openerBeat.json(), { ok: true });
+
+  const closed = await post("close", { sessionId: newer.sessionId });
+  assert.deepEqual(await closed.json(), { closed: true });
+  assert.equal(newer.session.closed, true);
   assert.equal(live.busy(), 1);
-  const twice = await post("close", { sessionId: tutor.sessionId });
+  const twice = await post("close", { sessionId: newer.sessionId });
   assert.deepEqual(await twice.json(), { closed: false });
   await open({ requestId: "class-tutor-again" });
   assert.equal(live.busy(), 2);

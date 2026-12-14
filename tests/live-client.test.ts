@@ -106,7 +106,7 @@ test("openLive posts the request and returns the session", async (t) => {
 test("a refusal keeps the bridge's code, message and status", async (t) => {
   fakeFetch(t, () =>
     Response.json(
-      { error: "Another live class is already open.", code: "LIVE_FULL" },
+      { error: "Another live class is already open.", code: "LIVE_BUSY" },
       { status: 429 },
     ),
   );
@@ -118,7 +118,7 @@ test("a refusal keeps the bridge's code, message and status", async (t) => {
       instructions: "x",
     }),
   );
-  assert.equal(error.code, "LIVE_FULL");
+  assert.equal(error.code, "LIVE_BUSY");
   assert.equal(error.status, 429);
   assert.equal(error.message, "Another live class is already open.");
 });
@@ -183,7 +183,7 @@ test("cancelling an open rejects with the caller's own cancellation and closes w
 
 test("an open that fails without being cancelled closes nothing", async (t) => {
   const calls = fakeFetch(t, () =>
-    Response.json({ error: "x", code: "LIVE_FULL" }, { status: 429 }),
+    Response.json({ error: "x", code: "LIVE_BUSY" }, { status: 429 }),
   );
   await failure(
     openLive({
