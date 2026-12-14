@@ -28,7 +28,7 @@ import {
 } from "./career-profile";
 import { connectionSteps } from "./connection-steps";
 import { initialStudy, syncLearningView } from "./curriculum";
-import { displayScale } from "./display-scale";
+import { appliedScale, displayScale } from "./display-scale";
 import { voiceChoice } from "./tutor-voice";
 import {
   $,
@@ -599,11 +599,20 @@ $("#close-inspector").onclick = () => closePanel("inspector");
 function syncDisplayScale() {
   const scale = displayScale(studyRecord.settings.displayScale),
     percent = String(Math.round(scale * 100));
-  document.documentElement.style.setProperty("--display-scale", String(scale));
+  const applied = appliedScale(scale, window.innerWidth, window.innerHeight),
+    text =
+      applied < scale
+        ? `${percent}% (${Math.round(applied * 100)}% fits this window)`
+        : `${percent}%`;
+  document.documentElement.style.setProperty(
+    "--display-scale",
+    String(applied),
+  );
   $<HTMLInputElement>("#display-scale").value = percent;
-  $("#display-scale-value").textContent = `${percent}%`;
-  $("#display-scale").setAttribute("aria-valuetext", `${percent}%`);
+  $("#display-scale-value").textContent = text;
+  $("#display-scale").setAttribute("aria-valuetext", text);
 }
+window.addEventListener("resize", syncDisplayScale);
 $("#display-scale").oninput = () => {
   studyRecord.settings.displayScale = displayScale(
     Number($<HTMLInputElement>("#display-scale").value) / 100,

@@ -317,6 +317,11 @@ p {
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
 }
+#settings {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
 #settings label {
   display: block;
   margin: 20px 0;

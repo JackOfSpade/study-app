@@ -1100,6 +1100,10 @@
   color: var(--muted);
   font-size: 0.8rem;
 }
+.classroom-controls,
+.live-controls {
+  flex-wrap: wrap;
+}
 .live-controls-gap {
   flex: 1 1 auto;
 }

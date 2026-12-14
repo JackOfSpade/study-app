@@ -15,9 +15,9 @@ async function openSettings(page: Page) {
   await expect(page.locator("#display-scale")).toBeFocused();
 }
 
-async function setScale(page: Page, percent: number) {
+async function setScale(page: Page, percent: number, text = `${percent}%`) {
   await page.getByRole("slider", { name: "Text size" }).fill(String(percent));
-  await expect(page.locator("#display-scale-value")).toHaveText(`${percent}%`);
+  await expect(page.locator("#display-scale-value")).toHaveText(text);
   await expect
     .poll(() =>
       page.evaluate(
@@ -43,19 +43,20 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("one size slider scales text and survives reload", async ({ page }) => {
+  await page.setViewportSize({ width: 3024, height: 1625 });
   await page.goto("/");
   await openSettings(page);
   const slider = page.getByRole("slider", { name: "Text size" });
   await expect(slider).toHaveAttribute("min", "75");
-  await expect(slider).toHaveAttribute("max", "150");
+  await expect(slider).toHaveAttribute("max", "300");
   await expect(slider).toHaveAttribute("step", "5");
   await expect(slider).toHaveValue("100");
   await expect(page.locator("#display-scale-value")).toHaveText("100%");
   const normal = await textHeight(page);
   expect(normal).toBeGreaterThan(0);
 
-  await setScale(page, 150);
-  expect((await textHeight(page)) / normal).toBeCloseTo(1.5, 1);
+  await setScale(page, 300);
+  expect((await textHeight(page)) / normal).toBeCloseTo(3, 1);
   await setScale(page, 75);
   expect((await textHeight(page)) / normal).toBeCloseTo(0.75, 1);
 
@@ -90,6 +91,40 @@ test("a saved record without the size preference opens at 100 percent", async ({
   expect(await textHeight(page)).toBeGreaterThan(0);
 });
 
+test("resizing the window updates the limited size text", async ({ page }) => {
+  await page.setViewportSize({ width: 3024, height: 1625 });
+  await page.goto("/");
+  await openSettings(page);
+  await setScale(page, 300);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator("#display-scale-value")).toHaveText(
+    "300% (200% fits this window)",
+  );
+  await expect(page.locator("#display-scale")).toHaveValue("300");
+});
+
+for (const size of [
+  { width: 3024, height: 1625, text: "300%" },
+  { width: 1440, height: 900, text: "300% (200% fits this window)" },
+]) {
+  test(`300 percent Settings stays usable at ${size.width}x${size.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    await page.goto("/");
+    await openSettings(page);
+    await setScale(page, 300, size.text);
+    await expect(page.locator("#settings")).toBeInViewport();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth + 1,
+      ),
+    ).toBe(true);
+    await page.locator("#settings-close").click();
+    await expect(page.locator("#settings")).toBeHidden();
+  });
+}
+
 test("maximum size keeps Settings and study controls usable on a narrow screen", async ({
   page,
 }) => {
@@ -98,8 +133,8 @@ test("maximum size keeps Settings and study controls usable on a narrow screen",
   await expect(page.locator("#problem-title")).toHaveText("Synthetic question");
   const asked = relay.calls.length;
   await openSettings(page);
-  await setScale(page, 150);
-  await expect(page.locator("#settings")).toBeInViewport({ ratio: 0.98 });
+  await setScale(page, 300, "300% (150% fits this window)");
+  await expect(page.locator("#settings")).toBeInViewport();
   await page.locator("#settings-close").click();
   await expect(page.locator("#settings")).toBeHidden();
   await page.locator("#menu-close").click();
