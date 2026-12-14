@@ -941,6 +941,9 @@ export function createLiveClass(host: LiveClassHost) {
   /** A lecture written in this page after a failed test (`open`). */
   let reteachLecture: number | undefined;
   let regenerate: HTMLButtonElement | undefined;
+  let restartButton: HTMLButtonElement | undefined;
+  /** "Restart lesson" is under way. */
+  let lessonRestarting = false;
   /** The session is being started again: no turn may be sent meanwhile. */
   let restarting = false;
   /** The newest turn asked for during that restart. */
@@ -1312,6 +1315,15 @@ export function createLiveClass(host: LiveClassHost) {
     // an earlier lecture watched again is not the one to rewrite.
     if (regenerate)
       regenerate.disabled = phase === "preparing" || earlierLecture || goingOn;
+    if (restartButton)
+      restartButton.disabled =
+        !record ||
+        !plan ||
+        phase === "preparing" ||
+        phase === "replaced" ||
+        goingOn ||
+        unread ||
+        lessonRestarting;
     try {
       view.render(viewState());
     } catch (error) {
@@ -5143,6 +5155,99 @@ export function createLiveClass(host: LiveClassHost) {
     });
   }
 
+  /** "Restart lesson": the open lesson starts again from the beginning with
+   * its stored plan. Only this lecture's progress is cleared; nothing is
+   * written by the planner. */
+  async function restartClass() {
+    const t = topic;
+    const rec = record;
+    if (
+      !t ||
+      !rec ||
+      !plan ||
+      phase === "preparing" ||
+      phase === "replaced" ||
+      goingOn ||
+      unread ||
+      lessonRestarting
+    )
+      return;
+    const key = rec.key;
+    const n = lectureOfKey(key).n;
+    const wasPhase = phase;
+    const mine = ++seq;
+    lessonRestarting = true;
+    try {
+      stopLive(true);
+      // The recording ends the way `release` ends it.
+      if (replay?.dwell !== undefined) clearTimer(replay.dwell);
+      replay = undefined;
+      // Nothing of the old run is still spoken while the record is saved.
+      player?.destroy();
+      player = undefined;
+      speaking = undefined;
+      sentences.clear();
+      // A restart never shows the loading screen: nothing is being written.
+      regenerating = false;
+      // Nothing old can be written back or acted on.
+      record = undefined;
+      log = [];
+      unsaved = [];
+      books = emptyBooks();
+      dirty = false;
+      clockBase = 0;
+      clockFrom = undefined;
+      clockUnsaved = false;
+      sinceCheckpoint = 0;
+      retry = undefined;
+      setPhase("preparing");
+      await saving;
+      let base: LiveClassRecord = rec;
+      try {
+        base = (await host.store.loadLiveClass(key)) ?? rec;
+      } catch {
+        base = rec;
+      }
+      const fresh: LiveClassRecord = {
+        ...base,
+        state: "ready",
+        log: [],
+        covered: [],
+        checks: {},
+        shown: [],
+        elapsedMs: 0,
+      };
+      delete fresh.startedAt;
+      delete fresh.finishedAt;
+      delete fresh.made;
+      delete fresh.error;
+      delete fresh.replaces;
+      delete fresh.regenerate;
+      try {
+        await host.store.saveLiveClass(fresh);
+        await host.store.deleteLivePicturesFor(
+          fresh.key,
+          livePictureIds(fresh.plan),
+        );
+      } catch (error) {
+        host.log("live-save-failed", String(error).slice(0, 200));
+      }
+      host.log("live-lesson-restarted", {
+        topic: topicKey(t),
+        lecture: n,
+        from: wasPhase,
+      });
+      lessonRestarting = false;
+      if (mine !== seq) return;
+      await open(t, {
+        lecture: n,
+        ...(rating !== undefined ? { rating } : {}),
+      });
+    } finally {
+      if (mine === seq) lessonRestarting = false;
+    }
+  }
+
   function mount(t: ClassroomTopic) {
     view?.destroy();
     let viewHost = host.container;
@@ -5153,6 +5258,13 @@ export function createLiveClass(host: LiveClassHost) {
       shell.className = "classroom-shell";
       tools = document.createElement("div");
       tools.className = "classroom-tools";
+      const restart = document.createElement("button");
+      restart.type = "button";
+      restart.className = "classroom-action";
+      restart.textContent = "Restart lesson";
+      restart.addEventListener("click", () => void restartClass());
+      restartButton = restart;
+      tools.appendChild(restart);
       const again = document.createElement("button");
       again.type = "button";
       again.className = "classroom-action";
@@ -5348,6 +5460,8 @@ export function createLiveClass(host: LiveClassHost) {
     otherClassAt = undefined;
     reclaimedAt = undefined;
     regenerate = undefined;
+    restartButton = undefined;
+    lessonRestarting = false;
     stopLive(true);
     if (uiTimer !== undefined) clearTimer(uiTimer);
     uiTimer = undefined;
@@ -5668,6 +5782,7 @@ export function createLiveClass(host: LiveClassHost) {
      * the same place on the page. */
     release,
     newClass,
+    restartClass,
     isOpen: () => topic !== undefined,
     current: () => topic,
     /** The open class for a bug report; undefined when none is open. */

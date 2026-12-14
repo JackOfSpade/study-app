@@ -125,11 +125,16 @@ test("a topic the tutor read as new is taught first: reveals, raise hand, check,
     "Good question: the line moves one person at a time.",
   );
   expect(study.classroomTurnCalls()[0].payload.kind).toBe("question");
-  // The key hint is read once: hidden after the first send, still described.
-  await expect(page.locator(".classroom-hint")).toBeHidden();
-  await expect(page.locator("#classroom-question")).toHaveAttribute(
+  // No label or key hint is written around the box; it keeps its name.
+  await expect(page.locator(".classroom-hint")).toHaveCount(0);
+  await expect(page.locator(".classroom-composer label")).toHaveCount(0);
+  await expect(page.locator("#classroom-question")).not.toHaveAttribute(
     "aria-describedby",
-    "classroom-question-hint",
+    /.*/,
+  );
+  await expect(page.locator("#classroom-question")).toHaveAttribute(
+    "aria-label",
+    "Ask a question",
   );
 
   // The short check: answer, then see the verdict.

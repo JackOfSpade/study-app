@@ -1250,8 +1250,12 @@ test(
 test(
   "the conversation only grows: a turn being spoken is extended in place",
   withView((m) => {
+    const off = { on: false, available: true };
     m.view.render(
-      state({ transcript: [{ role: "tutor", text: "A queue is" }] }),
+      state({
+        voice: off,
+        transcript: [{ role: "tutor", text: "A queue is" }],
+      }),
     );
     const history = m.one("classroom-history");
     assert.equal(history.getAttribute("aria-live"), "polite");
@@ -1261,6 +1265,7 @@ test(
     assert.equal(m.byClass("live-turn-cut")[0].hidden, true);
     m.view.render(
       state({
+        voice: off,
         transcript: [
           { role: "tutor", text: "A queue is a line.", cut: true },
           { role: "learner", text: "Like a shop?", typed: true },
@@ -1280,9 +1285,74 @@ test(
     assert.equal(hasClass(second, "is-typed"), true);
     assert.equal(m.byClass("classroom-who")[1].textContent, "You");
     // A different conversation (a recording) replaces the rows.
-    m.view.render(state({ transcript: [{ role: "learner", text: "Hi" }] }));
+    m.view.render(
+      state({ voice: off, transcript: [{ role: "learner", text: "Hi" }] }),
+    );
     assert.equal(history.children.length, 1);
     assert.notEqual(history.children[0], first);
+  }),
+);
+
+const MIXED: LiveViewState["transcript"] = [
+  { role: "tutor", text: "A queue is a line.", cut: true },
+  { role: "learner", text: "Like a shop?" },
+  { role: "tutor", text: "Exactly." },
+];
+const saidTexts = (m: Mounted) =>
+  m.byClass("classroom-said").map((e) => e.textContent);
+
+test(
+  "with the voice audible only the learner's lines are written",
+  withView((m) => {
+    m.view.render(state({ transcript: MIXED }));
+    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    assert.deepEqual(
+      m.byClass("classroom-who").map((e) => e.textContent),
+      ["You"],
+    );
+  }),
+);
+
+test(
+  "with the voice off, unavailable or failed the tutor's lines are written too",
+  withView((m) => {
+    for (const voice of [
+      { on: false, available: true },
+      { on: true, available: false },
+      { on: true, available: true, failed: true },
+    ]) {
+      m.view.render(state({ voice, transcript: MIXED }));
+      assert.deepEqual(saidTexts(m), [
+        "A queue is a line.",
+        "Like a shop?",
+        "Exactly.",
+      ]);
+      m.view.render(state({ transcript: [] }));
+    }
+  }),
+);
+
+test(
+  "toggling the voice redraws the rows with the right text and stopped mark",
+  withView((m) => {
+    const on = { on: true, available: true };
+    const off = { on: false, available: true };
+    m.view.render(state({ voice: on, transcript: MIXED }));
+    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    assert.equal(m.byClass("live-turn-cut")[0].hidden, true);
+    m.view.render(state({ voice: off, transcript: MIXED }));
+    assert.deepEqual(saidTexts(m), [
+      "A queue is a line.",
+      "Like a shop?",
+      "Exactly.",
+    ]);
+    const cuts = m.byClass("live-turn-cut").map((e) => e.hidden);
+    assert.deepEqual(cuts, [false, true, true]);
+    m.view.render(state({ voice: on, transcript: MIXED }));
+    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    assert.equal(m.byClass("live-turn-cut").length, 1);
+    assert.equal(m.byClass("live-turn-cut")[0].hidden, true);
+    assert.equal(m.one("classroom-history").children.length, 1);
   }),
 );
 
@@ -2130,25 +2200,28 @@ const withFakeTimers =
   };
 
 test(
-  "the composer hint goes after the first message the class took, and stays gone",
+  "the composer shows no label and no key hint, before or after a send",
   withView((m) => {
     m.view.render(state());
-    const hint = m.one("classroom-hint");
-    assert.equal(hint.hidden, false);
     const box = m.composer();
-    assert.equal(box.getAttribute("aria-describedby"), hint.id);
+    assert.equal(m.byClass("classroom-hint").length, 0);
+    assert.equal(m.byClass("classroom-label").length, 0);
+    assert.equal(m.all().filter((e) => e.tag === "label").length, 0);
+    assert.equal(box.getAttribute("aria-describedby"), null);
+    assert.equal(box.getAttribute("aria-label"), "Message to your tutor");
+    const page = m.root.textContent;
+    assert.equal(page.includes("Say something"), false);
+    assert.equal(page.includes("Press Enter to send"), false);
     box.value = "Why a queue?";
     box.dispatch("input");
     m.key("Enter", box);
     assert.deepEqual(m.calls, [["say", "Why a queue?"]]);
-    assert.equal(hint.hidden, true);
-    m.view.render(state({ phase: "paused" }));
-    m.view.render(state());
-    assert.equal(hint.hidden, true, "it does not come back");
+    assert.equal(m.byClass("classroom-hint").length, 0);
+    assert.equal(m.root.textContent.includes("Press Enter to send"), false);
   }),
 );
 
-test("the composer hint stays while the class has not taken a message", () => {
+test("a refused message stays in the box and the composer still has no hint", () => {
   const m = mounted({ onSay: () => false });
   try {
     m.view.render(state());
@@ -2157,7 +2230,7 @@ test("the composer hint stays while the class has not taken a message", () => {
     box.dispatch("input");
     m.key("Enter", box);
     assert.equal(box.value, "Hello", "refused: the text is kept");
-    assert.equal(m.one("classroom-hint").hidden, false);
+    assert.equal(m.byClass("classroom-hint").length, 0);
   } finally {
     m.restore();
   }

@@ -294,11 +294,6 @@
 .classroom-grip:focus-visible {
   outline: none;
 }
-.classroom-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.75rem;
-}
 .classroom-row {
   display: flex;
   flex-wrap: wrap;
@@ -631,6 +626,19 @@
     flex-basis: 100%;
   }
 }
+/* A phone's width: the title gets its own line, the top bar's buttons go
+   under it. */
+@media (max-width: 600px) {
+  .classroom-header {
+    flex-wrap: wrap;
+  }
+  .classroom-titlebox {
+    flex-basis: 100%;
+  }
+  .classroom-header .classroom-close {
+    margin-left: auto;
+  }
+}
 /* What the teacher is talking about: the block being narrated is current
    (full strength, accent border); blocks whose narration is over are dimmed. */
 .classroom-block {
@@ -855,9 +863,6 @@
 .classroom-speed {
   min-width: 3rem;
   font-variant-numeric: tabular-nums;
-}
-.classroom-hint[hidden] {
-  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .classroom-paused,

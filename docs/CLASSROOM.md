@@ -330,8 +330,13 @@ answer box removed, when the tutor writes `value="skipped"`, marks a later point
 `live-player.ts` keeps a queue of sentences. Each sentence is one `/api/voice/speak` request in the class's voice;
 clips play back to back and the next is fetched while one plays. From the clip's character timings the player knows,
 to the word, what has been heard. There are no subtitles: no caption on the stage and no captions button or key. The control
-bar shows the time spent so far and no length: a live class has none. The conversation panel lists every tutor
-line as it is spoken ("Your tutor") and every learner line ("You"), and is what a screen reader follows.
+bar shows the time spent so far and no length: a live class has none. While the voice can be heard
+(on, available and no clip failed) the conversation panel lists only the learner's lines ("You"); the tutor's words
+are not written there. Only when the voice cannot be heard (turned off, unavailable, or a clip failed) does the panel
+list the tutor's lines as they are spoken ("Your tutor"), as the only way to follow the class; switching the voice on
+or off redraws the panel at once. This is display only: the stored transcript always holds both. The message box has
+no visible label and no key hint; it keeps its accessible name "Message to your tutor". The slide class's panel follows the same rule for its
+"Teacher" lines (heard unless muted, voice off or failed).
 
 Without a voice (ElevenLabs unavailable, a clip that fails, or the learner turned the voice off) the same queue runs
 on a silent clock of 440 ms a word, so tags, checks and the order of everything are unchanged and the class goes on
@@ -376,6 +381,10 @@ you stopped.]`) together with `[carry on]`, which costs a turn and counts as a c
 Other controls: speaking speed (0.75, 1, 1.25, 1.5 or 2; `study:live-rate`), the voice on or off
 (`study:live-voice-off`), "Regenerate class" in the top bar (writes a new plan, told the title and point goals of the
 one it replaces, in a different voice), and Close. The top bar counts "N of M points".
+
+"Restart lesson" in the top bar of a live class (beside Regenerate class) starts the same lesson again from the
+beginning using the stored plan, voice and drawing hand, with no regeneration; the log, covered points, check
+answers, slides made during the class and elapsed time are cleared.
 
 ### When something goes wrong
 

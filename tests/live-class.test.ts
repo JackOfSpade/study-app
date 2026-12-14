@@ -6604,3 +6604,111 @@ test("after a reload only a rewrite the learner asked for comes back to the load
     s.callbacks().onCancel();
   }
 });
+
+const restartedLines = (s: { events: { type: string }[] }) =>
+  s.events.filter((e) => e.type === "live-lesson-restarted").length;
+
+test("restart lesson mid-class clears the progress, keeps the plan and starts a new session", async () => {
+  const s = await started();
+  const plan = structuredClone(s.row()!.plan);
+  const line = "A queue hands things back in the order they came.";
+  s.turns[0].say(line, [tag("covered", { id: "p1" }, line.length)]);
+  s.turns[0].done();
+  await s.until(() => s.row()!.log.length > 0, "the line to be saved");
+  assert.deepEqual(s.row()!.covered, ["p1"]);
+
+  await s.live.restartClass();
+  await settle();
+
+  const row = s.row()!;
+  assert.equal(row.state, "ready");
+  assert.deepEqual(row.log, []);
+  assert.deepEqual(row.covered, []);
+  assert.deepEqual(row.checks, {});
+  assert.deepEqual(row.shown, []);
+  assert.equal(row.elapsedMs, 0);
+  assert.equal(row.startedAt, undefined);
+  assert.deepEqual(row.plan, plan);
+  assert.equal(row.title, "How a queue works");
+  assert.equal(s.prepares(), 0, "no planner call");
+  assert.equal(s.opens.length, 2, "a new session was opened");
+  assert.equal(s.opens[1].spoken, undefined);
+  assert.equal(restartedLines(s), 1);
+  // The old turn answering late writes nothing back.
+  s.turns[0].say("Late words.", []);
+  await s.advance(5000);
+  assert.deepEqual(s.row()!.log, []);
+});
+
+test("restart lesson on a finished class teaches it again and the old log does not come back", async () => {
+  const entry: LiveLogEntry = { role: "tutor", text: "Hello there.", t: 0 };
+  const s = setup({
+    stored: readyRecord({
+      state: "finished",
+      log: [entry],
+      covered: ["p1"],
+      elapsedMs: 9000,
+      finishedAt: "2026-12-09T11:00:00.000Z",
+    }),
+  });
+  void s.live.open(TOPIC);
+  await settle();
+  assert.equal(s.opens.length, 0, "the recording plays, nothing is taught");
+
+  await s.live.restartClass();
+  await settle();
+  assert.equal(s.opens.length, 1, "taught again");
+  assert.equal(s.opens[0].spoken, undefined);
+  assert.equal(s.prepares(), 0);
+  await s.advance(10_000);
+  const row = s.row()!;
+  assert.equal(row.state, "ready");
+  assert.deepEqual(row.log, []);
+  assert.deepEqual(row.covered, []);
+  assert.equal(row.finishedAt, undefined);
+  assert.equal(row.elapsedMs, 0);
+});
+
+test("restart lesson on an earlier lecture leaves the other lectures alone", async () => {
+  const first = readyRecord({
+    key: lectureKey(KEY, 1),
+    state: "finished",
+    log: [{ role: "tutor", text: "Hello there.", t: 0 }],
+    covered: ["p1"],
+  });
+  const second = readyRecord({
+    key: lectureKey(KEY, 2),
+    state: "finished",
+    log: [{ role: "tutor", text: "Second class.", t: 0 }],
+    covered: ["p1"],
+  });
+  const s = setup({ stored: first, lectures: [second] });
+  void s.live.open(TOPIC, { lecture: 1 });
+  await settle();
+  const before = structuredClone(s.rows.get(second.key));
+
+  await s.live.restartClass();
+  await settle();
+
+  const one = s.rows.get(lectureKey(KEY, 1))!;
+  assert.equal(one.state, "ready");
+  assert.deepEqual(one.log, []);
+  assert.deepEqual(one.covered, []);
+  assert.deepEqual(s.rows.get(second.key), before);
+  assert.equal(s.rows.size, 2);
+  assert.equal(s.prepares(), 0);
+  assert.equal(s.opens.length, 1);
+});
+
+test("restart lesson does nothing while the class is being prepared", async () => {
+  const s = setup({ prepare: () => new Promise(() => {}) });
+  void s.live.open(TOPIC);
+  await settle();
+  assert.equal(s.view().phase, "preparing");
+  await s.live.restartClass();
+  await settle();
+  assert.equal(s.view().phase, "preparing");
+  assert.equal(restartedLines(s), 0);
+  assert.equal(s.opens.length, 0);
+  assert.equal(s.rows.size, 0);
+});

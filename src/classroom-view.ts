@@ -623,12 +623,10 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   listeningEl.setAttribute("role", "status");
   listeningEl.setAttribute("aria-live", "polite");
   const composer = make("div", "classroom-composer");
-  const composerLabel = make("label", "classroom-label", "Ask a question");
   const composerText = make("textarea", "classroom-input");
   composerText.rows = 2;
   composerText.id = "classroom-question";
   composerText.maxLength = CLASSROOM_LIMITS.learnerText;
-  composerLabel.htmlFor = composerText.id;
   composerText.setAttribute("aria-label", "Ask a question");
   composerText.placeholder = "Type or say a question";
   const counter = make("span", "classroom-counter");
@@ -659,21 +657,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   grip.setAttribute("aria-label", "Resize message box");
   grip.title = "Drag to resize. Double-click to reset.";
   grip.append(make("span"));
-  const composerHint = make(
-    "p",
-    "classroom-hint",
-    "Press Enter to send, Shift+Enter for a new line. The class keeps going while you type; Raise hand stops it.",
-  );
-  composerHint.id = "classroom-question-hint";
-  composerText.setAttribute("aria-describedby", composerHint.id);
-  composer.append(
-    composerLabel,
-    grip,
-    composerText,
-    composerHint,
-    composerNote,
-    composerRow,
-  );
+  composer.append(grip, composerText, composerNote, composerRow);
 
   const check = make("div", "classroom-check");
   check.hidden = true;
@@ -687,7 +671,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   const answerSend = control("Send answer", "Answer", "classroom-send", () => {
     sendOnce(async () => {
       await player?.answerCheck(answerText.value);
-      if (!last?.error) markSent();
     });
   });
   const checkSkip = control(
@@ -716,7 +699,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     () => player?.continueAfterCheck(),
   );
   result.append(verdictEl, goodTitle, goodText, continueButton);
-  answerText.setAttribute("aria-describedby", composerHint.id);
   check.append(
     checkPrompt,
     choices,
@@ -727,12 +709,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
     result,
   );
   side.append(historyEl, listeningEl, statusEl, check, composer);
-
-  /** The key-press hint is read once: after the first send that went through
-   * it is hidden (still in the page, so aria-describedby keeps pointing at it). */
-  function markSent() {
-    composerHint.hidden = true;
-  }
 
   /** Runs one send at a time: a second Enter or click while the first is
    * still in flight does nothing. */
@@ -773,7 +749,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   function deliver(text: string) {
     sendOnce(async () => {
       const taken = await player?.ask(text);
-      if (taken) markSent();
       if (taken || destroyed) return;
       const draft = composerText.value;
       composerText.value = draft.trim() ? `${text}\n${draft}` : text;
@@ -1597,9 +1572,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
           b.setAttribute("aria-label", `Answer: ${o.text}`);
           b.addEventListener("click", () => {
             void Promise.resolve(player?.answerCheck({ choice: o.id })).then(
-              () => {
-                if (!last?.error) markSent();
-              },
+              () => undefined,
               () => undefined,
             );
           });
@@ -1616,7 +1589,13 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   }
 
   function renderPanel(state: PlayerState, prev: PlayerState | undefined) {
-    const keys = state.history.map((h) => `${h.role}:${h.text}`);
+    // While the teacher can be heard its words are not written here, only the
+    // learner's; with the voice muted, off or failed they are.
+    const audible = !state.muted && !opts.voiceNote && !state.notice;
+    const shown = audible
+      ? state.history.filter((h) => h.role === "learner")
+      : state.history;
+    const keys = shown.map((h) => `${h.role}:${h.text}`);
     const turns = keys.join("\n");
     if (turns !== historyKey) {
       historyKey = turns;
@@ -1631,7 +1610,7 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
         historyEl.replaceChildren();
         historyKeys = [];
       }
-      for (const h of state.history.slice(historyKeys.length)) {
+      for (const h of shown.slice(historyKeys.length)) {
         const li = make("li", `classroom-turn is-${h.role}`);
         li.append(
           make(

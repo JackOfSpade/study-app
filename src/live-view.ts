@@ -5,7 +5,8 @@
  * `LiveViewState`: the controller owns the class and calls `render` whenever
  * anything changes, and the view calls back with what the learner did. No
  * wording the tutor says is written here; the labels below only name
- * controls and say what the class is doing. There are no subtitles. There
+ * controls and say what the class is doing. While the voice can be heard the conversation lists only the learner's
+ * lines; the tutor's are written only when it cannot be heard. There
  * is a loading screen only while a class is regenerated (`progress`); any
  * other preparation is the class screen, with a spoken waiting line
  * (src/live-waiting.ts) and Cancel.
@@ -760,21 +761,12 @@ export function mountLiveView(
   errorEl.setAttribute("role", "alert");
 
   const composer = make("div", "classroom-composer");
-  const composerLabel = make("label", "classroom-label", "Say something");
   const composerText = make("textarea", "classroom-input");
   composerText.rows = 2;
   composerText.id = "live-message";
   composerText.maxLength = CLASSROOM_LIMITS.learnerText;
-  composerLabel.htmlFor = composerText.id;
   composerText.setAttribute("aria-label", "Message to your tutor");
   composerText.placeholder = "Type a question or a comment";
-  const composerHint = make(
-    "p",
-    "classroom-hint",
-    "Press Enter to send, Shift+Enter for a new line. Sending stops your tutor so it can answer.",
-  );
-  composerHint.id = "live-message-hint";
-  composerText.setAttribute("aria-describedby", composerHint.id);
   const composerNote = make("p", "classroom-error");
   composerNote.setAttribute("role", "alert");
   const counter = make("span", "classroom-counter");
@@ -785,13 +777,7 @@ export function mountLiveView(
   );
   const composerRow = make("div", "classroom-row");
   composerRow.append(sendButton, counter);
-  composer.append(
-    composerLabel,
-    composerText,
-    composerHint,
-    composerNote,
-    composerRow,
-  );
+  composer.append(composerText, composerNote, composerRow);
 
   // The check --------------------------------------------------------------
   const check = make("div", "classroom-check");
@@ -879,8 +865,6 @@ export function mountLiveView(
         if (ok) {
           composerText.value = "";
           growBox(composerText);
-          // The learner has seen how it works: the hint is not needed again.
-          composerHint.hidden = true;
         } else setText(composerNote, last?.error ?? LIVE_SEND_FAILED);
         syncComposer();
         // A read-only box keeps its focus in a browser; this is for the rest.
@@ -1758,9 +1742,14 @@ export function mountLiveView(
     }
   }
 
-  /** The conversation as drawn: a waiting line that cannot be heard (the
-   * voice is off or unavailable) is a tutor message here, display only. */
+  /** The conversation as drawn. While the voice can be heard the tutor's
+   * words are not written here, only the learner's. When it cannot (off,
+   * unavailable or a clip failed) the tutor's lines are shown, and a waiting
+   * line that cannot be heard is a tutor message too, display only. */
   function shownTurns(state: LiveViewState): LiveViewTurn[] {
+    const v = state.voice;
+    if (v.on && v.available && !v.failed)
+      return state.transcript.filter((t) => t.role !== "tutor");
     const w = state.waiting;
     return w && !w.spoken && w.text.trim()
       ? [...state.transcript, { role: "tutor", text: w.text }]
