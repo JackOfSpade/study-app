@@ -511,3 +511,39 @@ test("a note can name the marks that are up and list the scratch board's parts",
   assert.equal(formatNote({ marks: 2, markIds: [] }), "[marks on screen: 2]");
   assert.equal(formatNote({ marks: 0, markIds: ["m1"] }), "");
 });
+
+test("a refused or unparsable board tells the tutor nothing appeared and to redraw", () => {
+  const scratch = [{ ...BOX.ops[0].elements[0], author: "tutor" }];
+  const refused = [
+    interpretTag(board("draw a box"), ctx()).problem,
+    interpretTag(board(JSON.stringify(BOX)), ctx({ scratch })).problem,
+  ];
+  for (const problem of refused) {
+    assert.match(problem, /Nothing appeared on the screen/);
+    assert.match(problem, /write a corrected <board> now\.$/);
+  }
+  // An open check's refusal is unchanged: the picture is to wait for the verdict.
+  const open = interpretTag(
+    board(JSON.stringify(BOX)),
+    ctx({ openCheck: "c1", openCheckOwn: new Set(["x1"]) }),
+  ).problem;
+  assert.match(open, /Draw it after the verdict\.$/);
+  assert.doesNotMatch(open, /Nothing appeared/);
+});
+
+test("the brief tells the tutor to build a drawing up sentence by sentence, only with drawing", () => {
+  const on = tutorInstructions(brief, { drawing: true });
+  for (const rule of [
+    /Build a drawing up in step with your words, in small changes/,
+    /one <board> change right before each sentence that talks about what it adds/,
+    /in the order you will name them/,
+    /an arrow or connector in the change for the sentence that talks about the link/,
+    /at least one short sentence before the first large change/,
+    /Never write the whole picture in one change/,
+    /the <board> tag must really be there/,
+  ])
+    assert.match(on, rule);
+  const off = tutorInstructions(brief);
+  assert.doesNotMatch(off, /Build a drawing up in step/);
+  assert.doesNotMatch(off, /Never write the whole picture in one change/);
+});

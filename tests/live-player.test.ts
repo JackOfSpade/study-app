@@ -962,3 +962,34 @@ test("destroy cancels everything and nothing is reported afterwards", async () =
   assert.equal(voice.calls.length, 3);
   assert.deepEqual(idles, []);
 });
+
+test("a failure says why: rejected, stalled or fetch", async () => {
+  const fresh = setup();
+  assert.equal(fresh.player.state().lastFailure, undefined);
+
+  const rejected = setup();
+  rejected.audio.broken.add("clip:0");
+  rejected.say("One two three.");
+  rejected.player.endOfReply();
+  await rejected.voice.resolveAll();
+  await flush();
+  assert.equal(rejected.player.state().failures, 1);
+  assert.equal(rejected.player.state().lastFailure, "rejected");
+
+  const stalled = setup();
+  stalled.audio.stuck = true;
+  stalled.say("One two three.");
+  stalled.player.endOfReply();
+  await stalled.voice.resolveAll();
+  stalled.clock.advance(LIVE_STALL_MS * 3);
+  assert.equal(stalled.player.state().failures, 1);
+  assert.equal(stalled.player.state().lastFailure, "stalled");
+
+  const fetched = setup();
+  fetched.say("One two three.");
+  fetched.player.endOfReply();
+  fetched.voice.calls[0].reject();
+  await flush();
+  assert.equal(fetched.player.state().failures, 1);
+  assert.equal(fetched.player.state().lastFailure, "fetch");
+});

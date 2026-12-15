@@ -170,7 +170,16 @@ test("the report of a save too large for the fallback copy says where its size s
     await assert.rejects(save(g));
     assert.equal(events.length, 1);
     assert.equal(events[0].type, "save-fallback-copy-failed");
-    assert.deepEqual(Object.keys(events[0].data), ["chars", "error", "sizes"]);
+    assert.deepEqual(Object.keys(events[0].data), [
+      "chars",
+      "error",
+      "committed",
+      "journalHeld",
+      "sizes",
+    ]);
+    // Flags only: they say why the journal could not be written.
+    assert.equal(typeof events[0].data.committed, "boolean");
+    assert.equal(typeof events[0].data.journalHeld, "boolean");
     const sizes = events[0].data.sizes as Record<string, number>;
     assert.ok(Object.values(sizes).every((n) => Number.isSafeInteger(n)));
     assert.ok(Object.keys(sizes).length < 80);

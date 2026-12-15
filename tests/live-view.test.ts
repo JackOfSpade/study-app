@@ -1286,7 +1286,10 @@ test(
     assert.equal(m.byClass("classroom-who")[1].textContent, "You");
     // A different conversation (a recording) replaces the rows.
     m.view.render(
-      state({ voice: off, transcript: [{ role: "learner", text: "Hi" }] }),
+      state({
+        voice: off,
+        transcript: [{ role: "learner", text: "Hi", typed: true }],
+      }),
     );
     assert.equal(history.children.length, 1);
     assert.notEqual(history.children[0], first);
@@ -1298,18 +1301,45 @@ const MIXED: LiveViewState["transcript"] = [
   { role: "learner", text: "Like a shop?" },
   { role: "tutor", text: "Exactly." },
 ];
+const TYPED_MIXED: LiveViewState["transcript"] = [
+  { role: "tutor", text: "A queue is a line.", cut: true },
+  { role: "learner", text: "Like a shop?" },
+  { role: "learner", text: "Why a shop?", typed: true },
+  { role: "tutor", text: "Exactly." },
+];
 const saidTexts = (m: Mounted) =>
   m.byClass("classroom-said").map((e) => e.textContent);
 
 test(
-  "with the voice audible only the learner's lines are written",
+  "with the voice audible only typed learner lines are written, never spoken ones",
   withView((m) => {
     m.view.render(state({ transcript: MIXED }));
-    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    assert.deepEqual(saidTexts(m), []);
+    m.view.render(state({ transcript: TYPED_MIXED }));
+    assert.deepEqual(saidTexts(m), ["Why a shop?"]);
     assert.deepEqual(
       m.byClass("classroom-who").map((e) => e.textContent),
       ["You"],
     );
+  }),
+);
+
+test(
+  "spoken learner lines are left out with the voice on, off or failed and in a recording; typed ones stay",
+  withView((m) => {
+    const replay = { playing: false, position: 0, length: 1000 };
+    for (const over of [
+      {},
+      { voice: { on: false, available: true } },
+      { voice: { on: true, available: true, failed: true } },
+      { replay },
+    ]) {
+      m.view.render(state({ ...over, transcript: TYPED_MIXED }));
+      const said = saidTexts(m);
+      assert.equal(said.includes("Like a shop?"), false);
+      assert.equal(said.includes("Why a shop?"), true);
+      m.view.render(state({ transcript: [] }));
+    }
   }),
 );
 
@@ -1322,11 +1352,7 @@ test(
       { on: true, available: true, failed: true },
     ]) {
       m.view.render(state({ voice, transcript: MIXED }));
-      assert.deepEqual(saidTexts(m), [
-        "A queue is a line.",
-        "Like a shop?",
-        "Exactly.",
-      ]);
+      assert.deepEqual(saidTexts(m), ["A queue is a line.", "Exactly."]);
       m.view.render(state({ transcript: [] }));
     }
   }),
@@ -1337,19 +1363,19 @@ test(
   withView((m) => {
     const on = { on: true, available: true };
     const off = { on: false, available: true };
-    m.view.render(state({ voice: on, transcript: MIXED }));
-    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    m.view.render(state({ voice: on, transcript: TYPED_MIXED }));
+    assert.deepEqual(saidTexts(m), ["Why a shop?"]);
     assert.equal(m.byClass("live-turn-cut")[0].hidden, true);
-    m.view.render(state({ voice: off, transcript: MIXED }));
+    m.view.render(state({ voice: off, transcript: TYPED_MIXED }));
     assert.deepEqual(saidTexts(m), [
       "A queue is a line.",
-      "Like a shop?",
+      "Why a shop?",
       "Exactly.",
     ]);
     const cuts = m.byClass("live-turn-cut").map((e) => e.hidden);
     assert.deepEqual(cuts, [false, true, true]);
-    m.view.render(state({ voice: on, transcript: MIXED }));
-    assert.deepEqual(saidTexts(m), ["Like a shop?"]);
+    m.view.render(state({ voice: on, transcript: TYPED_MIXED }));
+    assert.deepEqual(saidTexts(m), ["Why a shop?"]);
     assert.equal(m.byClass("live-turn-cut").length, 1);
     assert.equal(m.byClass("live-turn-cut")[0].hidden, true);
     assert.equal(m.one("classroom-history").children.length, 1);
@@ -1731,7 +1757,7 @@ test("destroying the sound stops it, empties both elements and revokes nothing",
 });
 
 test(
-  "what is being heard is one quiet plain-text line that goes when the state stops carrying it",
+  "the words being heard are never drawn; the quiet line stays empty while the mic hears",
   withView((m) => {
     const heard = () => m.one("classroom-hearing");
     m.view.render(state());
@@ -1744,22 +1770,14 @@ test(
         mic: { muted: false, available: true, listening: true, hearing: true },
       }),
     );
-    assert.equal(heard().hidden, false);
+    assert.equal(heard().hidden, true);
     assert.equal(heard().tag, "p");
-    // Plain text: the markup is not turned into elements.
-    assert.equal(heard().textContent, "what is a <b>queue</b>");
+    assert.equal(heard().textContent, "");
     assert.equal(heard().children.length, 0);
-    // A screen reader is not told of every change.
     assert.equal(heard().getAttribute("aria-live"), "off");
     assert.equal(heard().getAttribute("role"), null);
-
-    m.view.render(
-      state({
-        hearing: "what is a queue",
-        mic: { muted: false, available: true, listening: true, hearing: true },
-      }),
-    );
-    assert.equal(heard().textContent, "what is a queue");
+    // The chip still says it is hearing.
+    assert.equal(m.one("classroom-mic-chip").textContent, "Hearing you…");
 
     m.view.render(state());
     assert.equal(heard().hidden, true);
@@ -1869,15 +1887,15 @@ test("Take the question now is shown only when the host can, and behaves as the 
 });
 
 test(
-  "a hint shares the quiet line with what is heard, and a recording shows none",
+  "a hint is shown on the quiet line, words being heard are not, and a recording shows none",
   withView((m) => {
     const heard = () => m.one("classroom-hearing");
     m.view.render(state({ hint: "Didn't catch that." }));
     assert.equal(heard().hidden, false);
     assert.equal(heard().textContent, "Didn't catch that.");
-    // Words being heard come first.
+    // Words being heard are not drawn; the hint still is.
     m.view.render(state({ hint: "Didn't catch that.", hearing: "what is" }));
-    assert.equal(heard().textContent, "what is");
+    assert.equal(heard().textContent, "Didn't catch that.");
     m.view.render(state());
     assert.equal(heard().hidden, true);
     m.view.render(

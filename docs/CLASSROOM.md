@@ -331,7 +331,7 @@ answer box removed, when the tutor writes `value="skipped"`, marks a later point
 clips play back to back and the next is fetched while one plays. From the clip's character timings the player knows,
 to the word, what has been heard. There are no subtitles: no caption on the stage and no captions button or key. The control
 bar shows the time spent so far and no length: a live class has none. While the voice can be heard
-(on, available and no clip failed) the conversation panel lists only the learner's lines ("You"); the tutor's words
+(on, available and no clip failed) the conversation panel lists only the learner's typed lines ("You"; spoken words are never written on screen, though they stay in the record and go to the tutor); the tutor's words
 are not written there. Only when the voice cannot be heard (turned off, unavailable, or a clip failed) does the panel
 list the tutor's lines as they are spoken ("Your tutor"), as the only way to follow the class; switching the voice on
 or off redraws the panel at once. This is display only: the stored transcript always holds both. The message box has
@@ -448,6 +448,14 @@ recording") seeks to a line, by pointer, the arrow keys, Home and End, or J and 
 moves line by line.
 
 ### Drawing on the slides
+
+Pacing and redraw of the scratch board: when the voice reaches a `<board>` tag in a live class, the class estimates the
+seconds of speech the drawing has (the rest of the sentence and the queued sentences of the turn up to the next one with a
+board tag, about 15 characters a second, divided by the speech rate) and hands it to the view as `handDrawn.withinMs`. If
+the ink still to be drawn would take longer, the pen is sped up by one factor (at most 4x, never slower than its own
+timing), and ink already under way keeps its progress. A board refused for any reason other than an open check is
+redrawn at once: when the reply has been said, one note carrying the `problems` goes to the tutor before a `<wait>` is
+honored, at most once until a board is accepted or the learner speaks, and never over `<end-class>`.
 
 The tutor points at things instead of describing where they are: it circles a line of code, draws an arrow from one
 table cell to another, highlights quoted words, writes a short label, and sketches on a scratch board. It names what
@@ -744,7 +752,7 @@ With a voice available the class listens by streaming (`src/live-listen.ts`, `sc
 `scripts/lib/eleven-listen.mjs`). When the microphone is on, the page opens a session on `/api/listen/open`; the
 bridge holds one ElevenLabs realtime socket (`scribe_v2_realtime`) for it. The class microphone's own detector
 decides what is sent: 16 kHz PCM goes up only while it hears speech, the 300 ms before speech start first, and the
-utterance is committed when it ends. Partial text is shown as a quiet line while the learner speaks. The final text
+utterance is committed when it ends. Partial text is never drawn (the learner's spoken words are not written on screen); only the "Hearing you…" chip and a hint such as "Didn't catch that." show. The final text
 replaces the batch result and is sent as the learner's line. The end-of-speech wait is 700 ms only when the
 partial text has been unchanged for 400 ms and ends in sentence punctuation; otherwise it is 1200 ms
 (`endOfSpeechWaitMs` in `src/classroom-listen.ts`).

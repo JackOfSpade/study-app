@@ -35,6 +35,9 @@ export const LIVE_LIMITS = Object.freeze({
   /** A page that has gone away stops sending heartbeats; its sessions are
    * closed so they stop holding a Claude process (and the bridge's restart). */
   idleMs: 90_000,
+  /** A session counts as work for the bridge's restart this long after its
+   * last open, restart or turn; heartbeats do not count. */
+  busyMs: 5 * 60_000,
   /** macOS allows about 1 MB for a prompt; the gateway's own cap. */
   instructionsBytes: 700_000,
   noteBytes: 16_000,
@@ -316,6 +319,8 @@ export function createLiveRoute({
       // "open" or "restart" while a READY handshake is running.
       opening: "open",
       waiters: 0,
+      // The last open, restart or turn (never a heartbeat), for busy().
+      workAt: now(),
       turn: undefined,
       timer: undefined,
     };
@@ -344,6 +349,7 @@ export function createLiveRoute({
           session.ready = true;
           session.readyMs = ms;
           session.opening = undefined;
+          session.workAt = now();
           touch(session);
         },
         (error) => {
@@ -464,6 +470,7 @@ export function createLiveRoute({
       );
     touch(session);
     const started = now();
+    session.workAt = started;
     const cancel = new AbortController();
     const mine = { cancel };
     session.turn = mine;
@@ -483,6 +490,7 @@ export function createLiveRoute({
       streaming = false;
       if (!res.destroyed) res.end();
       if (session.turn === mine) session.turn = undefined;
+      session.workAt = now();
       touch(session);
     };
     const parser = createReplyStream({
@@ -592,10 +600,12 @@ export function createLiveRoute({
       );
     session.opening = "restart";
     const started = now();
+    session.workAt = started;
     try {
       await session.warm.restart(spoken);
     } finally {
       session.opening = undefined;
+      session.workAt = now();
       touch(session);
     }
     if (res.destroyed) return;
@@ -713,9 +723,20 @@ export function createLiveRoute({
       }
       return true;
     },
-    /** Open sessions, including one still starting: each holds a Claude
-     * process, so the bridge must not restart under it. */
-    busy: () => sessions.size,
+    /** Sessions that are opening or restarting, have a turn in flight, or did
+     * one of those within busyMs. A session kept only by heartbeats is not
+     * work: a paused class must not hold the bridge's restart. */
+    busy: () => {
+      let count = 0;
+      for (const session of sessions.values())
+        if (
+          session.opening ||
+          session.turn ||
+          now() - session.workAt < limits.busyMs
+        )
+          count++;
+      return count;
+    },
     /** Ends every session (bridge shutdown). */
     closeAll() {
       for (const session of [...sessions.values()]) drop(session);

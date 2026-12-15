@@ -607,3 +607,76 @@ test("playOptions passes settled through", () => {
   assert.equal(playOptions(block(), block(a), true).settled, true);
   assert.equal(playOptions(block(), block(a), false).settled, false);
 });
+
+// ---------------------------------------------------------------------------
+// Keeping pace with the voice (withinMs)
+// ---------------------------------------------------------------------------
+
+/** Plays a board with `options` and returns how long until it is whole. */
+function finishTime(extra: { withinMs?: number }) {
+  const board = scene(rect("a", { label: "Client" }), words("t", "Hi there"));
+  const { root, elements } = render(board);
+  const time = fakeTime();
+  const ink = createScratchInk({ reducedMotion: () => false, ...time });
+  const start = time.time;
+  ink.play(page(root), elements, {
+    order: ["t", "a"],
+    settled: false,
+    ...extra,
+  });
+  for (let k = 0; k < 20000 && ink.drawing(); k++) time.to(time.time + 5);
+  assert.equal(ink.drawing(), false);
+  return time.time - start;
+}
+
+test("withinMs shorter than the natural time finishes about then", () => {
+  const natural = finishTime({});
+  const within = Math.round(natural / 2);
+  const sped = finishTime({ withinMs: within });
+  assert.ok(sped < natural * 0.6, `sped ${sped} vs natural ${natural}`);
+  assert.ok(Math.abs(sped - within) <= 30, `sped ${sped} vs within ${within}`);
+});
+
+test("withinMs is never slower than natural, and speeds up at most 4x", () => {
+  const natural = finishTime({});
+  assert.equal(finishTime({ withinMs: natural * 3 }), natural);
+  const capped = finishTime({ withinMs: 10 });
+  assert.ok(capped >= natural / 4 - 10, `capped ${capped} natural ${natural}`);
+  assert.ok(capped <= natural / 4 + 30, `capped ${capped} natural ${natural}`);
+});
+
+test("re-timing ink in progress does not make it jump", () => {
+  const board = scene(rect("a", { label: "Client" }), words("t", "Hello"));
+  const second = [...board, ...scene(words("u", "more", 450))];
+  const time = fakeTime();
+  const ink = createScratchInk({ reducedMotion: () => false, ...time });
+  const one = render(board);
+  ink.play(page(one.root), one.elements, { order: [], settled: false });
+  time.to(time.time + 400);
+  const marks = (root: El) =>
+    nodes(root)
+      .filter((n) => n.hasAttribute("data-ink"))
+      .map((n) => `${n.getAttribute("d")}|${n.getAttribute("style")}`);
+  const before = marks(one.root).slice();
+  // Drawn again with another change, to be drawn quickly.
+  const two = render(second);
+  ink.play(page(two.root), two.elements, {
+    order: ["u"],
+    settled: false,
+    withinMs: 500,
+  });
+  const after = marks(two.root);
+  // The ink that was under way is exactly where it was.
+  assert.deepEqual(after.slice(0, before.length), before);
+  assert.ok(ink.drawing());
+  // Then it carries on faster: whole well before its natural end.
+  const whole = render(second).root;
+  for (let k = 0; k < 4000 && ink.drawing(); k++) time.to(time.time + 5);
+  assert.ok(allWhole(two.root, whole, two.elements));
+});
+
+test("playOptions carries withinMs only when given", () => {
+  const a = add(rect("a"));
+  assert.equal("withinMs" in playOptions(block(), block(a), false), false);
+  assert.equal(playOptions(block(), block(a), false, 1234).withinMs, 1234);
+});

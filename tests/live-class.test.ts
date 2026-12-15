@@ -2366,10 +2366,12 @@ test("the scratch board is made by its first change and changed by the next", as
           ],
         },
       ],
-      0,
+      1,
     ),
     tag("mark", { kind: "circle", on: "scratch.b" }, 4),
-    board([{ op: "add", elements: [{ id: "c", type: "blob" }] }], 8),
+    // The refused change comes first: a board accepted after it means no
+    // automatic redraw is owed (see the redraw tests below).
+    board([{ op: "add", elements: [{ id: "c", type: "blob" }] }], 0),
     tag("wait", { s: "30" }, more.length),
   ]);
   s.turns[1].done();
@@ -4410,7 +4412,9 @@ test("a board the tutor draws in the class is drawn in by hand, change after cha
   ]);
   s.turns[0].done();
   await s.until(() => s.view().phase === "listening", "the wait");
-  assert.deepEqual(scratchOf(s.view())?.handDrawn, {});
+  const drawn = scratchOf(s.view())?.handDrawn;
+  assert.equal(drawn?.settled, undefined);
+  assert.ok(typeof drawn?.withinMs === "number" && drawn.withinMs > 0);
   // No state of the class ever showed it settled.
   assert.ok(s.states.every((state) => !scratchOf(state)?.handDrawn?.settled));
 
@@ -4425,7 +4429,11 @@ test("a board the tutor draws in the class is drawn in by hand, change after cha
   s.turns[1].done();
   await s.until(() => s.view().phase === "listening", "the second wait");
   const scratch = scratchOf(s.view());
-  assert.deepEqual(scratch?.handDrawn, {});
+  assert.equal(scratch?.handDrawn?.settled, undefined);
+  assert.ok(
+    typeof scratch?.handDrawn?.withinMs === "number" &&
+      scratch.handDrawn.withinMs > 0,
+  );
   const block = scratch!.block as unknown as { change: { ops: unknown[] } };
   assert.equal(block.change.ops.length, 2);
   // The mark is drawn as before: not settled.
@@ -4475,7 +4483,12 @@ test("a class picked up again shows its board whole, and its next change is draw
   s.turns[0].done();
   await s.until(() => s.view().phase === "listening", "the wait");
   const scratch = scratchOf(s.view());
-  assert.deepEqual(scratch?.handDrawn, {}, "the new change is drawn in");
+  assert.equal(scratch?.handDrawn?.settled, undefined, "drawn in");
+  assert.ok(
+    typeof scratch?.handDrawn?.withinMs === "number" &&
+      scratch.handDrawn.withinMs > 0,
+    "the new change is drawn in",
+  );
   const block = scratch!.block as unknown as { change: { ops: unknown[] } };
   assert.equal(block.change.ops.length, 2, "the old change is kept");
   // The old mark stays whole; the new one is drawn.
@@ -6711,4 +6724,90 @@ test("restart lesson does nothing while the class is being prepared", async () =
   assert.equal(restartedLines(s), 0);
   assert.equal(s.opens.length, 0);
   assert.equal(s.rows.size, 0);
+});
+
+const BAD_BOARD = [{ op: "add", elements: [{ id: "z", type: "blob" }] }];
+
+test("a refused board is redrawn at once, once, until a board is accepted or the learner speaks", async () => {
+  const s = await started();
+  const text = "Here is a picture.";
+  s.turns[0].say(text, [
+    board(BAD_BOARD, 0),
+    tag("wait", { s: "30" }, text.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.turns.length >= 2, "the redraw note");
+  assert.equal(s.view().phase, "thinking");
+  assert.match(problemsIn(s.turns[1].note)[0], /<board> was dropped/);
+  assert.equal(
+    s.events.filter((e) => e.type === "live-board-redraw").length,
+    1,
+  );
+  const dropped = s.events.find((e) => e.type === "live-tag-dropped")!.data as {
+    why?: string;
+    detail?: string;
+  };
+  assert.equal(dropped.why, "refused");
+  assert.match(dropped.detail ?? "", /board/);
+  assert.ok((dropped.detail ?? "").length <= 200);
+  // Refused again: not redrawn a second time, the wait is honored.
+  s.turns[1].say(text, [
+    board(BAD_BOARD, 0),
+    tag("wait", { s: "30" }, text.length),
+  ]);
+  s.turns[1].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  assert.equal(s.turns.length, 2);
+  assert.equal(
+    s.events.filter((e) => e.type === "live-board-redraw").length,
+    1,
+  );
+});
+
+test("a refused board is not redrawn while a check is open, nor over end-class", async () => {
+  const s = await started();
+  const ask = "What is at the front now?";
+  s.turns[0].say(ask, [
+    tag("show", { id: "x2" }, 0),
+    tag("check", { id: "c1" }, 0),
+    board([BOX_A], 5),
+    tag("wait", { s: "60" }, ask.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "check", "the check to open");
+  assert.equal(
+    s.events.some((e) => e.type === "live-board-redraw"),
+    false,
+  );
+  assert.equal(s.turns.length, 1);
+
+  const t = await started();
+  const bye = "That is all, here is a picture.";
+  t.turns[0].say(bye, [board(BAD_BOARD, 0), tag("end-class", {}, bye.length)]);
+  t.turns[0].done();
+  await t.until(() => t.view().phase === "finished", "the end");
+  assert.equal(
+    t.events.some((e) => e.type === "live-board-redraw"),
+    false,
+  );
+  assert.equal(t.turns.length, 1);
+});
+
+test("live-board logs the element count and withinMs, handed to the view", async () => {
+  const s = await started();
+  const first = "Two boxes now.";
+  const second = "Then something else to say after it.";
+  s.turns[0].say(first, [board([BOX_A], 4)]);
+  s.turns[0].say(second, [tag("wait", { s: "30" }, second.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  const logged = s.events.find((e) => e.type === "live-board")!.data as {
+    elements: number;
+    withinMs: number;
+  };
+  assert.equal(logged.elements, 1);
+  // 10 + 36 characters at 15 per second, at the player's rate.
+  assert.equal(logged.withinMs, Math.round(((46 / 15) * 1000) / s.view().rate));
+  const scratch = s.view().shown.find((x) => x.id === "scratch")!;
+  assert.equal(scratch.handDrawn?.withinMs, logged.withinMs);
 });

@@ -263,18 +263,19 @@ const NO_DRAWING = [
 // what the tutor is told and what normalizeChange accepts cannot drift apart.
 const DRAWING = [
   "DRAWING",
-  "- You can draw on what is on screen in time with your words, the way a tutor marks a page while talking. When an exhibit is first shown, the note lists its parts by name: a part is the exhibit's id, a dot and the part, as in x2.L3. Point only at parts from that list, or quote words that are really on the exhibit. There are no coordinates.",
-  '- Point instead of describing position. Rather than saying where something is, say "this line" or "this node" and mark it: <mark kind="circle" on="x2.L3"/>. A mark tag goes inside the sentence, right before the words it accompanies, so the pen starts as you say them.',
+  "- You can draw on what is on screen in time with your words. When an exhibit is first shown, the note lists its parts by name: a part is the exhibit's id, a dot and the part, as in x2.L3. Point only at parts from that list, or quote words on the exhibit. There are no coordinates.",
+  '- Point instead of describing position. Just say "this line" or "this node" and mark it: <mark kind="circle" on="x2.L3"/>. A mark tag goes inside the sentence, right before the words it accompanies, so the pen starts as you say them.',
   '- <mark kind="circle" on="x2.L3"/> draws on named parts; several parts are separated by commas, and an exhibit\'s id alone marks the whole exhibit. kind is circle, box, underline, highlight, strike or bracket. To mark words instead of a part, quote them exactly as they appear and name the exhibit: <mark kind="underline" quote="exact words" in="x2"/>. A bracket may take side="left", "right", "top" or "bottom".',
-  '- <mark kind="arrow" from="x3.r1c2" to="x3.r2c2"/> draws an arrow from one part to another. from and to are part names, or words quoted from the exhibit named by in.',
-  `- <mark kind="label" text="pivot" on="x2.L3"/> writes a short label beside a part: at most ${MARK_TEXT_MAX} characters of plain words, and it may take side. Any other mark may carry text the same way. A label is seen, not heard: write only what you are also saying.`,
+  '- <mark kind="arrow" from="x3.r1c2" to="x3.r2c2"/> draws an arrow. from and to are part names, or words quoted from the exhibit named by in.',
+  `- <mark kind="label" text="pivot" on="x2.L3"/> writes a short label beside a part: at most ${MARK_TEXT_MAX} characters of plain words; side is allowed. Any mark may carry text. A label is seen, not heard: write only what you also say.`,
   '- Every mark may take color="accent", "good" or "bad" (accent when left out) and id="m1" to name it. <mark clear="m1"/> removes that mark and <mark clear="all"/> removes every mark.',
-  `- Use at most ${MARKS_PER_STRETCH} marks per stretch, only for what you are discussing. Clear them when you move on or hide the exhibit. [marks on screen: N] gives the count.`,
-  "- Marking a step of a step-through figure (a part such as x4.f3 or x4.f3c2) turns the figure to that step.",
-  `- <board>{"ops":[…]}</board> draws on a blank scratch board, which appears below the exhibits the first time you use it. Use it only for something no exhibit shows. Between the tags goes one board change as JSON, in the format under SCRATCH BOARD FORMAT; each change adds to what is already drawn. Free positions exist only there. Its elements can be marked like any part, as ${SCRATCH_ID}.<element id>, and <hide id="${SCRATCH_ID}"/> takes the board away. While it is up, the on-screen line of each note ends with scratch board: yes.`,
-  "- While a check is open you cannot draw: every <mark> (other than a clear) and every <board> change is refused until the check has its verdict, because a mark, a label or a drawing could give the answer away. Use words until then.",
-  "- Quoted words must pick out one place. They are taken as whole words where the exhibit has them, and words that still appear in more than one place are not marked: quote more of the surrounding words, or name the part.",
-  "- A mark or a board change that cannot be done (a part that is not on screen, words that are not on the exhibit or are there more than once, a change the board refuses) is dropped and you are told once: nothing is guessed for you.",
+  `- Use at most ${MARKS_PER_STRETCH} marks per stretch. Clear them when you move on. [marks on screen: N] gives the count.`,
+  "- Marking a step of a step-through figure (x4.f3) turns it to that step.",
+  `- <board>{"ops":[…]}</board> draws on a blank scratch board. Use it only for something no exhibit shows. Between the tags goes one board change as JSON, in the format under SCRATCH BOARD FORMAT; each change adds to what is already drawn. Free positions exist only there. Its elements can be marked like any part, as ${SCRATCH_ID}.<element id>, and <hide id="${SCRATCH_ID}"/> takes the board away. While it is up, the on-screen line of each note ends with scratch board: yes.`,
+  "- Build a drawing up in step with your words, in small changes: one <board> change right before each sentence that talks about what it adds, holding only that, elements in the order you will name them. Put an arrow or connector in the change for the sentence that talks about the link. Say at least one short sentence before the first large change. Never write the whole picture in one change. If you say you are drawing, the <board> tag must really be there.",
+  "- While a check is open you cannot draw: every <mark> (other than a clear) and every <board> change is refused until the check has its verdict, as it could give the answer away.",
+  "- Quoted words must pick out one place; if they appear in several, nothing is marked.",
+  "- A mark or a board change that cannot be done (a part not on screen, words not on the exhibit or there more than once, a change the board refuses) is dropped and you are told once: nothing is guessed.",
   "SCRATCH BOARD FORMAT",
   BOARD_FORMAT,
 ];
@@ -1410,6 +1411,9 @@ function readMark(tag, attrs, context, dropped) {
   };
 }
 
+const BOARD_REFUSED_NOTE =
+  "Nothing appeared on the screen; if the learner needs the picture, write a corrected <board> now.";
+
 function readBoard(tag, attrs, context, dropped) {
   // The same guard as for a mark: an open check's answer must not be drawn.
   if (context.openCheck && context.openCheckOwn && context.replay !== true)
@@ -1422,7 +1426,7 @@ function readBoard(tag, attrs, context, dropped) {
     raw = JSON.parse(body);
   } catch {
     return dropped(
-      'between <board> and </board> goes one board change as JSON, as in {"ops":[…]}.',
+      `between <board> and </board> goes one board change as JSON, as in {"ops":[…]}. ${BOARD_REFUSED_NOTE}`,
     );
   }
   // A bare list of ops is the same change without its wrapper.
@@ -1439,7 +1443,7 @@ function readBoard(tag, attrs, context, dropped) {
           .slice(0, 3)
           .map((problem) => oneLine(problem, 120))
           .join("; ") || "the change is not valid"
-      }.`,
+      }. ${BOARD_REFUSED_NOTE}`,
     );
   return { kind: "board", attrs: { ...attrs }, body, change };
 }

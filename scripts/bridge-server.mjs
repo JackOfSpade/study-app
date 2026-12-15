@@ -20,6 +20,8 @@ const CONTROL = "/_bridge-service";
 const REFRESH = "/_bridge-service/refresh";
 // How often a relay waiting to restart checks whether its work has finished.
 const IDLE_CHECK_MS = 250;
+// While it still waits, the reason is logged again this often.
+const RETIRE_LOG_MS = 10 * 60_000;
 
 /** This process owns AI calls and code execution. Launchers may disconnect
  * without ending it. */
@@ -150,13 +152,22 @@ async function startBridgeService(boot, options = {}) {
    * New requests are still served meanwhile; nothing is cut off. */
   function retireWhenIdle() {
     if (retiring || closing) return;
+    const holding = () =>
+      `${open} open request(s), claude busy ${claude.busy?.() ?? 0}, live busy ${live.busy()}`;
     console.log(
       idle()
         ? "Bridge code changed; restarting"
-        : "Bridge code changed; restarting once work in progress finishes",
+        : `Bridge code changed; restarting once work in progress finishes (${holding()})`,
     );
+    let lastLogged = Date.now();
     retiring = setInterval(() => {
-      if (!idle()) return;
+      if (!idle()) {
+        if (Date.now() - lastLogged >= RETIRE_LOG_MS) {
+          lastLogged = Date.now();
+          console.log(`Bridge restart still waiting (${holding()})`);
+        }
+        return;
+      }
       clearInterval(retiring);
       void close();
     }, IDLE_CHECK_MS);

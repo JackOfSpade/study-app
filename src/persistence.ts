@@ -685,6 +685,8 @@ export function save(
       studyEvent("save-fallback-copy-failed", {
         chars: payload.length,
         error: briefError(refusal),
+        committed: !!committed,
+        journalHeld,
         sizes: saveSizeBreakdown(g),
       });
     if (kept && !fallbackCurrent)

@@ -1000,3 +1000,41 @@ test("a reply the session stopped is logged accepted and aborted, with its cost 
   assert.equal(row.outputTokens, null);
   assert.equal(row.inputTokens, null);
 });
+
+test("busy() ignores a session kept alive only by heartbeats", async (t) => {
+  const { live, open, post, setClock } = await relay(t);
+  const { sessionId } = await open();
+  assert.equal(live.busy(), 1);
+  // Just inside the window it still counts; heartbeats do not extend it.
+  setClock(LIVE_LIMITS.busyMs - 1);
+  assert.equal(live.busy(), 1);
+  setClock(LIVE_LIMITS.busyMs + 1);
+  assert.equal(live.busy(), 0);
+  assert.equal((await post("beat", { sessionId })).status, 200);
+  assert.equal(live.busy(), 0);
+  // The session itself is still open: only the restart hold is lifted.
+  assert.equal((await post("restart", { sessionId, spoken: "" })).status, 200);
+  assert.equal(live.busy(), 1);
+});
+
+test("busy() counts a turn in flight however old, and a recent turn", async (t) => {
+  const { live, open, post, setClock } = await relay(t);
+  const { sessionId, session } = await open();
+  setClock(LIVE_LIMITS.busyMs * 3);
+  assert.equal(live.busy(), 0);
+  const turn = post("turn", { sessionId, note: "hello" });
+  await until(() => session.turns.length === 1, "the turn");
+  setClock(LIVE_LIMITS.busyMs * 6);
+  assert.equal(live.busy(), 1, "a turn in flight");
+  session.turns[0].resolve({
+    text: "",
+    usage: null,
+    costUsd: null,
+    durationMs: 0,
+    aborted: false,
+  });
+  await (await turn).text();
+  assert.equal(live.busy(), 1, "just after the turn");
+  setClock(LIVE_LIMITS.busyMs * 6 + LIVE_LIMITS.busyMs + 1);
+  assert.equal(live.busy(), 0);
+});

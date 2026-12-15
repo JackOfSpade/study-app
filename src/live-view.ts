@@ -85,7 +85,11 @@ export interface LiveViewExhibit {
    * class's hand, and what a change adds or alters is drawn in. `settled`:
    * shown as it stands, nothing drawn in (a class picked up again, a
    * recording moved to a place). */
-  handDrawn?: { settled?: boolean };
+  handDrawn?: {
+    settled?: boolean;
+    /** Milliseconds of speech this change has to be drawn in. */
+    withinMs?: number;
+  };
   /** A new slide your tutor is having made: a quiet placeholder where the
    * slide will be, under the id it will have, so it turns into the slide
    * where the learner is already looking. `block` is not drawn. */
@@ -1389,6 +1393,7 @@ export function mountLiveView(
             before,
             exhibit.block,
             exhibit.handDrawn.settled === true || handChanged,
+            exhibit.handDrawn.withinMs,
           ),
         );
       } else item.mounted = drawExhibit(item.body, exhibit, reducedMotion);
@@ -1742,18 +1747,22 @@ export function mountLiveView(
     }
   }
 
-  /** The conversation as drawn. While the voice can be heard the tutor's
-   * words are not written here, only the learner's. When it cannot (off,
+  /** The conversation as drawn. The learner's spoken words are never written
+   * here (they stay in the record); typed messages are. While the voice can
+   * be heard the tutor's words are not written either. When it cannot (off,
    * unavailable or a clip failed) the tutor's lines are shown, and a waiting
    * line that cannot be heard is a tutor message too, display only. */
   function shownTurns(state: LiveViewState): LiveViewTurn[] {
     const v = state.voice;
+    const turns = state.transcript.filter(
+      (t) => !(t.role === "learner" && !t.typed),
+    );
     if (v.on && v.available && !v.failed)
-      return state.transcript.filter((t) => t.role !== "tutor");
+      return turns.filter((t) => t.role !== "tutor");
     const w = state.waiting;
     return w && !w.spoken && w.text.trim()
-      ? [...state.transcript, { role: "tutor", text: w.text }]
-      : state.transcript;
+      ? [...turns, { role: "tutor", text: w.text }]
+      : turns;
   }
 
   // The conversation ---------------------------------------------------------
@@ -1918,7 +1927,7 @@ export function mountLiveView(
     setHidden(listeningEl, !hearing);
     // The hint ("Didn't catch that.") takes the same quiet line: it is only
     // ever up when nothing is being heard.
-    const heard = state.replay ? "" : state.hearing || state.hint || "";
+    const heard = state.replay ? "" : state.hint || "";
     setText(hearingEl, heard);
     setHidden(hearingEl, !heard);
   }

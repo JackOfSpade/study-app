@@ -646,7 +646,13 @@ interface Scratch {
   /** Rebuilt from the log (a class picked up again, a recording moved to a
    * place): shown as it stands, not drawn in. */
   settled?: boolean;
+  /** Milliseconds of speech the latest change has to be drawn in. */
+  withinMs?: number;
 }
+
+/** GUESS: how fast the tutor's voice speaks, in characters per second, to
+ * tell how long the words that go with a drawing last. */
+const SPEECH_CHARS_PER_SECOND = 15;
 
 /** What was heard of a logged tutor line. */
 const heardOf = (entry: Pick<LiveLogEntry, "text" | "cut">) =>
@@ -1041,6 +1047,12 @@ export function createLiveClass(host: LiveClassHost) {
   let silences = 0;
   let carryOns = 0;
   let noEndings = 0;
+  /** A live board was refused (not for an open check) and the tutor has not
+   * been told yet. */
+  let boardRefused = false;
+  /** The tutor was already sent one automatic redraw note since a board was
+   * last accepted or the learner last spoke. */
+  let boardRedrawn = false;
   let clockBase = 0;
   let clockFrom: number | undefined;
   /** The clock has run since it was last saved. */
@@ -1222,7 +1234,11 @@ export function createLiveClass(host: LiveClassHost) {
                 title: LIVE_SCRATCH_TITLE,
                 block: books.scratch.block,
                 // The tutor draws it by hand, in time with the words.
-                handDrawn: books.scratch.settled ? { settled: true } : {},
+                handDrawn: books.scratch.settled
+                  ? { settled: true }
+                  : books.scratch.withinMs !== undefined
+                    ? { withinMs: books.scratch.withinMs }
+                    : {},
               },
             ]
           : []),
@@ -1957,7 +1973,14 @@ export function createLiveClass(host: LiveClassHost) {
     if ("problem" in reading) {
       // Told to the tutor once, in the next note.
       if (!problems.includes(reading.problem)) problems.push(reading.problem);
-      host.log("live-tag-dropped", { turn: sentence.turn, tag: tag.name });
+      host.log("live-tag-dropped", {
+        turn: sentence.turn,
+        tag: tag.name,
+        why: "refused",
+        detail: reading.problem.slice(0, 200),
+      });
+      // A board refused for any reason but an open check is drawn again.
+      if (tag.name === "board" && !books.openCheck) boardRefused = true;
       return;
     }
     if (reading.kind === "mark") {
@@ -1994,6 +2017,7 @@ export function createLiveClass(host: LiveClassHost) {
           turn: sentence.turn,
           tag: tag.name,
           why: refused.why,
+          detail: (refused.problems[0] ?? "").slice(0, 200),
         });
         return;
       }
@@ -2002,11 +2026,27 @@ export function createLiveClass(host: LiveClassHost) {
         kind: reading.mark.kind,
         targets: markTargets(reading.mark).length,
       });
-    } else if (reading.kind === "board")
-      host.log("live-board", {
-        turn: sentence.turn,
-        ops: reading.change.ops.length,
-      });
+    }
+    let boardWithin: number | undefined;
+    if (reading.kind === "board") {
+      boardRefused = false;
+      boardRedrawn = false;
+      // The speech the drawing has: the rest of this sentence and the
+      // queued ones of the turn up to the next that carries a board.
+      let chars = Math.max(0, sentence.text.length - Math.max(0, tag.at));
+      const later = [...sentences.entries()]
+        .filter(([key]) => key > at)
+        .sort((a, z) => a[0] - z[0]);
+      for (const [, next] of later) {
+        if (next.turn !== sentence.turn || next.abandoned) continue;
+        if (next.tags.some((one) => one.name === "board")) break;
+        chars += next.text.length;
+      }
+      if (chars > 0)
+        boardWithin = Math.round(
+          (chars / SPEECH_CHARS_PER_SECOND / (rate || 1)) * 1000,
+        );
+    }
     dirty = true;
     const attrs = { ...tag.attrs };
     if (reading.kind === "wait")
@@ -2037,6 +2077,16 @@ export function createLiveClass(host: LiveClassHost) {
         made.has(reading.id) &&
         books.shown.includes(reading.id);
       applyReading(reading);
+      if (reading.kind === "board") {
+        if (books.scratch && boardWithin !== undefined)
+          books.scratch = { ...books.scratch, withinMs: boardWithin };
+        host.log("live-board", {
+          turn: sentence.turn,
+          ops: reading.change.ops.length,
+          elements: books.scratch?.elements.length ?? 0,
+          ...(boardWithin !== undefined ? { withinMs: boardWithin } : {}),
+        });
+      }
       if (slideShown) slideUp.set(reading.id, sentence.turn);
       if (slideHidden) {
         slideUp.delete(reading.id);
@@ -2649,7 +2699,10 @@ export function createLiveClass(host: LiveClassHost) {
       voiceFailed = true;
       if (!voiceFailureLogged) {
         voiceFailureLogged = true;
-        host.log("live-voice-failed", { code: voiceErrorCode ?? "PLAYBACK" });
+        host.log("live-voice-failed", {
+          code: voiceErrorCode ?? "PLAYBACK",
+          ...(state.lastFailure ? { reason: state.lastFailure } : {}),
+        });
       }
       render();
     } else soundBack(state);
@@ -2890,6 +2943,10 @@ export function createLiveClass(host: LiveClassHost) {
    * what is on screen, what is left) is added here. */
   function send(parts: NoteParts, early = false) {
     if (!plan) return;
+    if (parts.learner) {
+      boardRefused = false;
+      boardRedrawn = false;
+    }
     const said = problems.splice(0);
     // A note that goes out while its reply is still being said describes
     // the class as that reply leaves it.
@@ -3166,6 +3223,20 @@ export function createLiveClass(host: LiveClassHost) {
     ending = undefined;
     void checkpoint();
     if (end?.kind === "end") return finish();
+    // A board the tutor drew was refused: it is told at once, once, so it
+    // draws it again while the class is still looking at the slide.
+    if (
+      boardRefused &&
+      !boardRedrawn &&
+      !(end?.kind === "wait" && end.slide !== undefined)
+    ) {
+      boardRefused = false;
+      boardRedrawn = true;
+      host.log("live-board-redraw", { turn: lastTurn });
+      setPhase("thinking");
+      carryOn();
+      return;
+    }
     if (end?.kind === "wait") return startWait(end.seconds, end.slide);
     if (!end) {
       // A reply that hands back in no way is taken as a carry-on, but not
@@ -4761,6 +4832,8 @@ export function createLiveClass(host: LiveClassHost) {
     }
     questions = facts.said;
     problems = [];
+    boardRefused = false;
+    boardRedrawn = false;
     newlyShown = [];
     toldEarly.clear();
     takeSlideLedger(rec.log);

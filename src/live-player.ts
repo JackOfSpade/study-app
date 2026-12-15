@@ -68,7 +68,12 @@ export interface LivePlayerState {
   /** Sentences so far whose clip could not be fetched or played and were
    * spoken silently instead. */
   failures: number;
+  /** Why the latest of those failed: its clip could not be fetched, play()
+   * threw or rejected, or the clock of a sounded clip did not move. */
+  lastFailure?: LiveFailure;
 }
+
+export type LiveFailure = "fetch" | "rejected" | "stalled";
 
 export interface LiveStop {
   /** Every word played of the reply that was being spoken. */
@@ -168,6 +173,7 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
   let muted = deps.muted === true;
   let rate = clampRate(deps.rate ?? 1);
   let failures = 0;
+  let lastFailure: LiveFailure | undefined;
   let nextIndex = 0;
   /** Sentences between two `endOfReply` calls (or stops) share a number. */
   let reply = 0;
@@ -228,6 +234,7 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
       queued: queue.length,
       silent: !!current && started && mode === "clock",
       failures,
+      ...(lastFailure ? { lastFailure } : {}),
     };
   }
 
@@ -304,6 +311,7 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
       }
       if (!usable) {
         failures++;
+        lastFailure = "fetch";
         item.noSound = true;
         makeSilent(item);
       } else if (item.url && !muted) audio?.preload?.(item.url);
@@ -366,7 +374,7 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
       // rejection after a pause, a mute or a restart says nothing about
       // whether the clip can be played.
       const failed = () => {
-        if (mine === runs && running) soundFailed(item);
+        if (mine === runs && running) soundFailed(item, "rejected");
       };
       try {
         audio.setRate?.(rate);
@@ -390,10 +398,11 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
 
   /** The clip would not play, or stopped moving: the sentence carries on from
    * the same place on the clock. */
-  function soundFailed(item: Item<T>) {
+  function soundFailed(item: Item<T>, why: LiveFailure) {
     if (destroyed || current !== item || item.noSound) return;
     item.noSound = true;
     failures++;
+    lastFailure = why;
     if (started && running && mode === "sound") {
       const at = Math.max(base, lastSeen);
       clearTimer();
@@ -464,7 +473,7 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
       const now = deps.now();
       if (stuckSince === undefined) stuckSince = now;
       else if (now - stuckSince >= LIVE_STALL_MS) {
-        soundFailed(item);
+        soundFailed(item, "stalled");
         return;
       }
     } else {

@@ -33,7 +33,15 @@ export interface PlayOptions {
   settled: boolean;
   /** The board was started over (cleared): nothing on it before counts. */
   restart?: boolean;
+  /** Milliseconds the ink still to be drawn should take at most (the speech
+   * that goes with it). Longer ink is drawn faster, up to MAX_SPEEDUP; absent,
+   * the pen keeps its own timing. */
+  withinMs?: number;
 }
+
+/** GUESS: the fastest the pen is sped up to keep pace with the voice; any
+ * faster looks like a scribble. */
+export const MAX_SPEEDUP = 4;
 
 export interface ScratchInk {
   /** The board was drawn (again) under `root`, with this ink. */
@@ -65,6 +73,7 @@ export function playOptions(
   before: unknown,
   block: unknown,
   settled: boolean,
+  withinMs?: number,
 ): PlayOptions {
   const ops = boardOps(block);
   const was = boardOps(before);
@@ -75,6 +84,7 @@ export function playOptions(
     order: touchedInOrder(ops, goesOn ? was.length : 0),
     settled,
     restart: !goesOn,
+    ...(withinMs !== undefined ? { withinMs } : {}),
   };
 }
 
@@ -95,6 +105,13 @@ interface Target {
   wipes: Element[];
   /** How far in each path was last painted. */
   painted: number[];
+  /** How much faster than the pen's own timing it is drawn. */
+  speed: number;
+}
+
+interface Began {
+  start: number;
+  speed: number;
 }
 
 const middle = ([low, high]: readonly number[]) => (low + high) / 2;
@@ -115,7 +132,7 @@ export function createScratchInk(deps: ScratchInkDeps): ScratchInk {
         : clearTimeout(id as unknown as ReturnType<typeof setTimeout>));
 
   /** When each piece of ink began, on this clock; -Infinity is whole. */
-  let started = new Map<string, number>();
+  let started = new Map<string, Began>();
   /** When the last piece queued so far ends. */
   let queueEnd = -Infinity;
   let targets: Target[] = [];
@@ -123,7 +140,7 @@ export function createScratchInk(deps: ScratchInkDeps): ScratchInk {
   let destroyed = false;
 
   function paint(target: Target, t: number): boolean {
-    const local = t - target.start;
+    const local = (t - target.start) * target.speed;
     target.piece.strokes.forEach((stroke, at) => {
       const path = target.paths[at];
       if (!path) return;
@@ -189,18 +206,61 @@ export function createScratchInk(deps: ScratchInkDeps): ScratchInk {
           (rank.get(a.id) ?? Infinity) - (rank.get(z.id) ?? Infinity) ||
           a.index - z.index,
       );
-      const next = new Map<string, number>();
+      const next = new Map<string, Began>();
+      // Ink that is still being drawn or waits: kept ink whose end is ahead.
+      const unfinished: { began: Began; duration: number }[] = [];
+      if (!whole)
+        for (const element of elements)
+          for (const piece of element.pieces) {
+            const began = started.get(piece.key);
+            if (
+              began &&
+              began.start !== -Infinity &&
+              began.start + piece.duration / began.speed >= t
+            )
+              unfinished.push({ began, duration: piece.duration });
+          }
+      // One speed for everything still to be drawn, so that it ends within
+      // the speech that goes with it (never slower than the pen, never more
+      // than MAX_SPEEDUP).
+      let speed = 1;
+      const within = options.withinMs;
+      if (!whole && within !== undefined && within > 0) {
+        let needed = Math.max(
+          0,
+          ...unfinished.map(
+            ({ began, duration }) => (began.start - t) * began.speed + duration,
+          ),
+        );
+        let any = unfinished.length > 0;
+        for (const element of ordered) {
+          let inElement = false;
+          for (const piece of element.pieces) {
+            if (started.has(piece.key)) continue;
+            if (any)
+              needed += inElement
+                ? middle(BOARD_INK.piecePenUpMs)
+                : middle(BOARD_INK.elementPenUpMs);
+            any = true;
+            needed += piece.duration;
+            inElement = true;
+          }
+        }
+        speed = Math.min(MAX_SPEEDUP, Math.max(1, needed / within));
+        // Ink under way keeps its progress and the order of what is waiting:
+        // only the time left is scaled.
+        for (const { began } of unfinished) {
+          began.start = t + ((began.start - t) * began.speed) / speed;
+          began.speed = speed;
+        }
+      }
       // The queue ends where the ink still on the board ends: ink that was
       // removed or altered while it waited gives its time back, and a board
       // shown whole leaves nothing queued.
       queueEnd = -Infinity;
       if (!whole)
-        for (const element of elements)
-          for (const piece of element.pieces) {
-            const start = started.get(piece.key);
-            if (start !== undefined && start !== -Infinity)
-              queueEnd = Math.max(queueEnd, start + piece.duration);
-          }
+        for (const { began, duration } of unfinished)
+          queueEnd = Math.max(queueEnd, began.start + duration / began.speed);
       let cursor = Math.max(t, queueEnd);
       let first = queueEnd < t;
       const fresh: Target[] = [];
@@ -208,25 +268,32 @@ export function createScratchInk(deps: ScratchInkDeps): ScratchInk {
         let inElement = false;
         element.pieces.forEach((piece, at) => {
           const before = started.get(piece.key);
-          let start: number;
-          if (whole) start = -Infinity;
-          else if (before !== undefined) start = before;
+          let began: Began;
+          if (whole) began = { start: -Infinity, speed: 1 };
+          else if (before !== undefined) began = before;
           else {
             // New ink: after whatever is still being drawn, with the pen
             // lifted between pieces and longer between elements.
             if (!first)
-              cursor += inElement
-                ? middle(BOARD_INK.piecePenUpMs)
-                : middle(BOARD_INK.elementPenUpMs);
+              cursor +=
+                (inElement
+                  ? middle(BOARD_INK.piecePenUpMs)
+                  : middle(BOARD_INK.elementPenUpMs)) / speed;
             first = false;
-            start = cursor;
-            cursor += piece.duration;
+            began = { start: cursor, speed };
+            cursor += piece.duration / speed;
             inElement = true;
           }
-          next.set(piece.key, start);
-          if (start === -Infinity) return;
+          next.set(piece.key, began);
+          if (began.start === -Infinity) return;
           const nodes = nodesOf(root, element.index, at);
-          fresh.push({ start, piece, ...nodes, painted: [] });
+          fresh.push({
+            start: began.start,
+            speed: began.speed,
+            piece,
+            ...nodes,
+            painted: [],
+          });
         });
       }
       started = next;
