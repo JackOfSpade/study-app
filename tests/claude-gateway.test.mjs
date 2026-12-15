@@ -2691,3 +2691,14 @@ test("a slide's relay resends its text unchanged while the process writes on wit
   await other;
   assert.deepEqual(seen, ["A"]);
 });
+
+test("check-verdict has a provisional Sonnet low profile and a prompt carrying the payload", () => {
+  const profile = taskProfile("check-verdict");
+  assert.equal(`${profile.model}/${profile.effort}`, "sonnet/low");
+  const { system, user } = buildPrompt("check-verdict", {
+    check: { id: "c1" },
+    answer: "ANSWER-TEXT",
+  });
+  assert.match(system, /Judge one learner's spoken or written answer/);
+  assert.ok(user.includes("ANSWER-TEXT"));
+});

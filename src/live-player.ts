@@ -22,6 +22,11 @@ import type { Alignment, SpokenWord } from "./classroom-types";
 export interface LiveClip {
   url?: string;
   alignment: Alignment;
+  /** A streamed clip: the alignment of each chunk, every one with times that
+   * restart at zero. When present they are joined with a running offset
+   * (`mergeAlignmentChunks`) and used instead of `alignment`, so tag times
+   * and the cut at a barge-in are on the clip's own clock. */
+  chunks?: readonly Alignment[];
   /** Seconds. When missing or unusable, the end of the alignment is used. */
   duration?: number;
 }
@@ -38,6 +43,8 @@ export interface LiveAudio {
   /** Called once, when the player is created. */
   onEnded(cb: () => void): void;
   setRate?(rate: number): void;
+  /** Volume from 0 to 1 (a barge-in ducks the tutor to about 0.2). */
+  setVolume?(volume: number): void;
   /** A clip that will be played next, so the hand-over has no gap. */
   preload?(url: string): void;
 }
@@ -119,6 +126,11 @@ export interface LivePlayer<T extends LiveTag = LiveTag> {
   resume(): void;
   setRate(rate: number): void;
   setMuted(muted: boolean): void;
+  /** Lowers the sound to `level` (default 0.2) without pausing: the first
+   * step of a barge-in, before it is confirmed. */
+  duck(level?: number): void;
+  /** Back to full volume. */
+  unduck(): void;
   /** The words played so far of the reply being spoken, or of the last one
    * spoken when nothing is playing. */
   spokenSoFar(): string;
@@ -140,6 +152,32 @@ const POLL_MS = 20;
 
 const finite = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
+
+/** The volume of a ducked tutor. */
+export const LIVE_DUCK_LEVEL = 0.2;
+
+/**
+ * Joins the alignments of streamed chunks into one. Each chunk's times
+ * restart at zero, so a running offset (the end of everything before it) is
+ * added to the chunk's character start and end times.
+ */
+export function mergeAlignmentChunks(chunks: readonly Alignment[]): Alignment {
+  const merged: Alignment = { chars: [], starts: [], ends: [] };
+  let offset = 0;
+  for (const chunk of chunks) {
+    let end = offset;
+    chunk.chars.forEach((char, i) => {
+      const start = offset + (chunk.starts[i] ?? 0);
+      const stop = offset + (chunk.ends[i] ?? chunk.starts[i] ?? 0);
+      merged.chars.push(char);
+      merged.starts.push(start);
+      merged.ends.push(stop);
+      if (finite(stop)) end = Math.max(end, stop);
+    });
+    offset = end;
+  }
+  return merged;
+}
 
 interface Item<T extends LiveTag> {
   index: number;
@@ -301,7 +339,13 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
       let usable = false;
       if (clip) {
         try {
-          setTiming(item, clip.alignment, clip.duration);
+          setTiming(
+            item,
+            clip.chunks?.length
+              ? mergeAlignmentChunks(clip.chunks)
+              : clip.alignment,
+            clip.duration,
+          );
           if (typeof clip.url === "string" && clip.url) item.url = clip.url;
           item.clip = "ready";
           usable = true;
@@ -750,6 +794,16 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
     emit();
   }
 
+  function duck(level = LIVE_DUCK_LEVEL) {
+    if (destroyed) return;
+    audio?.setVolume?.(finite(level) ? Math.min(1, Math.max(0, level)) : 1);
+  }
+
+  function unduck() {
+    if (destroyed) return;
+    audio?.setVolume?.(1);
+  }
+
   function destroy() {
     if (destroyed) return;
     clearTimer();
@@ -771,6 +825,8 @@ export function createLivePlayer<T extends LiveTag = LiveTag>(
     resume,
     setRate,
     setMuted,
+    duck,
+    unduck,
     spokenSoFar,
     state,
     destroy,

@@ -21,6 +21,7 @@ import {
   planFixture,
   planWithBriefs,
   seriesPayload,
+  walkthroughPlan,
 } from "./class-plan-fixture";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -112,8 +113,15 @@ test("the scripted class prompt baselines match their recorded digests", () => {
 // The class-plan prompt baseline, kept independently of the scripted class
 // because it composes shared class rules with its own planning policy.
 const PLAN_BASELINE: [number, string] = [
-  30563,
-  "0a1618f018dd1dd74c1380193e496b5e8b4cecb3783d271df62b615d3b91c225",
+  // 31305 -> 32789 bytes (2026-12): CLASS_PLAN_POLICY grew by the paragraph
+  // that tells the writer to author the optional exhibit walkthrough and the
+  // check's question fields (docs/drafts/walkthrough-field.md). Nothing else
+  // in the prompt changed (CLASS_PLAN_FORMAT and the limits are untouched).
+  // 32789 -> 32828 (2026-12-15): the walkthrough and the check fields are now
+  // required for code and table exhibits (a real run skipped most when optional).
+  // 32828 -> 32885: the policy now says executionOrder is only for code.
+  32885,
+  "5c043e119718a8309571bf61b1d66d3363449cffbdf34131aefc6bae0163178b",
 ];
 
 test("the lesson plan prompt matches its recorded digest", () => {
@@ -552,4 +560,52 @@ test("topic-intake describes a class taught in several, and plan-path a topic st
     /lastLectureDone: false means the topic is still being taught, not finished/,
   );
   assert.match(path, /lecturesTaken, how many of the topic's classes/);
+});
+
+test("a one-off lesson's topic has no objectives and the policy plans it from payload.quick", () => {
+  const quick = job({
+    topic: { track: "OO", id: "qabc12345", name: "Spring water", depth: 1 },
+    quick: { request: "how do springs work?", known: "Nothing yet" },
+  });
+  assert.equal(problem(quick, answer()), "");
+  for (const rule of [
+    /payload\.quick \(optional, \{request, known\}\) marks a one-off lesson/,
+    /has no objectives/,
+    /never teach again what it says the learner knows/,
+    /"Nothing yet" start from zero/,
+    /plan\.lastPart and plan\.later/,
+  ])
+    assert.match(CLASS_PLAN_POLICY, rule);
+});
+
+test("the plan policy tells the writer to author the walkthrough for code and table exhibits only", () => {
+  const text: string = CLASS_PLAN_POLICY;
+  assert.match(
+    text,
+    /For every code or table exhibit \(every one: do not skip short ones\) also write exhibit\.walkthrough, never for a prose, callout, board, steps, svg or photo exhibit/,
+  );
+  assert.ok(
+    text.includes("identify_region"),
+    "the question type enum is named",
+  );
+  assert.match(text, /A bad walkthrough is dropped, never the class\./);
+});
+
+test("a walkthrough plan is accepted; a bad walkthrough costs one correction and never the class", () => {
+  assert.equal(problem(job(), answer({ plan: walkthroughPlan() })), "");
+  const bad = walkthroughPlan();
+  bad.exhibits[1].walkthrough.beats[0].parts = ["x2.L99"];
+  const said = problem(job(), answer({ plan: bad }), { final: false });
+  assert.match(said, /^The lesson plan needs these fixed: /);
+  assert.match(said, /exhibit x2 walkthrough left out: G2/);
+  assert.equal(problem(job(), answer({ plan: bad }), { final: true }), "");
+  // A leak of an answer token is one soft correction too.
+  const leak = walkthroughPlan();
+  leak.exhibits[1].walkthrough.lines.L4 =
+    "line four, a hash lookup of the item";
+  assert.match(
+    problem(job(), answer({ plan: leak }), { final: false }),
+    /G6 the line L4 says "hash"/,
+  );
+  assert.equal(problem(job(), answer({ plan: leak }), { final: true }), "");
 });

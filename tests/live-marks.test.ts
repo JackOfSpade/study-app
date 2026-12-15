@@ -2087,3 +2087,62 @@ test("a note placed well within the time is placed the same however the clock ru
     assert.deepEqual(build(stopped), build(), text);
   }
 });
+
+// ---- word-timed marks -----------------------------------------------------
+
+import {
+  MARK_LEAD_MS,
+  MARK_MAX_EARLY_MS,
+  markStartTime,
+} from "../src/live-marks";
+
+test("a mark's stroke starts 150-400 ms before its word, 250 ms by default", () => {
+  const log: string[] = [];
+  const note = (m: string) => log.push(m);
+  assert.deepEqual(markStartTime({ wordStartMs: 5_000 }, note), {
+    startMs: 5_000 - MARK_LEAD_MS.default,
+  });
+  assert.equal(
+    markStartTime({ wordStartMs: 5_000, leadMs: 150 }, note).startMs,
+    4_850,
+  );
+  assert.equal(
+    markStartTime({ wordStartMs: 5_000, leadMs: 400 }, note).startMs,
+    4_600,
+  );
+  assert.deepEqual(log, [], "nothing clamped, nothing logged");
+});
+
+test("a lead outside 150-400 ms is clamped and logged", () => {
+  const log: string[] = [];
+  const note = (m: string) => log.push(m);
+  const early = markStartTime({ wordStartMs: 5_000, leadMs: 900 }, note);
+  assert.deepEqual(early, { startMs: 4_600, clamped: "lead" });
+  const late = markStartTime({ wordStartMs: 5_000, leadMs: 0 }, note);
+  assert.deepEqual(late, { startMs: 4_850, clamped: "lead" });
+  assert.equal(log.length, 2);
+  assert.match(log[0], /900 ms became 400 ms/);
+});
+
+test("a requested start is never over 1 s early and never after the word", () => {
+  const log: string[] = [];
+  const note = (m: string) => log.push(m);
+  assert.equal(MARK_MAX_EARLY_MS, 1_000);
+  assert.deepEqual(
+    markStartTime({ wordStartMs: 5_000, requestedStartMs: 3_000 }, note),
+    { startMs: 4_000, clamped: "early" },
+  );
+  assert.deepEqual(
+    markStartTime({ wordStartMs: 5_000, requestedStartMs: 5_300 }, note),
+    { startMs: 5_000, clamped: "late" },
+  );
+  assert.equal(log.length, 2);
+  assert.match(log[0], /over 1000 ms before/);
+  assert.match(log[1], /after its word/);
+  // Within the limits a request is kept as asked, with no log.
+  assert.deepEqual(
+    markStartTime({ wordStartMs: 5_000, requestedStartMs: 4_100 }, note),
+    { startMs: 4_100 },
+  );
+  assert.equal(log.length, 2);
+});

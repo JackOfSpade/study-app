@@ -658,7 +658,69 @@ a speed slider, a reduced-motion switch and the `HAND`, `GEOMETRY` and `BOARD_IN
 on their target are outlined. Those numbers are first guesses; the marks and the handwriting were looked at by eye
 on 2026-12-09, the rest of the scratch board's ink has not had its by-eye pass.
 
-### Slides made during the class
+### Check gates
+
+Code (`src/live-check-gate.ts`, applied where `live-class.ts` reads a `<check>` tag) enforces what the brief only
+asks. All of it is skipped for recordings and for a check whose point has no exhibit. State is in memory only; no
+stored format changed.
+
+- **E1 first shown.** A live check whose point exhibit first appeared in the same reply is not opened. The tutor gets
+  a problem (`check c1 held: exhibit x2 was first shown in this reply; ...`) at once (see the cut below) and may ask
+  in a later reply. Log `live-check-held` `{check, exhibit, reason: "first-shown"}`, once per check per
+  reply.
+- **E2 unmarked.** With drawing on, a check on a code or table exhibit of more than one line opens only if a mark was
+  placed on it in an earlier reply (a mark taken down since still counts). Else `live-check-held` with reason
+  `"unmarked"`.
+- **E3 marks cleared.** When a check opens, `marksToClear` runs on the marks of the point's exhibits for the prompt's
+  class (`classifyCheckPrompt`: locate, predict, compare, other). V1 verdict colours, V2 strike, V3 arrow and label
+  always go; V8 path marks (circle, highlight, arrow) go for predict; V10 for locate clears all but one box round the
+  whole exhibit. Accent box, underline and bracket marks otherwise stay. Log `live-check-marks-cleared`
+  `{check, kind, cleared: [{id, reason}]}`, only when something was cleared. Done at the check tag, not later.
+- **The cut at a held check.** Words before a held check's tag stay (spoken and kept). The voice stops at the tag:
+  the question and everything after it in that reply are neither spoken nor shown in the transcript (the line keeps
+  a `cut`), and the tag is not recorded. The tutor is asked again at once, in the same way a refused board is, with
+  the held note. One re-ask: if the corrected reply holds a check again, its words after the tag are dropped too,
+  nothing more is asked and the class listens (a wait). Log `live-check-held` `{check, exhibit, reason}` (as before)
+  and, with it, `live-check-cut` `{check, cut: true, reAsked: true | false}`.
+- **E4 read pause (enforced).** `readPauseMs(lines)` is `min(20000, 3000 + 1500 * lines)` for the non-blank lines of
+  the point's code or table exhibit. When the voice reaches an accepted live check tag and less than that has passed
+  since the exhibit first rendered (speech counts), the voice is paused for the remainder (the controller's timer,
+  never over 20 s) and the question is then spoken. No text or loading screen is shown and the silence pause is not
+  involved. Any learner turn or typing ends it at once; pause, close, restart and replay cancel it; replays have none.
+  Log `live-check-pause` `{check, requiredMs, elapsedMs, waitedMs, reason: "held" | "none-needed"}`.
+- **E3 typed.** For a check with plan authoring fields (`questionType`, `questionParts`, `searchSpace`,
+  `answerParts`, `optionParts`, `locateIsAnswer`, `answerTokens`) `validateAtOpen` (`src/live-check-validate.ts`)
+  replaces `marksToClear`: it clears marks, strips labels, hides scratch-board rows and keeps legal locators, with
+  V-code reasons, under the same log name `live-check-marks-cleared`. A legacy plan (no such field) behaves as before.
+- **E5 screen note.** The note's `screen` line is filled from the controller's memory (exhibit shown N stretches ago,
+  marks, unmarked stretches, named but unmarked parts of the last stretch, mark ids, open check); authored plans only.
+- **E6 deixis.** With no check open, drawing on and not a replay, `deixisLint` runs on each spoken sentence; an
+  `insert` becomes a real accent underline (id `d1`...) at that sentence. Log `live-deixis` `{action: inserted |
+logged, sentence, part}`.
+- **E14 freeze, defence in depth.** `freezeFilter` strips and logs (`live-freeze-strip` `{check, kind, reason}`) any
+  mark or board op reaching the controller between open and verdict. The three exceptions stay disabled, and the
+  relay's guard (`readMark`/`readBoard` in `scripts/lib/live-tutor.mjs`) still refuses every such op and the prompt
+  still says so: loosening it risks leaking the answer, which outweighs the benefit. The strip only catches what the
+  guard misses.
+- **E11 speech filter.** While a check is open each tutor sentence goes through `speechFilter` before TTS. A match
+  is dropped and the tutor is re-asked once (the held-check re-ask path) with a note naming the list (a, b or c); a
+  second match speaks `That is what I am asking. Take your time, or say pass.` A sentence that already reached audio
+  records support `void_leaked`. Log `live-speech-filter` `{check, list, regenerated, fixedLine}`.
+- **Verdict step.** When the learner answers an open authored check, the app calls `judgeCheck` (`host.judge`, else the
+  bridge's `check-verdict`) before the tutor replies, and the note carries `[the app judged check c2: ...]`. The
+  tutor's tag is overridden when it disagrees (`live-verdict-override`); a failed or absent judge leaves the tutor's
+  own verdict. The wait is covered by the ordinary thinking phase and waiting lines. A challenge after a verdict goes
+  to `challengeRegrade` and changes the verdict only when it names a misjudged element. Log `live-verdict`
+  `{check, verdict, source: app | tutor, ms, fallback}` and `live-verdict-challenge`.
+- **E10 hand-back.** After three tutor stretches with no learner turn the next note carries `[hand the turn back
+now]`; a fourth is logged `live-handback-missed`.
+- **E15 support level.** `independent | relocated | hinted | prompted | bottomed_out | void_leaked` is stored as the
+  optional field `support` on the check's stored result and logged (`live-check-support`). Mastery and intake
+  evidence are unchanged: whether support should change crediting is the owner's decision.
+- **Eval logs.** `live-sentence` `{turn, index, words, text <= 200 chars}` and `live-stretch` `{turn, sentences,
+words, stretches}` (authored plans only), plus the events above. See `docs/TUTOR_EVAL.md`.
+
+Not implemented: V13 (unequal marks on compared options) is skipped.
 
 When the planned slides do not reach a learner, the tutor can have a new one made in the middle of the class, the way
 a teacher turns to the board when the prepared slide is not working. It writes `<slide id="y1" because="…">what the
@@ -1096,3 +1158,30 @@ learner's formal record or grant credit; they are never sent into `generate`, `a
 skip or reorder scheduled visits, credit a checkpoint, or
 pass a tier gate; the scheduled question after a class is assessed exactly as before. A class cannot be opened while
 a question is in progress.
+
+## One-off lessons
+
+A learner can ask for a temporary lesson on any subject in their own words, without it joining the curriculum.
+
+- **Diagnostics.** Events go through the usual log and appear in bug reports (`quick` also appears on the class report):
+  - `lesson-quick-started` {key, requestChars, knownChars, request (first 120 chars), known (first 60)};
+    `lesson-quick-refused` {reason: empty | not-connected | question-open}.
+  - `lesson-quick-opened` {key, lecture, resumed}; `lesson-quick-discarded` {key}.
+  - `lesson-list` {count, paused, ready, preparing, finished, quick, curriculum, ms}, logged only when the counts
+    change; `lesson-list-failed` {code}.
+  - For every class: `live-plan-requested` {topic, quick, lecture}, `live-plan-ready` {topic, quick, points, minutes, exhibits, checks, ms, lecture},
+    `live-plan-failed` {topic, quick, code (the error's own code, else its name), message (first 160 characters, keys
+    and tokens redacted), aborted (cancelled by the learner rather than failed), ms, lecture}.
+  - `live-paused` and `live-resumed` carry `topic` and `quick`.
+  - `live-closed` {topic, quick, phase, covered, points, elapsedMs, finished, lecture} and `live-finished` {topic,
+    quick, covered, points, elapsedMs, checksAnswered, lecture}: one each per class.
+
+- The topic is built by `newQuickTopic` (`src/quick-lesson.ts`): track `OO`, id `q` plus eight base-36 characters,
+  depth 1, no objectives, name = the request on one line. The shared contract is `src/lesson-cards.ts`.
+- The learner's two answers are stored as the optional `quick: {request, known}` on the first class's
+  `LiveClassRecord` and sent in the `class-plan` payload; later classes reuse them. The plan's points are the
+  objectives; a subject too big for one class still uses `lastPart` and `later`.
+- The tutor's brief (`tutorInstructions(..., {quick: true})`) says nothing of a curriculum, a path, interviews or a test.
+- A one-off lesson runs no topic intake, no `onFinished` ledger or route update, offers no question and has no detours.
+  A finished one replays as a recording.
+- `classroomStore.listLessonCards()` returns one `LessonCard` per class row, newest activity first, for the home.

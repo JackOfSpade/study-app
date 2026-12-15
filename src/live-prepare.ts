@@ -114,6 +114,8 @@ export interface PrepareLiveClassInput {
   /** The learner pressed "Regenerate class"; kept in the row until the class
    * is ready. */
   regenerate?: boolean;
+  /** A one-off lesson's request and what the learner knows of it. */
+  quick?: { request: string; known: string };
   /** Cancel: stops the plan call and the figure pass at once. */
   signal?: AbortSignal;
   /** The progress lines so far, each time they change: first what the class
@@ -203,6 +205,7 @@ export function classPlanPayload(
   learner: Parameters<typeof classroomPayload>[5] = {},
   followUp: Parameters<typeof classroomPayload>[6] = {},
   series?: SeriesPayload,
+  quick?: { request: string; known: string },
 ) {
   const { classroomPolicy: _narrated, ...rest } = classroomPayload(
     topic,
@@ -228,6 +231,7 @@ export function classPlanPayload(
         }
       : {}),
     ...(series ? { series } : {}),
+    ...(quick ? { quick: { request: quick.request, known: quick.known } } : {}),
     ...(size ? { size } : {}),
     // Last, as in the scripted request: it is the part the relay caches.
     curriculum: scope,
@@ -425,6 +429,7 @@ export async function prepareLiveClass(
           // Written after a failed test: a reload still teaches it as a
           // re-teach (src/live-class.ts, openSession).
           ...(input.lecture?.reteach === true ? { reteach: true } : {}),
+          ...(input.quick ? { quick: input.quick } : {}),
           ...(input.regenerate ? { regenerate: true } : {}),
         };
   const { requestId } = base;
@@ -543,9 +548,10 @@ export async function prepareLiveClass(
         {
           attemptRecord,
           methodsTried: methodsTried.slice(-4),
-          pathTopics: host.pathTopics?.(),
+          pathTopics: input.quick ? undefined : host.pathTopics?.(),
         },
         input.lecture?.series,
+        input.quick ?? stored?.quick,
       );
       // Keep the exact planner input before spending so a failed generation
       // can still be reviewed from the local class record.

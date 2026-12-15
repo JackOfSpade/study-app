@@ -520,3 +520,87 @@ test("voice settings come from the environment, are clamped, and are cached with
   assert.equal(calls.length, 2);
   assert.equal(JSON.parse(calls[1].init.body).voice_settings.stability, 0.55);
 });
+
+// ---- streamed alignment, keep-alive, normalised input -------------------
+
+import {
+  TTS_INACTIVITY_TIMEOUT_S,
+  TTS_KEEPALIVE_MESSAGE,
+  charsSpokenBy,
+  createAlignmentAccumulator,
+  readAlignmentChunk,
+  ttsSocketQuery,
+} from "../scripts/lib/eleven-voice.mjs";
+
+const CHUNK_ONE = {
+  chars: ["H", "i", " "],
+  charStartTimesMs: [0, 100, 200],
+  charDurationsMs: [100, 100, 100],
+  isFinal: false,
+};
+const CHUNK_TWO = {
+  alignment: {
+    chars: ["y", "o", "u"],
+    char_start_times_ms: [0, 120, 240],
+    char_durations_ms: [120, 120, 100],
+  },
+  is_final: true,
+};
+
+test("alignment chunks accumulate a running offset; both spellings parse", () => {
+  assert.equal(readAlignmentChunk(CHUNK_ONE).isFinal, false);
+  assert.equal(readAlignmentChunk(CHUNK_TWO).isFinal, true);
+  assert.deepEqual(readAlignmentChunk(CHUNK_TWO).startsMs, [0, 120, 240]);
+  const acc = createAlignmentAccumulator();
+  assert.equal(acc.add(CHUNK_ONE), true);
+  assert.equal(acc.offsetMs, 300);
+  assert.equal(acc.done, false);
+  assert.equal(acc.add(CHUNK_TWO), true);
+  assert.equal(acc.done, true);
+  const a = acc.alignment();
+  assert.deepEqual(a.chars, ["H", "i", " ", "y", "o", "u"]);
+  // The second chunk restarts at 0 but lands after the first (300 ms).
+  assert.deepEqual(
+    a.starts.map((s) => Math.round(s * 1000)),
+    [0, 100, 200, 300, 420, 540],
+  );
+  assert.deepEqual(
+    a.ends.slice(3).map((s) => Math.round(s * 1000)),
+    [420, 540, 640],
+  );
+  assert.equal(acc.add({ nothing: true }), false);
+  // Truncation at a barge-in uses the offset times: 0.45 s is "Hi y".
+  assert.equal(charsSpokenBy(a, 0.45), 4);
+  assert.equal(charsSpokenBy(a, 0.1), 1);
+});
+
+test("the TTS socket keep-alive is a single space and a 180 s timeout", () => {
+  assert.equal(TTS_INACTIVITY_TIMEOUT_S, 180);
+  assert.equal(ttsSocketQuery(), "inactivity_timeout=180");
+  assert.equal(JSON.parse(TTS_KEEPALIVE_MESSAGE).text, " ");
+});
+
+test("speak sends no raw code characters to the voice", async () => {
+  const bodies = [];
+  const fetch = async (url, init) => {
+    bodies.push(JSON.parse(init.body));
+    return json({
+      audio_base64: "QUJD",
+      alignment: {
+        characters: ["a"],
+        character_start_times_seconds: [0],
+        character_end_times_seconds: [1],
+      },
+    });
+  };
+  const voice = createElevenVoice({
+    fetch,
+    readKey: async () => KEY,
+    env: { STUDY_ELEVENLABS_VOICE_ID: "voice1" },
+  });
+  await voice.speak("Use `a == b` and `s[::-1]`.");
+  assert.equal(
+    bodies[0].text,
+    "Use a equals equals b and s slice everything, reversed.",
+  );
+});

@@ -51,6 +51,7 @@ import type { ClassroomStore } from "./classroom-store";
 import { classResultOf, learnerWords } from "./classroom-intake";
 import type { IntakeController } from "./classroom-intake";
 import { topicKey } from "./classroom-types";
+import { QUICK_TRACK } from "./lesson-cards";
 import { failedAfterClass } from "./learning-flow";
 import { topicQuestion } from "./topic-questions";
 import type {
@@ -378,6 +379,7 @@ export function classLocation(
   topic: ClassroomTopic,
   pathTopics: { key: string; name: string }[] | undefined,
 ): string {
+  if (topic.track === QUICK_TRACK) return "One-off lesson";
   const track = TRACK_NAMES[topic.track] ?? topic.track;
   const list = pathTopics ?? [];
   const at = list.findIndex((p) => p.key === topicKey(topic));

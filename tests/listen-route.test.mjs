@@ -64,6 +64,10 @@ function fakeListen() {
         close() {
           listener.closedByRoute = true;
         },
+        updateKeyterms(list) {
+          listener.calls.push(["keyterms", [...list]]);
+          return list.slice(0, 2);
+        },
         stats: () => ({ ...STATS }),
       };
       made.push(listener);
@@ -813,4 +817,32 @@ test("nothing the learner said reaches the usage file or the bridge's log", asyn
   assert.ok(!logged.join("\n").includes("sk_test"));
   // Owner-only, like the gateway's own rows.
   assert.equal(statSync(usageLog).mode & 0o777, 0o600);
+});
+
+test("keyterms reach the listener, trimmed by it, and bad lists are refused", async (t) => {
+  const { post, open } = await relay(t);
+  const { listener, sessionId } = await open();
+  const ok = await post("keyterms", {
+    sessionId,
+    keyterms: ["asyncio", "GIL", "heapq"],
+  });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), { accepted: true, count: 2 });
+  assert.deepEqual(listener.calls.at(-1), [
+    "keyterms",
+    ["asyncio", "GIL", "heapq"],
+  ]);
+  for (const bad of [
+    { sessionId, keyterms: "asyncio" },
+    { sessionId, keyterms: [1] },
+  ]) {
+    const reply = await post("keyterms", bad);
+    assert.equal(reply.status, 400);
+    assert.equal((await reply.json()).code, "bad-input");
+  }
+  const none = await post("keyterms", {
+    sessionId: "00000000-0000-0000-0000-000000000000",
+    keyterms: [],
+  });
+  assert.equal(none.status, 404);
 });

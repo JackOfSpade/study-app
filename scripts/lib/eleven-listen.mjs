@@ -35,7 +35,7 @@ export const LISTEN_DEFAULTS = Object.freeze({
   finalMs: 6_000,
   /** The service closes a socket that has sent nothing for 15 s; a short
    * stretch of silence is sent before that while the learner is quiet. */
-  keepAliveMs: 10_000,
+  keepAliveMs: 5_000,
   keepAliveBytes: BYTES_PER_SECOND / 10,
   /** The service refuses, and closes on, a commit with less than 0.3 s of
    * uncommitted audio; a shorter stretch is padded with silence to this. */
@@ -102,6 +102,72 @@ const SERVICE_ERRORS = {
 };
 /** No later socket would fare better: the listener closes for good. */
 const FATAL = new Set(["listen-unavailable", "listen-refused", "listen-quota"]);
+
+/** Keyterm limits: the service takes at most 100 terms and 1,000 characters
+ * in all; a lesson or section is given 50 by default. */
+export const KEYTERM_LIMITS = Object.freeze({
+  defaultTerms: 50,
+  maxTerms: 100,
+  maxChars: 1_000,
+  maxTermChars: 50,
+  maxTermWords: 5,
+});
+
+/**
+ * Builds the keyterm list for a lesson or section from plain text: `terms`
+ * (named terms, kept first, in order) then words that look like code or
+ * names found in `text` and `title` (identifiers with an underscore or an
+ * inner capital, `CamelCase`, dotted names, dunders). Pure; no plan type.
+ * The result never has more than `max` (at most 100) terms or 1,000
+ * characters in all, and no term twice (case-insensitively).
+ */
+export function buildKeyterms({
+  title = "",
+  text = "",
+  terms = [],
+  max = KEYTERM_LIMITS.defaultTerms,
+} = {}) {
+  const limit = Math.max(
+    0,
+    Math.min(
+      KEYTERM_LIMITS.maxTerms,
+      Number.isFinite(max) ? Math.floor(max) : KEYTERM_LIMITS.defaultTerms,
+    ),
+  );
+  const found = [];
+  for (const source of [title, text]) {
+    if (typeof source !== "string") continue;
+    for (const match of source.matchAll(
+      /[A-Za-z_][A-Za-z0-9_.]*[A-Za-z0-9_]/g,
+    )) {
+      const word = match[0];
+      if (/_|[a-z][A-Z]|^[A-Z][a-z]+[A-Z]|[A-Za-z]\.[A-Za-z]/.test(word))
+        found.push(word.replace(/^_+|_+$/g, ""));
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  let chars = 0;
+  const named = Array.isArray(terms) ? terms : [];
+  for (const raw of [...named, ...found]) {
+    if (out.length >= limit) break;
+    if (typeof raw !== "string") continue;
+    const term = raw.replace(/\s+/g, " ").trim();
+    if (
+      !term ||
+      term.length > KEYTERM_LIMITS.maxTermChars ||
+      term.split(" ").length > KEYTERM_LIMITS.maxTermWords
+    )
+      continue;
+    const key = term.toLowerCase();
+    if (seen.has(key)) continue;
+    if (chars + term.length > KEYTERM_LIMITS.maxChars) continue;
+    seen.add(key);
+    chars += term.length;
+    out.push(term);
+  }
+  return out;
+}
 
 const join = (before, after) =>
   before && after ? `${before} ${after}` : before || after;
@@ -233,6 +299,17 @@ export function createElevenListen({
       }, set.keepAliveMs);
     }
 
+    /** The terms to bias recognition towards; sent when a socket is open
+     * (and again on a reopened socket). */
+    let keyterms = [];
+    function sendKeyterms() {
+      if (phase !== "open" || !socket || !keyterms.length) return;
+      socket.send(
+        JSON.stringify({ message_type: "update_keyterms", keyterms }),
+      );
+      stayOpen();
+    }
+
     /** Puts one accepted item on the socket. */
     function transmit(item) {
       if (item.commit) {
@@ -354,6 +431,7 @@ export function createElevenListen({
         queuedBytes = 0;
         stayOpen();
         try {
+          sendKeyterms();
           for (const item of waiting) transmit(item);
         } catch {
           return lose("listen-dropped", "socket-error");
@@ -487,6 +565,19 @@ export function createElevenListen({
       /** Ends an utterance: its transcript follows as a `final` event.
        * False when that utterance is not the one being sent. */
       commit,
+      /** Sets the keyterms (a section boundary): trimmed to the service's
+       * limits, sent now when the socket is open and on every reopening.
+       * Returns the list kept. */
+      updateKeyterms(list) {
+        keyterms = buildKeyterms({ terms: list, max: KEYTERM_LIMITS.maxTerms });
+        if (phase === "closed") return keyterms;
+        try {
+          sendKeyterms();
+        } catch {
+          lose("listen-dropped", "socket-error");
+        }
+        return keyterms;
+      },
       /** Gives up everything in flight (a part of the recording never
        * arrived): those utterances, and `through`, are reported lost. */
       fail(code, through = 0) {

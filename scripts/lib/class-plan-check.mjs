@@ -42,6 +42,32 @@ const LISTS = [
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
+const AUTHORED = [
+  "questionType",
+  "questionParts",
+  "searchSpace",
+  "answerParts",
+  "optionParts",
+  "locateIsAnswer",
+  "answerTokens",
+];
+
+/** The optional walkthrough of an exhibit and the authoring fields of a check
+ * are the writer's: a correction that leaves them out keeps them. */
+function carried(list, old, next) {
+  if (list === "exhibits")
+    return old.walkthrough !== undefined && next.walkthrough === undefined
+      ? { ...next, walkthrough: old.walkthrough }
+      : next;
+  if (list !== "checks") return next;
+  const keep = AUTHORED.filter(
+    (k) => old[k] !== undefined && next[k] === undefined,
+  );
+  return keep.length
+    ? { ...next, ...Object.fromEntries(keep.map((k) => [k, old[k]])) }
+    : next;
+}
+
 /** Why `next` may not stand in for `old`, or "" when it may. */
 function reshapes(list, old, next) {
   if (list === "points")
@@ -68,7 +94,7 @@ export function applyClassPlanCheck(answer, reply, accepts) {
   const changes = [],
     skipped = [];
   for (const fix of reply.fixes.slice(0, 40)) {
-    const item = fix?.item;
+    let item = fix?.item;
     const problem = String(fix?.problem ?? "").slice(0, 300);
     const found =
       object(item) && typeof item.id === "string"
@@ -83,6 +109,7 @@ export function applyClassPlanCheck(answer, reply, accepts) {
       continue;
     }
     const old = plan[list][at];
+    item = carried(list, old, item);
     if (same(old, item)) continue;
     const reason = reshapes(list, old, item);
     if (reason) {

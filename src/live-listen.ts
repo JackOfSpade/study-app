@@ -128,6 +128,15 @@ export const LISTEN_WIRE = {
     ...(pieces >= 1 ? { pieces } : {}),
   }),
 
+  /** POST JSON `{sessionId, keyterms}` -> `{accepted, count}`: the terms to
+   * bias recognition towards (at most 100 terms, 1,000 characters; the
+   * bridge trims). Sent at each section boundary. */
+  keytermsPath: "/api/listen/keyterms",
+  keytermsBody: (sessionId: string, keyterms: readonly string[]) => ({
+    sessionId,
+    keyterms,
+  }),
+
   /** POST JSON `{sessionId}` or `{requestId}`. */
   closePath: "/api/listen/close",
   closeBody: (target: ListenCloseTarget) => target,
@@ -178,6 +187,12 @@ export interface ListenTransport {
     sessionId: string,
     utterance: number,
     pieces: number,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  /** Sets the recognition keyterms of the session (section boundary). */
+  keyterms?(
+    sessionId: string,
+    keyterms: readonly string[],
     signal?: AbortSignal,
   ): Promise<void>;
   close(target: ListenCloseTarget): Promise<void>;
@@ -320,6 +335,16 @@ export function fetchListenTransport(): ListenTransport {
     commit,
     discard: commit,
 
+    async keyterms(sessionId, keyterms, signal) {
+      drain(
+        await json(
+          LISTEN_WIRE.keytermsPath,
+          LISTEN_WIRE.keytermsBody(sessionId, keyterms),
+          { signal, timeoutMs: SEND_TIMEOUT_MS },
+        ),
+      );
+    },
+
     async close(target) {
       drain(
         await json(LISTEN_WIRE.closePath, LISTEN_WIRE.closeBody(target), {
@@ -405,6 +430,11 @@ export interface LiveListen {
   /** The sound was too short to be speech (`onShort`): no final. */
   cancelUtterance(): void;
   state(): LiveListenState;
+  /** The terms recognition should favour in this lesson or section (build
+   * them with `buildKeyterms` on the bridge side's rules: at most 100 terms,
+   * 1,000 characters). Sent now when the session is open, and again on every
+   * later open. Call at section boundaries. */
+  setKeyterms?(terms: readonly string[]): void;
   /** The text heard so far of the utterance being spoken. Feed it to the
    * mic's `notePartial` for the shortened end-of-speech wait. */
   onPartial?: (text: string, info: { utterance: number }) => void;
@@ -552,6 +582,14 @@ export function createLiveListen(options: LiveListenOptions): LiveListen {
     else fail(s, "LISTEN_STREAM_CLOSED");
   }
 
+  /** The keyterms last asked for, kept for every session opened later. */
+  let keyterms: string[] = [];
+  function sendKeyterms(s: Session) {
+    if (!keyterms.length || !s.id || s.dead || !transport.keyterms) return;
+    // A failed keyterm post costs only the biasing, never the session.
+    void transport.keyterms(s.id, keyterms, s.abort.signal).catch(() => {});
+  }
+
   function connect(): Promise<void> {
     const s: Session = {
       request: `${requestId}.${++opens}`,
@@ -579,6 +617,7 @@ export function createLiveListen(options: LiveListenOptions): LiveListen {
       }
       s.id = sessionId;
       state = "open";
+      sendKeyterms(s);
       transport
         .events(sessionId, (event) => onWire(s, event), s.abort.signal)
         .then(
@@ -758,6 +797,318 @@ export function createLiveListen(options: LiveListenOptions): LiveListen {
     },
 
     state: () => state,
+
+    setKeyterms(terms) {
+      keyterms = terms.filter((t) => typeof t === "string" && t.trim());
+      if (session && state === "open") sendKeyterms(session);
+    },
   };
   return api;
+}
+
+/* The turn ---------------------------------------------------------------- *
+ * The recogniser's own voice-activity commits are not the end of the
+ * learner's turn: a pause to think commits a segment that looks cut off. The
+ * APP decides when a turn ends: committed segments are joined into one turn
+ * and the turn ends after a silence threshold that the controller sets per
+ * check. */
+
+/** Short answers and chat: 1.5 s of silence ends the turn. */
+export const TURN_SILENCE_SHORT_MS = 1_500;
+/** Reasoning checks ("explain why ..."): 3.0 s, so thinking aloud is not cut. */
+export const TURN_SILENCE_REASONING_MS = 3_000;
+
+const DANGLING =
+  /(?:[,;:\-–—…]|\.\.\.|\b(?:and|or|but|so|because|then|the|a|an|to|of|in|on|with|that|which|if|when|is|are|um|uh|like|i|it|its|it's)\s*)$/i;
+
+/** True when `text` looks like a sentence that was cut off (it ends on a
+ * conjunction, an article, a comma or an ellipsis). */
+export const looksCutOff = (text: string): boolean =>
+  DANGLING.test(text.trim());
+
+export interface TurnJoinerOptions {
+  /** Called once per turn with every segment joined by single spaces. */
+  onTurn(text: string): void;
+  timers?: LiveListenOptions["timers"];
+  /** Initial silence threshold (default: `TURN_SILENCE_SHORT_MS`). */
+  silenceMs?: number;
+}
+
+export interface TurnJoiner {
+  /** A committed segment (the recogniser's final text). Empty text is
+   * ignored. Restarts the silence wait. */
+  addSegment(text: string): void;
+  /** The learner is speaking again (voice activity): the wait is cancelled;
+   * it restarts at the next segment. */
+  speechStarted(): void;
+  /** The threshold for the turn being waited for and the ones after it: the
+   * controller sets 1.5 s for short answers and chat, 3.0 s for a reasoning
+   * check. A turn already waiting is re-timed from now. */
+  setSilenceMs(ms: number): void;
+  silenceMs(): number;
+  /** Ends the turn now (a button, or the class moving on). */
+  flush(): void;
+  /** Drops the pending segments without a turn. */
+  reset(): void;
+  /** What has been committed so far in the turn being gathered. */
+  pending(): string;
+}
+
+/**
+ * Joins committed segments into one turn. The turn ends only when the
+ * silence threshold has passed with no new speech; a joined text that looks
+ * cut off gets one more wait of the same length before it is handed on, so
+ * a single voice-activity commit is never graded on its own.
+ */
+export function createTurnJoiner(options: TurnJoinerOptions): TurnJoiner {
+  const timers = options.timers ?? {
+    set: (fn: () => void, ms: number) =>
+      globalThis.setTimeout(fn, ms) as unknown as number,
+    clear: (id: number) =>
+      globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+  };
+  let wait = Math.max(0, options.silenceMs ?? TURN_SILENCE_SHORT_MS);
+  let segments: string[] = [];
+  let timer: number | undefined;
+  let extended = false;
+
+  const stop = () => {
+    if (timer !== undefined) timers.clear(timer);
+    timer = undefined;
+  };
+  const text = () => segments.join(" ");
+  const end = () => {
+    stop();
+    const joined = text();
+    segments = [];
+    extended = false;
+    if (joined) options.onTurn(joined);
+  };
+  const arm = () => {
+    stop();
+    if (!segments.length) return;
+    timer = timers.set(() => {
+      timer = undefined;
+      if (!extended && looksCutOff(text())) {
+        extended = true;
+        arm();
+        return;
+      }
+      end();
+    }, wait);
+  };
+
+  return {
+    addSegment(segment) {
+      const clean = segment.trim();
+      if (!clean) return;
+      segments.push(clean);
+      extended = false;
+      arm();
+    },
+    speechStarted() {
+      stop();
+    },
+    setSilenceMs(ms) {
+      if (!Number.isFinite(ms) || ms < 0) return;
+      wait = ms;
+      if (timer !== undefined) arm();
+    },
+    silenceMs: () => wait,
+    flush: end,
+    reset() {
+      stop();
+      segments = [];
+      extended = false;
+    },
+    pending: text,
+  };
+}
+
+/* Barge-in ----------------------------------------------------------------- */
+
+/** Speech of the learner this long (and not echo) ducks the tutor. */
+export const BARGE_DUCK_AFTER_MS = 300;
+/** The tutor's volume while ducked. */
+export const BARGE_DUCK_LEVEL = 0.2;
+/** Confirmed by this many words not echo of the tutor ... */
+export const BARGE_CONFIRM_WORDS = 2;
+/** ... or by this much speech. */
+export const BARGE_CONFIRM_MS = 800;
+/** A duck that is not confirmed restores the volume within this long. */
+export const BARGE_RESTORE_MS = 1_500;
+
+const wordsOf = (text: string): string[] =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s']/gu, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+
+/**
+ * `heard` without the words the microphone picked up from the tutor's own
+ * speaker: a run of two or more words that sits in `tutorText` in the same
+ * order is echo, and so is the whole of a shorter text that does. What is
+ * left is returned (empty when everything was echo).
+ */
+export function filterEcho(heard: string, tutorText: string): string {
+  const said = wordsOf(tutorText);
+  const words = heard.trim().split(/\s+/).filter(Boolean);
+  const norm = words.map((w) => wordsOf(w).join(" "));
+  const within = (from: number, to: number) => {
+    const run = norm.slice(from, to);
+    if (run.some((w) => !w)) return false;
+    for (let at = 0; at + run.length <= said.length; at++)
+      if (run.every((w, k) => said[at + k] === w)) return true;
+    return false;
+  };
+  if (words.length && within(0, words.length)) return "";
+  const echoed = new Array<boolean>(words.length).fill(false);
+  for (let i = 0; i < words.length; i++) {
+    let best = 0;
+    for (let j = words.length; j >= i + 2; j--)
+      if (within(i, j)) {
+        best = j - i;
+        break;
+      }
+    for (let k = 0; k < best; k++) echoed[i + k] = true;
+    if (best) i += best - 1;
+  }
+  return words.filter((_, i) => !echoed[i]).join(" ");
+}
+
+export interface BargeInOptions {
+  /** Lowers the tutor to `level` (0 to 1) without stopping it. */
+  duck(level: number): void;
+  /** Brings the tutor back to full volume. */
+  restore(): void;
+  /** Confirmed: the learner is talking over the tutor; stop the tutor. */
+  stop(): void;
+  /** What the tutor has just said (the player's `spokenSoFar()`): echo of
+   * these words is not the learner. */
+  tutorText(): string;
+  now?: () => number;
+  timers?: LiveListenOptions["timers"];
+}
+
+export interface BargeIn {
+  /** Voice activity began (the mic's `onSpeechStart`). */
+  speechStart(): void;
+  /** Voice activity ended without being confirmed as an interruption. */
+  speechEnd(): void;
+  /** The text heard so far of this speech (`onPartial`). */
+  partial(text: string): void;
+  /** "idle", "ducked" or "stopped". */
+  phase(): "idle" | "ducked" | "stopped";
+  /** Forget everything (the tutor stopped or the class closed). */
+  reset(): void;
+}
+
+/**
+ * Duck, then confirm. After `BARGE_DUCK_AFTER_MS` of speech that is not echo
+ * the tutor is ducked to 20 %. It is stopped once the learner has said at
+ * least `BARGE_CONFIRM_WORDS` words that are not echo, or has spoken for
+ * `BARGE_CONFIRM_MS` (echo of the tutor's own words never counts). Otherwise
+ * the volume is restored when the speech ends or `BARGE_RESTORE_MS` after
+ * the duck, whichever is first.
+ */
+export function createBargeIn(options: BargeInOptions): BargeIn {
+  const now = options.now ?? (() => Date.now());
+  const timers = options.timers ?? {
+    set: (fn: () => void, ms: number) =>
+      globalThis.setTimeout(fn, ms) as unknown as number,
+    clear: (id: number) =>
+      globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>),
+  };
+  let phase: "idle" | "ducked" | "stopped" = "idle";
+  let speaking = false;
+  let startedAt = 0;
+  let residual = "";
+  let echoOnly = false;
+  let tick: number | undefined;
+  let giveUp: number | undefined;
+
+  const clear = () => {
+    if (tick !== undefined) timers.clear(tick);
+    if (giveUp !== undefined) timers.clear(giveUp);
+    tick = giveUp = undefined;
+  };
+  const restore = () => {
+    clear();
+    if (phase === "ducked") options.restore();
+    phase = "idle";
+  };
+  const confirmed = () =>
+    wordsOf(residual).length >= BARGE_CONFIRM_WORDS ||
+    (!echoOnly && speaking && now() - startedAt >= BARGE_CONFIRM_MS);
+  const check = () => {
+    tick = undefined;
+    if (!speaking || phase === "stopped") return;
+    const elapsed = now() - startedAt;
+    // Echo only: wait for the next partial to say otherwise.
+    if (phase === "idle" && elapsed >= BARGE_DUCK_AFTER_MS && echoOnly) return;
+    if (phase === "idle" && elapsed >= BARGE_DUCK_AFTER_MS) {
+      phase = "ducked";
+      options.duck(BARGE_DUCK_LEVEL);
+      giveUp = timers.set(() => {
+        giveUp = undefined;
+        if (phase === "ducked") restore();
+      }, BARGE_RESTORE_MS);
+    }
+    if (phase === "ducked" && confirmed()) {
+      clear();
+      phase = "stopped";
+      options.stop();
+      return;
+    }
+    schedule();
+  };
+  const schedule = () => {
+    if (tick !== undefined) timers.clear(tick);
+    const target =
+      phase === "idle"
+        ? BARGE_DUCK_AFTER_MS - (now() - startedAt)
+        : BARGE_CONFIRM_MS - (now() - startedAt);
+    if (phase === "ducked" && target <= 0) return;
+    tick = timers.set(check, Math.max(1, target));
+  };
+
+  return {
+    speechStart() {
+      if (speaking || phase === "stopped") return;
+      speaking = true;
+      startedAt = now();
+      residual = "";
+      echoOnly = false;
+      schedule();
+    },
+    speechEnd() {
+      speaking = false;
+      if (phase === "ducked") restore();
+      else if (phase === "stopped") phase = "idle";
+      clear();
+    },
+    partial(text) {
+      if (!speaking && phase !== "ducked") return;
+      residual = filterEcho(text, options.tutorText());
+      // Text that is all the tutor's own words: the mic hears the speaker.
+      echoOnly = text.trim() !== "" && residual === "";
+      if (phase === "idle" && speaking && !echoOnly && tick === undefined)
+        schedule();
+      if (phase === "ducked" && confirmed()) {
+        clear();
+        phase = "stopped";
+        options.stop();
+      } else if (phase === "ducked" && echoOnly) {
+        restore();
+      }
+    },
+    phase: () => phase,
+    reset() {
+      clear();
+      if (phase === "ducked") options.restore();
+      phase = "idle";
+      speaking = false;
+    },
+  };
 }

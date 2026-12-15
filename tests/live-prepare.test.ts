@@ -1234,3 +1234,131 @@ test("the row remembers that the learner asked for the rewrite, until the class 
   assert.equal(done.state, "ready");
   assert.equal("regenerate" in done, false);
 });
+
+// ---------------------------------------------------------------------------
+// A one-off lesson
+// ---------------------------------------------------------------------------
+
+const QUICK_TOPIC = {
+  track: "OO",
+  id: "q1abcdef",
+  name: "How spring water companies work",
+  depth: 1,
+  objectives: [],
+} as unknown as ClassroomTopic;
+const QUICK_KEY = "OO:q1abcdef";
+const QUICK = {
+  request: "How do spring water companies work?",
+  known: "Nothing yet",
+};
+
+test("classPlanPayload carries a one-off lesson's quick and an empty curriculum", () => {
+  const p = classPlanPayload(
+    QUICK_TOPIC,
+    undefined,
+    "r1",
+    "",
+    undefined,
+    {},
+    {},
+    undefined,
+    QUICK,
+  ) as J;
+  assert.deepEqual(p.quick, QUICK);
+  assert.equal(p.curriculum, "");
+  assert.deepEqual(p.topic.objectives, []);
+  const without = classPlanPayload(topic, undefined, "r2", "C", undefined) as J;
+  assert.equal("quick" in without, false);
+});
+
+test("a one-off lesson's plan with no objectives is accepted", () => {
+  const plan = acceptPlan(
+    { requestId: "r1", plan: planFixture() },
+    "r1",
+    QUICK_KEY,
+    [],
+  );
+  assert.ok(plan.points.length > 0);
+});
+
+test("preparing a one-off lesson sends quick, an empty curriculum and never reads the path topics", async () => {
+  const store = fakeStore();
+  let pathReads = 0;
+  const curriculumFor: string[] = [];
+  const { host, until } = fakeHost(store, {
+    curriculum: (track) => {
+      curriculumFor.push(track);
+      return track === "OO" ? "" : `CURRICULUM ${track}`;
+    },
+    pathTopics: () => {
+      pathReads++;
+      return [{ key: "PY:T02", name: "Lists" }];
+    },
+  });
+  const run = prepareLiveClass({
+    host,
+    topic: QUICK_TOPIC,
+    quick: QUICK,
+    newId: ids,
+  });
+  const call = await until(1);
+  assert.equal(call.operation, "class-plan");
+  assert.deepEqual(call.payload.quick, QUICK);
+  assert.equal(call.payload.curriculum, "");
+  assert.deepEqual(call.payload.topic.objectives, []);
+  assert.equal(pathReads, 0, "host.pathTopics is not read");
+  assert.equal(call.payload.pathTopics, undefined);
+  assert.deepEqual(store.rows.get(QUICK_KEY)?.quick, QUICK);
+  planReply(call);
+  const record = await run;
+  assert.equal(record.state, "ready");
+  assert.deepEqual(record.quick, QUICK);
+});
+
+test("a later preparation of the same one-off lesson reuses quick from the stored class", async () => {
+  const store = fakeStore(
+    ready(planFixture(), {
+      key: QUICK_KEY,
+      topic: QUICK_TOPIC,
+      quick: QUICK,
+    }),
+  );
+  const { host, until } = fakeHost(store);
+  const run = prepareLiveClass({
+    host,
+    topic: QUICK_TOPIC,
+    regenerate: true,
+    newId: ids,
+  });
+  const call = await until(1);
+  assert.deepEqual(call.payload.quick, QUICK);
+  planReply(call);
+  await run;
+});
+
+import { firstRepeatWalkthrough, walkthroughPlan } from "./class-plan-fixture";
+
+test("a walkthrough and a check's authoring fields survive prepare and the stored record's round trip", async () => {
+  const { host, until, store } = fakeHost();
+  const run = prepareLiveClass({ host, topic, newId: ids });
+  planReply(await until(1), walkthroughPlan());
+  const done = await run;
+  assert.equal(done.state, "ready");
+  const walk = (plan: J) =>
+    plan.exhibits.find((e: J) => e.id === "x2").walkthrough;
+  assert.deepEqual(walk(done.plan), firstRepeatWalkthrough());
+  const c4 = (done.plan as J).checks.find((c: J) => c.id === "c4");
+  assert.deepEqual(c4.answerParts, ["x2.L4"]);
+  assert.equal(c4.locateIsAnswer, true);
+  // What was saved reads back through the store's own validator, unchanged.
+  const saved = store.rows.get(KEY)!;
+  const again = storedPlan(JSON.parse(JSON.stringify(saved.plan)));
+  assert.deepEqual(again, saved.plan);
+  assert.deepEqual(walk(again), firstRepeatWalkthrough());
+  // A plan without one is stored without the field.
+  const plain = fakeHost();
+  const second = prepareLiveClass({ host: plain.host, topic, newId: ids });
+  planReply(await plain.until(1));
+  const bare = await second;
+  assert.ok((bare.plan as J).exhibits.every((e: J) => !("walkthrough" in e)));
+});

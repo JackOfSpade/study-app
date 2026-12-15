@@ -5,6 +5,7 @@
 import type { ClassroomDeck } from "../scripts/lib/classroom-schema.mjs";
 import type { CheatSheet } from "../scripts/lib/cheat-sheet-schema.mjs";
 import type { TrackId } from "./tracks";
+import type { QUICK_TRACK } from "./lesson-cards";
 
 /** How well the learner says they know a topic. */
 export type Rating = 0 | 1 | 2 | 3;
@@ -17,7 +18,7 @@ export const RATING_LABELS: Readonly<Record<Rating, string>> = {
 };
 
 export interface ClassroomTopic {
-  track: TrackId;
+  track: TrackId | typeof QUICK_TRACK;
   id: string;
   name: string;
   depth: number;

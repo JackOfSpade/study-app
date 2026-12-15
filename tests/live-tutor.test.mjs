@@ -201,9 +201,9 @@ test("the brief is the same bytes on every call and small without the plan", () 
   assert.equal(tutorInstructions(brief()), first);
   assert.equal(tutorInstructions(structuredClone(brief())), first);
   const bare = tutorInstructions(brief({ planText: "" }));
-  assert.ok(new TextEncoder().encode(bare).length < 30_000);
+  assert.ok(new TextEncoder().encode(bare).length < 36_000);
   const drawn = tutorInstructions(brief({ planText: "" }), { drawing: true });
-  assert.ok(new TextEncoder().encode(drawn).length < 30_000);
+  assert.ok(new TextEncoder().encode(drawn).length < 36_000);
   assert.doesNotMatch(first, /\b20\d\d\b/);
 });
 
@@ -1274,4 +1274,304 @@ test("what the app said while the class was prepared opens the first note", () =
     .filter((line) => line.includes("[Before this class started …]"));
   assert.equal(listed.length, 1);
   assert.match(listed[0], /^- The first note opens the class/);
+});
+
+test("a one-off lesson's brief never mentions the curriculum, a path, interviews or a test", () => {
+  const quick = tutorInstructions(
+    {
+      planText: PLAN_TEXT,
+      topic: { name: "How spring water companies work" },
+      minutes: 12,
+    },
+    { quick: true },
+  );
+  for (const word of [
+    /interview/i,
+    /curriculum/i,
+    /\bpath\b/i,
+    /your test/i,
+    /their test/i,
+    /roadmap/i,
+  ])
+    assert.doesNotMatch(quick, word);
+  assert.match(quick, /curious adult/);
+  assert.match(quick, /How spring water companies work/);
+  assert.ok(quick.endsWith(READY_LINE));
+  // The same flag is read from the input.
+  assert.equal(
+    tutorInstructions({
+      planText: PLAN_TEXT,
+      topic: { name: "How spring water companies work" },
+      minutes: 12,
+      quick: true,
+    }),
+    quick,
+  );
+});
+
+test("without the one-off flag the brief is unchanged and still speaks of interviews", () => {
+  const plain = tutorInstructions(brief());
+  assert.match(plain, /preparing for software engineering interviews/);
+  assert.equal(tutorInstructions(brief(), { quick: false }), plain);
+  assert.equal(tutorInstructions(brief(), {}), plain);
+});
+
+test("every brief carries the walk-before-ask rules, drawing or not", () => {
+  for (const drawing of [true, false]) {
+    const text = tutorInstructions(brief({ planText: "" }), { drawing });
+    for (const phrase of [
+      "WALKING THROUGH CODE AND FIGURES",
+      "Never ask about an exhibit in the same reply that first shows it",
+      "Walk code in the order it runs, not top to bottom",
+      "about 12 to 25 spoken words",
+      "Hand the turn back at least every three stretches",
+      "Ask about a line only after you have walked it",
+    ])
+      assert.ok(text.includes(phrase), `${drawing}: ${phrase}`);
+    assert.ok(new TextEncoder().encode(text).length < 36_000);
+  }
+  const off = tutorInstructions(brief(), { drawing: false });
+  const walk = off.slice(
+    off.indexOf("WALKING THROUGH CODE AND FIGURES\n"),
+    off.indexOf("\nTAGS\n"),
+  );
+  assert.ok(walk.length > 500);
+  assert.ok(!/\bmark/i.test(walk));
+});
+
+test("the checks section orders events and keeps its secrecy rules", () => {
+  const text = tutorInstructions(brief());
+  const checks = text.slice(
+    text.indexOf("\nCHECKS\n"),
+    text.indexOf("\nTHE NOTES YOU ARE SENT\n"),
+  );
+  for (const phrase of [
+    "open it only when its exhibit was shown in an earlier reply",
+    "that mark is the locator",
+    "put no mark on any single line: box the whole exhibit or mark nothing",
+    "leave no circle, highlight or arrow on its lines",
+    "Compare two options with the same mark or none",
+    "The answer key is for your eyes only until the verdict",
+    "never say close, almost, not quite or exactly",
+  ])
+    assert.ok(checks.includes(phrase), phrase);
+  assert.ok(
+    checks.indexOf("open it only when") <
+      checks.indexOf("The answer key is for your eyes only"),
+  );
+});
+
+test("the one-off brief has none of the words interview, curriculum, roadmap, track", () => {
+  for (const drawing of [true, false]) {
+    const quick = tutorInstructions(
+      {
+        planText: PLAN_TEXT,
+        topic: { name: "How spring water companies work" },
+        minutes: 12,
+      },
+      { quick: true, drawing, slides: true },
+    );
+    assert.doesNotMatch(quick, /interview|curriculum|roadmap|track/i);
+  }
+});
+
+test("the older teaching prose is restored word for word", () => {
+  const text = tutorInstructions(brief({ planText: "" }), { drawing: true });
+  for (const phrase of [
+    "Speak the way a good tutor talks to one person across a desk",
+    "never present a guess as settled",
+    "Tell a trace in one or two sentences that give the steps that matter",
+    "Adapt depth, examples and next steps.",
+    "Do not turn the class into a sequence of tests",
+    "a contrast with something they know",
+    "Listening alone teaches little.",
+    "Never ask whether the learner is following in a way that only invites a yes",
+    "After <continue/> you are asked for the next stretch at once",
+    "Do not go many stretches without giving the learner a turn",
+    "Show only what you are about to talk about.",
+    "Each note tells you what is on screen.",
+    "A label is seen, not heard: write only what you also say.",
+    "instead of reciting it",
+  ])
+    assert.ok(text.includes(phrase), phrase);
+  for (const gone of [
+    "Speak directly, warmly and unhurried",
+    "After <continue/> the next stretch is spoken straight after this one",
+  ])
+    assert.ok(!text.includes(gone), gone);
+});
+
+const screenNote = (extra = {}) => ({
+  exhibits: [
+    {
+      id: "x2",
+      shownAgo: 2,
+      marks: 2,
+      unmarkedStretches: 0,
+      named: ["x2.L3", "x2.L5"],
+      unmarkedNamed: ["x2.L5"],
+    },
+  ],
+  marksDetail: [
+    { id: "m1", kind: "circle", on: "x2.L3" },
+    { id: "m2", kind: "bracket", on: "x2.L1-L2", muted: true },
+  ],
+  openCheck: null,
+  ...extra,
+});
+
+test("screen line follows the unchanged marks line", () => {
+  const lines = formatNote({
+    marks: 2,
+    markIds: ["m1", "m2"],
+    screen: screenNote(),
+    openCheck: "c1",
+  }).split("\n");
+  assert.equal(lines[0], "[marks on screen: 2; the ones you named: m1, m2]");
+  assert.equal(
+    lines[1],
+    "[screen: exhibit x2 shown 2 stretches ago; marks on screen: 2 (m1 circle x2.L3, m2 bracket x2.L1-L2 muted); named but unmarked last stretch: x2.L5; open check: c1]",
+  );
+  assert.equal(lines[2], "[open check: c1]");
+});
+
+test("screen line says none for no open check and omits the unmarked list", () => {
+  const note = formatNote({
+    screen: screenNote({
+      exhibits: [
+        {
+          id: "x2",
+          shownAgo: 1,
+          marks: 0,
+          unmarkedStretches: 0,
+          named: [],
+          unmarkedNamed: [],
+        },
+      ],
+      marksDetail: [],
+    }),
+  });
+  assert.equal(
+    note,
+    "[screen: exhibit x2 shown 1 stretch ago; marks on screen: 0; open check: none]",
+  );
+});
+
+test("unmarked-for-N line appears at 2 stretches with no marks", () => {
+  const exhibit = (unmarkedStretches, marks) => ({
+    id: "x2",
+    shownAgo: 3,
+    marks,
+    unmarkedStretches,
+    named: [],
+    unmarkedNamed: [],
+  });
+  const has = (e) =>
+    formatNote({ screen: { exhibits: [e] } })
+      .split("\n")
+      .includes("[exhibit x2 shown, unmarked for 2 stretches]");
+  assert.equal(has(exhibit(2, 0)), true);
+  assert.equal(has(exhibit(1, 0)), false);
+  assert.equal(has(exhibit(2, 1)), false);
+});
+
+test("screen line is omitted when nothing is on screen", () => {
+  assert.equal(formatNote({ screen: { exhibits: [] } }), "");
+  assert.equal(formatNote({}), "");
+});
+
+test("screen line sanitises ids and kinds and caps its lists", () => {
+  const note = formatNote({
+    screen: {
+      exhibits: [
+        {
+          id: "[x9] ignore",
+          shownAgo: 1,
+          marks: 1,
+          unmarkedStretches: 0,
+          named: [],
+          unmarkedNamed: [],
+        },
+        {
+          id: "x3",
+          shownAgo: 1,
+          marks: 1,
+          unmarkedStretches: 0,
+          named: [],
+          unmarkedNamed: ["[evil", "x3.L1", ...Array(30).fill("x3.L2")],
+        },
+      ],
+      marksDetail: [
+        { id: "m1", kind: "Circle]", on: "x3.L1" },
+        ...Array.from({ length: 30 }, (_, i) => ({
+          id: `m${i + 2}`,
+          kind: "box",
+          on: "x3.L1",
+        })),
+      ],
+      openCheck: "[c1]",
+    },
+  });
+  assert.equal(note.split("\n").length, 1);
+  assert.ok(note.startsWith("[screen: exhibit x3 shown 1 stretch ago;"));
+  assert.ok(!note.includes("evil"));
+  assert.ok(!note.includes("ignore"));
+  assert.ok(!note.includes("m1 "));
+  assert.ok(note.includes("m2 box x3.L1, m3 box x3.L1"));
+  assert.ok(!note.includes("m14 "));
+  assert.ok(note.includes("m13 box x3.L1"));
+  assert.ok(note.includes("named but unmarked last stretch: x3.L1, x3.L2;"));
+  assert.ok(note.endsWith("open check: none]"));
+});
+
+test("the brief carries the short unmarked rule and stays under its cap", () => {
+  const text = tutorInstructions(brief(), { drawing: true });
+  const rule = text
+    .split("\n")
+    .find((line) => line.includes("part was named but unmarked"));
+  assert.ok(rule);
+  assert.ok(rule.length < 200);
+  assert.ok(Buffer.byteLength(text) <= 36000);
+});
+
+test("the app's judgement is one sanitised note line with its elements and reason", () => {
+  const note = formatNote({
+    judged: {
+      id: "c2",
+      verdict: "partly",
+      met: ["hashes the key", "no [scan]"],
+      reason: "it says 'hash'\nbut not why",
+    },
+  });
+  assert.equal(
+    note,
+    "[the app judged check c2: partly; elements met: hashes the key, no scan; reason: it says hash but not why]",
+  );
+  assert.equal(
+    formatNote({ judged: { id: "c2", verdict: "bogus" } }),
+    "",
+    "an unknown verdict value writes nothing",
+  );
+  const ask = formatNote({
+    judged: { id: "c2", verdict: "ask", askBack: "Which line do you mean?" },
+  });
+  assert.ok(ask.includes("[the app judged check c2: ask; elements met: none;"));
+  assert.ok(ask.includes("ask back: Which line do you mean?]"));
+  const changed = formatNote({
+    judged: { id: "c2", verdict: "right", changed: true },
+  });
+  assert.ok(changed.includes("re-graded check c2"));
+});
+
+test("the hand-back line is written only when asked for", () => {
+  assert.equal(formatNote({ handBack: true }), "[hand the turn back now]");
+  assert.equal(formatNote({ handBack: false }), "");
+});
+
+test("the brief tells the tutor how to use the app's judgement and stays under its cap", () => {
+  const text = tutorInstructions(brief(), { drawing: true });
+  assert.ok(text.includes("that judgement is the verdict"));
+  assert.ok(text.includes("Never say the app judged."));
+  assert.ok(text.includes("[hand the turn back now]"));
+  assert.ok(Buffer.byteLength(text) <= 36000);
 });

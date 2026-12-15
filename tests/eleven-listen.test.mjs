@@ -607,3 +607,62 @@ test("stats hold counts and times, never text", async () => {
     assert.ok(value === null || typeof value === "number");
   assert.equal(stats.audioSeconds, 2);
 });
+
+// ---- whole-session keep-alive, keyterms ---------------------------------
+
+import {
+  KEYTERM_LIMITS,
+  buildKeyterms,
+} from "../scripts/lib/eleven-listen.mjs";
+
+test("a socket is fed audio or silence at least every few seconds for a whole session", async () => {
+  const { open, sockets, timers } = setup();
+  const listener = await open();
+  assert.ok(LISTEN_DEFAULTS.keepAliveMs <= 5_000);
+  // Ten quiet minutes: a silence frame every keep-alive interval.
+  const beats = (10 * 60_000) / LISTEN_DEFAULTS.keepAliveMs;
+  for (let i = 0; i < beats; i++)
+    assert.equal(timers.fire(LISTEN_DEFAULTS.keepAliveMs), 1, `beat ${i}`);
+  assert.equal(sockets[0].sent.length, beats);
+  // Audio in the middle restarts the wait; silence resumes after it.
+  listener.audio(1, pcm(1));
+  assert.equal(timers.fire(LISTEN_DEFAULTS.keepAliveMs), 1);
+  assert.equal(sockets[0].sent.length, beats + 2);
+});
+
+test("buildKeyterms respects 100 terms, 1,000 characters and dedupes", () => {
+  const many = Array.from({ length: 300 }, (_, i) => `term${i}`);
+  assert.equal(buildKeyterms({ terms: many }).length, 50);
+  assert.equal(buildKeyterms({ terms: many, max: 500 }).length, 100);
+  const long = Array.from({ length: 100 }, (_, i) => `${"x".repeat(40)}${i}`);
+  const kept = buildKeyterms({ terms: long, max: 100 });
+  assert.ok(kept.join("").length <= KEYTERM_LIMITS.maxChars);
+  assert.ok(kept.length < 100 && kept.length > 0);
+  assert.deepEqual(
+    buildKeyterms({
+      title: "Using get_item",
+      text: "Call get_item then HashMap and dict.items. get_item again.",
+      terms: ["Big O", "big o"],
+    }),
+    ["Big O", "get_item", "HashMap", "dict.items"],
+  );
+  assert.deepEqual(buildKeyterms({ terms: [42, "", "a b c d e f"] }), []);
+});
+
+test("updateKeyterms is sent when open and again on a reopened socket", async () => {
+  const { open, sockets } = setup();
+  const listener = await open();
+  assert.deepEqual(listener.updateKeyterms(["asyncio", "GIL"]), [
+    "asyncio",
+    "GIL",
+  ]);
+  assert.deepEqual(sockets[0].sent[0], {
+    message_type: "update_keyterms",
+    keyterms: ["asyncio", "GIL"],
+  });
+  sockets[0].emit("close", { code: 1006 });
+  listener.audio(1, pcm(1));
+  await until(() => sockets.length === 2, "the new socket");
+  sockets[1].started();
+  assert.equal(sockets[1].sent[0].message_type, "update_keyterms");
+});

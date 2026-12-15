@@ -305,3 +305,12 @@ export async function pictureRequest(
     throw Error("The photo search gave an unusable reply");
   return data.picture;
 }
+
+/** The `check-verdict` call (src/live-verdict.ts): the raw reply, which the
+ * caller normalizes. A failed call throws; the caller falls back. */
+export function verdictRequest(
+  payload: unknown,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  return bridgeRequest("check-verdict", payload, { signal });
+}

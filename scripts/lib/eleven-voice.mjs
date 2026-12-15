@@ -2,6 +2,7 @@ import { execFile as nodeExecFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { userInfo } from "node:os";
 import { isRecord } from "./is-record.mjs";
+import { normaliseForSpeech } from "./tts-normalise.mjs";
 import { drawVoice, isVoiceId, listBuiltInVoices } from "./voice-library.mjs";
 
 export const KEYCHAIN_SERVICE = "infinite-canvas-elevenlabs-api-key";
@@ -190,6 +191,110 @@ function mapAlignment(body) {
   return { chars: [...chars], starts: [...starts], ends: [...ends] };
 }
 
+/** A text-to-speech socket closes after this many seconds without a message
+ * (the service's default is 20; the maximum it accepts is 180). */
+export const TTS_INACTIVITY_TIMEOUT_S = 180;
+/** Without `inactivity_timeout`, one space is sent before 20 s of idleness. */
+export const TTS_KEEPALIVE_MS = 15_000;
+/** The keep-alive message of a text-to-speech socket: a single space. */
+export const TTS_KEEPALIVE_MESSAGE = JSON.stringify({ text: " " });
+/** The query that asks for the long inactivity timeout. */
+export const ttsSocketQuery = () =>
+  `inactivity_timeout=${TTS_INACTIVITY_TIMEOUT_S}`;
+
+const pick = (record, camel, snake) =>
+  record[camel] !== undefined ? record[camel] : record[snake];
+
+/**
+ * One streamed alignment chunk, either spelling of its fields
+ * (`charStartTimesMs`/`char_start_times_ms`, `charDurationsMs`/
+ * `char_durations_ms`, `isFinal`/`is_final`). Times are milliseconds from the
+ * start of that chunk. Undefined when the chunk has no usable alignment.
+ */
+export function readAlignmentChunk(raw) {
+  if (!isRecord(raw)) return undefined;
+  const source = isRecord(raw.alignment)
+    ? raw.alignment
+    : isRecord(raw.normalizedAlignment)
+      ? raw.normalizedAlignment
+      : isRecord(raw.normalized_alignment)
+        ? raw.normalized_alignment
+        : raw;
+  const chars = source.chars ?? source.characters;
+  const starts = pick(source, "charStartTimesMs", "char_start_times_ms");
+  const durations = pick(source, "charDurationsMs", "char_durations_ms");
+  const isFinal = pick(raw, "isFinal", "is_final") === true;
+  if (
+    !Array.isArray(chars) ||
+    !chars.every((c) => typeof c === "string") ||
+    !numbers(starts) ||
+    !numbers(durations) ||
+    chars.length !== starts.length ||
+    chars.length !== durations.length
+  )
+    return isFinal
+      ? { chars: [], startsMs: [], durationsMs: [], isFinal }
+      : undefined;
+  return {
+    chars: [...chars],
+    startsMs: [...starts],
+    durationsMs: [...durations],
+    isFinal,
+  };
+}
+
+/**
+ * Joins streamed chunks into one alignment in seconds. Each chunk's times
+ * restart at zero, so a running offset (the end of everything before it) is
+ * added to every chunk's character start times.
+ */
+export function createAlignmentAccumulator() {
+  const out = { chars: [], starts: [], ends: [] };
+  let offsetMs = 0;
+  let done = false;
+  return {
+    add(raw) {
+      const chunk = readAlignmentChunk(raw);
+      if (!chunk) return false;
+      let end = offsetMs;
+      chunk.chars.forEach((char, i) => {
+        const start = offsetMs + chunk.startsMs[i];
+        const finish = start + chunk.durationsMs[i];
+        out.chars.push(char);
+        out.starts.push(start / 1000);
+        out.ends.push(finish / 1000);
+        end = Math.max(end, finish);
+      });
+      offsetMs = end;
+      if (chunk.isFinal) done = true;
+      return true;
+    },
+    /** The running offset: where the next chunk's time zero falls (ms). */
+    get offsetMs() {
+      return offsetMs;
+    },
+    get done() {
+      return done;
+    },
+    alignment: () => ({
+      chars: [...out.chars],
+      starts: [...out.starts],
+      ends: [...out.ends],
+    }),
+  };
+}
+
+/** How many characters of an alignment (seconds) were spoken by `seconds`:
+ * the cut for context truncated at a barge-in, using the offset times. */
+export function charsSpokenBy(alignment, seconds) {
+  let count = 0;
+  for (let i = 0; i < alignment.chars.length; i++) {
+    if (alignment.ends[i] <= seconds) count = i + 1;
+    else break;
+  }
+  return count;
+}
+
 function narrates(voice) {
   const use = isRecord(voice.labels) ? voice.labels.use_case : undefined;
   return (
@@ -359,7 +464,10 @@ export function createElevenVoice({
     },
 
     async speak(text, { signal, voiceId: wanted } = {}) {
-      const spoken = typeof text === "string" ? text.trim() : "";
+      // No raw code characters reach the voice.
+      const spoken = normaliseForSpeech(
+        typeof text === "string" ? text.trim() : "",
+      );
       if (!spoken || spoken.length > MAX_TEXT)
         throw new VoiceError(
           "bad-input",

@@ -867,3 +867,235 @@ test("the wire: event lines in the other accepted spellings", () => {
   assert.deepEqual(LISTEN_WIRE.event({ closed: true }), { type: "closed" });
   assert.equal(LISTEN_WIRE.event({ beat: 1 }), undefined);
 });
+
+// ---- turn joining, barge-in, echo, keyterms ------------------------------
+
+import {
+  BARGE_DUCK_LEVEL,
+  TURN_SILENCE_REASONING_MS,
+  TURN_SILENCE_SHORT_MS,
+  createBargeIn,
+  createTurnJoiner,
+  filterEcho,
+  looksCutOff,
+} from "../src/live-listen";
+
+/** A clock and timers the test moves; timers fire in time order. */
+function clockwork() {
+  let t = 0;
+  let id = 0;
+  const pending = new Map<number, { at: number; fn: () => void }>();
+  return {
+    now: () => t,
+    timers: {
+      set(fn: () => void, ms: number) {
+        pending.set(++id, { at: t + ms, fn });
+        return id;
+      },
+      clear(n: number) {
+        pending.delete(n);
+      },
+    },
+    advance(ms: number) {
+      const end = t + ms;
+      for (;;) {
+        const next = [...pending.entries()]
+          .filter(([, v]) => v.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        pending.delete(next[0]);
+        t = Math.max(t, next[1].at);
+        next[1].fn();
+      }
+      t = end;
+    },
+  };
+}
+
+test("committed segments join into one turn after the silence threshold", () => {
+  const c = clockwork();
+  const turns: string[] = [];
+  const joiner = createTurnJoiner({
+    onTurn: (text) => turns.push(text),
+    timers: c.timers,
+  });
+  assert.equal(joiner.silenceMs(), TURN_SILENCE_SHORT_MS);
+  joiner.addSegment("It uses a hash map.");
+  c.advance(1_000);
+  joiner.speechStarted();
+  c.advance(5_000);
+  assert.deepEqual(turns, [], "speech in progress never ends the turn");
+  joiner.addSegment("So lookups are constant time.");
+  c.advance(1_499);
+  assert.deepEqual(turns, []);
+  c.advance(1);
+  assert.deepEqual(turns, [
+    "It uses a hash map. So lookups are constant time.",
+  ]);
+});
+
+test("the controller picks 1.5 s or 3.0 s per check", () => {
+  const c = clockwork();
+  const turns: string[] = [];
+  const joiner = createTurnJoiner({
+    onTurn: (text) => turns.push(text),
+    timers: c.timers,
+  });
+  joiner.setSilenceMs(TURN_SILENCE_REASONING_MS);
+  assert.equal(joiner.silenceMs(), 3_000);
+  joiner.addSegment("Because the list is sorted.");
+  c.advance(2_999);
+  assert.deepEqual(turns, []);
+  c.advance(1);
+  assert.deepEqual(turns, ["Because the list is sorted."]);
+  // Back to a short answer: a waiting turn is re-timed from now.
+  joiner.setSilenceMs(TURN_SILENCE_SHORT_MS);
+  joiner.addSegment("Yes.");
+  c.advance(1_500);
+  assert.deepEqual(turns, ["Because the list is sorted.", "Yes."]);
+});
+
+test("a commit that looks cut off is not handed on alone", () => {
+  assert.equal(looksCutOff("I would use a"), true);
+  assert.equal(looksCutOff("Well, because"), true);
+  assert.equal(looksCutOff("It is constant time."), false);
+  const c = clockwork();
+  const turns: string[] = [];
+  const joiner = createTurnJoiner({
+    onTurn: (text) => turns.push(text),
+    timers: c.timers,
+  });
+  joiner.addSegment("I would use a");
+  c.advance(1_500);
+  assert.deepEqual(turns, [], "one more wait for a cut-off segment");
+  joiner.addSegment("heap because it is faster.");
+  c.advance(1_500);
+  assert.deepEqual(turns, ["I would use a heap because it is faster."]);
+  joiner.addSegment("and");
+  c.advance(3_000);
+  assert.deepEqual(turns.length, 2, "the extra wait happens only once");
+});
+
+test("echo of the tutor's own words is filtered", () => {
+  const tutor = "A dictionary maps keys to values in constant time.";
+  assert.equal(filterEcho("maps keys to values", tutor), "");
+  assert.equal(filterEcho("Maps keys, to values!", tutor), "");
+  assert.equal(filterEcho("wait maps keys to values why", tutor), "wait why");
+  assert.equal(filterEcho("no that is wrong", tutor), "no that is wrong");
+  assert.equal(
+    filterEcho("keys", tutor),
+    "",
+    "the whole text is in the speech",
+  );
+  assert.equal(filterEcho("stop", tutor), "stop");
+});
+
+function barge(tutorText = "A dictionary maps keys to values.") {
+  const c = clockwork();
+  const log: string[] = [];
+  const b = createBargeIn({
+    duck: (level) => log.push(`duck ${level}`),
+    restore: () => log.push("restore"),
+    stop: () => log.push("stop"),
+    tutorText: () => tutorText,
+    now: c.now,
+    timers: c.timers,
+  });
+  return { c, log, b };
+}
+
+test("barge-in ducks after 300 ms, then stops on 2 confirmed words", () => {
+  const { c, log, b } = barge();
+  b.speechStart();
+  c.advance(299);
+  assert.deepEqual(log, []);
+  c.advance(1);
+  assert.deepEqual(log, [`duck ${BARGE_DUCK_LEVEL}`]);
+  assert.equal(BARGE_DUCK_LEVEL, 0.2);
+  b.partial("wait");
+  assert.deepEqual(log, [`duck 0.2`]);
+  b.partial("wait why");
+  assert.deepEqual(log, ["duck 0.2", "stop"]);
+  assert.equal(b.phase(), "stopped");
+});
+
+test("barge-in stops after 0.8 s of speech with no recognised words", () => {
+  const { c, log, b } = barge();
+  b.speechStart();
+  c.advance(799);
+  assert.deepEqual(log, ["duck 0.2"]);
+  c.advance(1);
+  assert.deepEqual(log, ["duck 0.2", "stop"]);
+});
+
+test("a cough restores the volume within 1.5 s and never stops the tutor", () => {
+  const { c, log, b } = barge();
+  b.speechStart();
+  c.advance(400);
+  b.speechEnd();
+  assert.deepEqual(log, ["duck 0.2", "restore"]);
+  assert.equal(b.phase(), "idle");
+  // Speech that goes quiet unconfirmed is restored by the 1.5 s limit too.
+  const second = barge();
+  second.b.speechStart();
+  second.c.advance(300);
+  second.b.partial("hm");
+  second.c.advance(1_500);
+  assert.deepEqual(
+    second.log,
+    ["duck 0.2", "stop"],
+    "0.8 s of speech confirms",
+  );
+});
+
+test("echo of the tutor neither ducks nor stops it", () => {
+  const { c, log, b } = barge();
+  b.speechStart();
+  b.partial("a dictionary maps keys");
+  c.advance(2_000);
+  assert.deepEqual(log, []);
+  b.speechEnd();
+  assert.equal(b.phase(), "idle");
+  // Echo seen after the duck restores it and cannot confirm a stop.
+  const late = barge();
+  late.b.speechStart();
+  late.c.advance(300);
+  late.b.partial("maps keys to values");
+  assert.deepEqual(late.log, ["duck 0.2", "restore"]);
+  late.c.advance(3_000);
+  assert.deepEqual(late.log, ["duck 0.2", "restore"]);
+});
+
+test("keyterms are posted when the session opens and on a later setKeyterms", async () => {
+  const posted: string[][] = [];
+  const transport: ListenTransport = {
+    open: async () => ({ sessionId: "s1" }),
+    events: () => new Promise<void>(() => {}),
+    audio: async () => {},
+    commit: async () => {},
+    discard: async () => {},
+    close: async () => {},
+    keyterms: async (_id, terms) => {
+      posted.push([...terms]);
+    },
+  };
+  const listen = createLiveListen({
+    classId: "c",
+    requestId: "r",
+    transcribe: async () => "",
+    transport,
+    hidden: () => false,
+  });
+  listen.setKeyterms?.(["asyncio", " ", "GIL"]);
+  await listen.open();
+  await settle();
+  assert.deepEqual(posted, [["asyncio", "GIL"]]);
+  listen.setKeyterms?.(["heapq"]);
+  await settle();
+  assert.deepEqual(posted, [["asyncio", "GIL"], ["heapq"]]);
+  listen.close();
+  assert.deepEqual(LISTEN_WIRE.keytermsBody("s", ["a"]), {
+    sessionId: "s",
+    keyterms: ["a"],
+  });
+});

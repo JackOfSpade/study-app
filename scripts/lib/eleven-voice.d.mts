@@ -72,3 +72,28 @@ export function createElevenVoice(options?: {
   /** Speak one discarded "Hi." in a newly drawn voice; on unless false. */
   warmUp?: boolean;
 }): ElevenVoice;
+
+export const TTS_INACTIVITY_TIMEOUT_S: 180;
+export const TTS_KEEPALIVE_MS: 15000;
+/** JSON of the single-space keep-alive message of a TTS socket. */
+export const TTS_KEEPALIVE_MESSAGE: string;
+export function ttsSocketQuery(): string;
+
+export interface AlignmentChunk {
+  chars: string[];
+  startsMs: number[];
+  durationsMs: number[];
+  isFinal: boolean;
+}
+/** One streamed chunk, camelCase or snake_case fields. */
+export function readAlignmentChunk(raw: unknown): AlignmentChunk | undefined;
+export function createAlignmentAccumulator(): {
+  add(raw: unknown): boolean;
+  readonly offsetMs: number;
+  readonly done: boolean;
+  alignment(): { chars: string[]; starts: number[]; ends: number[] };
+};
+export function charsSpokenBy(
+  alignment: { chars: string[]; ends: number[] },
+  seconds: number,
+): number;

@@ -50,6 +50,12 @@ import {
 } from "../scripts/lib/class-plan-schema.mjs";
 import { isRecord } from "./records";
 import { ALL_TRACKS } from "./tracks";
+import {
+  QUICK_LIMITS,
+  QUICK_TRACK,
+  isQuickTopicKey,
+  type LessonCard,
+} from "./lesson-cards";
 
 export const CLASSROOM_DB = "study-classroom";
 export const CLASSROOM_DB_VERSION = 7;
@@ -72,7 +78,7 @@ const VERDICTS: readonly CheckVerdict[] = [
   "not-yet",
   "skipped",
 ];
-const TRACKS: readonly string[] = ALL_TRACKS;
+const TRACKS: readonly string[] = [...ALL_TRACKS, QUICK_TRACK];
 
 const str = (v: unknown, max: number, min = 0): v is string =>
   typeof v === "string" && v.length >= min && v.length <= max;
@@ -661,7 +667,16 @@ export function validLiveRecord(
     regenerate,
     made,
     elapsedMs,
+    quick,
   } = value;
+  // Optional; a malformed one drops the row like any other bad field.
+  if (
+    quick !== undefined &&
+    (!isRecord(quick) ||
+      !str(quick.request, QUICK_LIMITS.request) ||
+      !str(quick.known, QUICK_LIMITS.known))
+  )
+    return undefined;
   if (
     !str(key, LIMITS.key, 1) ||
     !str(title, LIVE_LIMITS.title) ||
@@ -761,6 +776,14 @@ export function validLiveRecord(
     ...(cleanHand ? { hand: cleanHand } : {}),
     // Kept only when exactly true; anything else is dropped, not the row.
     ...(reteach === true ? { reteach: true } : {}),
+    ...(quick !== undefined
+      ? {
+          quick: {
+            request: (quick as { request: string }).request,
+            known: (quick as { known: string }).known,
+          },
+        }
+      : {}),
     ...(state === "preparing" && regenerate === true
       ? { regenerate: true }
       : {}),
@@ -774,6 +797,12 @@ export function validLiveRecord(
     ...(cleanReplaces ? { replaces: cleanReplaces } : {}),
   };
 }
+
+const LESSON_TRACK_NAMES: Readonly<Record<string, string>> = {
+  PY: "Python",
+  TS: "TypeScript",
+  PE: "Product engineering",
+};
 
 /** What a checkpoint may change (`LiveClassPatch`). */
 const PATCHABLE: ReadonlySet<string> = new Set<keyof LiveClassPatch>([
@@ -1307,6 +1336,53 @@ export function createClassroomStore(
           });
       }
       return out;
+    },
+    /** One card per sound lecture row for the home, newest activity first. */
+    async listLessonCards(): Promise<LessonCard[]> {
+      const rows = await allRows(SESSIONS);
+      const items: { record: LiveClassRecord; n: number }[] = [];
+      const perTopic = new Map<string, number>();
+      for (const row of rows) {
+        const stored = validLiveRecord(row, options.validatePlan);
+        if (!stored) continue;
+        const topicKey = lectureOfKey(stored.key).topicKey;
+        perTopic.set(topicKey, (perTopic.get(topicKey) ?? 0) + 1);
+        const record = usableLiveClass(stored);
+        if (!record || record.state === "failed") continue;
+        items.push({ record, n: lectureOfKey(stored.key).n });
+      }
+      const cards: LessonCard[] = [];
+      for (const { record, n } of items) {
+        const topicKey = lectureOfKey(record.key).topicKey;
+        const quick = isQuickTopicKey(topicKey);
+        const last = record.log[record.log.length - 1];
+        const ms = record.elapsedMs ?? last?.t ?? 0;
+        const status: LessonCard["status"] =
+          record.state === "preparing"
+            ? "preparing"
+            : record.state === "finished" || record.finishedAt !== undefined
+              ? "finished"
+              : record.startedAt !== undefined
+                ? "paused"
+                : "ready";
+        const trackName = LESSON_TRACK_NAMES[record.topic.track];
+        cards.push({
+          key: record.key,
+          topicKey,
+          kind: quick ? "quick" : "curriculum",
+          title: record.title || record.topic.name,
+          ...(!quick && trackName ? { trackName } : {}),
+          status,
+          covered: record.covered.length,
+          points: record.plan?.points.length ?? 0,
+          ...(record.startedAt !== undefined
+            ? { minutesIn: Math.round(ms / 60000) }
+            : {}),
+          ...((perTopic.get(topicKey) ?? 0) > 1 ? { lecture: n } : {}),
+          at: record.finishedAt ?? record.startedAt ?? record.createdAt,
+        });
+      }
+      return cards.sort((a, z) => (a.at < z.at ? 1 : a.at > z.at ? -1 : 0));
     },
     /**
      * A checkpoint: adds entries to a class's log and, with `patch`, updates

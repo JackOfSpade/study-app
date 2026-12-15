@@ -162,6 +162,14 @@ export const CALL_FILES = Object.freeze({
     "scripts/lib/cheat-sheet-schema.mjs",
     "src/cheat-sheet.ts",
   ],
+  // The separate verdict step: the reply's normalizer, the client that
+  // builds the request and judges with one retry, and the bridge wrapper.
+  "check-verdict": [
+    ...BASE,
+    "scripts/lib/verdict-schema.mjs",
+    "src/live-verdict.ts",
+    "src/bridge-client.ts",
+  ],
   "plan-path": [
     ...BASE,
     "scripts/lib/path-plan.mjs",
@@ -182,6 +190,8 @@ export const HOST_ONLY = Object.freeze({
     "SHA-256 helper for runners, serving and the curriculum import",
   "scripts/lib/eleven-listen.mjs":
     "streams the learner's speech to ElevenLabs' realtime recognition for a class (scripts/listen-route.mjs); no model prompt",
+  "scripts/lib/tts-normalise.mjs":
+    "turns code symbols into spoken words before text-to-speech (live-player); no model prompt",
   "scripts/lib/eleven-voice.mjs":
     "text-to-speech route for the classroom voice; no model prompt",
   "scripts/lib/live-tutor.mjs":

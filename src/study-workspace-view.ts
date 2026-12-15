@@ -8,6 +8,7 @@ import {
   type LectureDue,
   type PlanStatus,
 } from "./learning-home";
+import type { LessonCard, LessonHome } from "./lesson-cards";
 import type { StudyRecord, Roadmap } from "./model";
 import {
   workspaceAssessment,
@@ -41,6 +42,8 @@ interface WorkspaceViewHost {
   planStatus?(): PlanStatus;
   /** The current topic's class still to take ("Next: … · class N"). */
   lectureDue?(): LectureDue | undefined;
+  /** The lessons the home lists and the "Learn something new" form starts. */
+  lessons?: LessonHome;
 }
 
 /** Study-only presentation and disclosure state; learning mutations stay in the model. */
@@ -80,6 +83,78 @@ export function createStudyWorkspaceView(
     );
   }
   let homeView: HomeView = "home";
+  // The lessons list and the new-lesson form live here, not in the DOM, so a
+  // rewrite of the home never loses what the learner typed.
+  let cards: LessonCard[] = [];
+  let cardsJson = "[]";
+  let loading = false;
+  let reload = false;
+  const draft = { request: "", known: "" };
+  let quickBusy = false;
+  let quickMessage = "";
+  let discarding: string | undefined;
+  function loadCards() {
+    const lessons = host?.lessons;
+    if (!lessons) return;
+    if (loading) {
+      reload = true;
+      return;
+    }
+    loading = true;
+    const done = () => {
+      loading = false;
+      if (reload) {
+        reload = false;
+        loadCards();
+      }
+    };
+    lessons.list().then((list) => {
+      const json = JSON.stringify(list);
+      const changed = json !== cardsJson;
+      if (changed) {
+        cardsJson = json;
+        cards = list;
+      }
+      done();
+      if (changed) render();
+    }, done);
+  }
+  function syncStart() {
+    const button = progress.querySelector<HTMLButtonElement>("#lesson-start");
+    if (button)
+      button.disabled =
+        quickBusy || !draft.request.trim() || !draft.known.trim();
+  }
+  async function startLesson() {
+    const lessons = host?.lessons;
+    const request = draft.request.trim();
+    const known = draft.known.trim();
+    if (!lessons || quickBusy || !request || !known) return;
+    quickBusy = true;
+    quickMessage = "";
+    render();
+    let result: Awaited<ReturnType<LessonHome["start"]>>;
+    try {
+      result = await lessons.start(request, known);
+    } catch {
+      result = { ok: false, reason: "The lesson could not be started." };
+    }
+    quickBusy = false;
+    if (result.ok) {
+      draft.request = "";
+      draft.known = "";
+      quickMessage = "";
+    } else quickMessage = result.reason;
+    render();
+  }
+  progress.addEventListener("input", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLTextAreaElement)) return;
+    if (target.id === "lesson-request") draft.request = target.value;
+    else if (target.id === "lesson-known") draft.known = target.value;
+    else return;
+    syncStart();
+  });
   /** Where focus goes after the next rewrite, when the clicked button is gone. */
   let focusAfter: string | undefined;
   // While a terminal is open the learner may switch between it and the home;
@@ -113,6 +188,61 @@ export function createStudyWorkspaceView(
 
   progress.addEventListener("click", (event) => {
     if (!(event.target instanceof Element)) return;
+    const lessonKey = (attribute: string) => {
+      const node = (event.target as Element).closest<HTMLElement>(
+        `[${attribute}]`,
+      );
+      return node && progress.contains(node)
+        ? (node.getAttribute(attribute) ?? "")
+        : undefined;
+    };
+    const openKey = lessonKey("data-lesson-open");
+    if (openKey !== undefined) {
+      host?.lessons?.open(openKey);
+      return;
+    }
+    const discardKey = lessonKey("data-lesson-discard");
+    if (discardKey !== undefined) {
+      discarding = discardKey;
+      focusAfter = `[data-lesson-discard-confirm="${CSS.escape(discardKey)}"]`;
+      render();
+      return;
+    }
+    const cancelKey = lessonKey("data-lesson-discard-cancel");
+    if (cancelKey !== undefined) {
+      discarding = undefined;
+      focusAfter = `[data-lesson-discard="${CSS.escape(cancelKey)}"]`;
+      render();
+      return;
+    }
+    const confirmKey = lessonKey("data-lesson-discard-confirm");
+    if (confirmKey !== undefined) {
+      discarding = undefined;
+      const lessons = host?.lessons;
+      void (async () => {
+        try {
+          await lessons?.remove(confirmKey);
+        } catch {
+          // The list below shows what is really still there.
+        }
+        focusAfter = "#lesson-request";
+        loadCards();
+        render();
+      })();
+      return;
+    }
+    if (event.target.closest("[data-lesson-nothing]")) {
+      draft.known = "Nothing yet";
+      const field =
+        progress.querySelector<HTMLTextAreaElement>("#lesson-known");
+      if (field) field.value = draft.known;
+      syncStart();
+      return;
+    }
+    if (event.target.closest("[data-lesson-start]")) {
+      void startLesson();
+      return;
+    }
     if (event.target.closest("[data-add-track]")) {
       host?.onAddTsTrack?.();
       return;
@@ -152,6 +282,17 @@ export function createStudyWorkspaceView(
       offerTsTrack: !!host?.onAddTsTrack,
       plan: host?.planStatus?.() ?? "idle",
       ...(lectureDue ? { lectureDue } : {}),
+      ...(host?.lessons
+        ? {
+            lessons: cards,
+            quick: {
+              draft: { ...draft },
+              busy: quickBusy,
+              message: quickMessage,
+            },
+            ...(discarding ? { discarding } : {}),
+          }
+        : {}),
     });
     // Without the TypeScript track there is no path to start, yet the learner
     // still studies: the start button stays beside the "Add" card.
@@ -162,6 +303,14 @@ export function createStudyWorkspaceView(
       return;
     }
     const focused = focusSelector(document.activeElement);
+    const active = document.activeElement;
+    const caret =
+      active?.tagName === "TEXTAREA" && progress.contains(active)
+        ? [
+            (active as HTMLTextAreaElement).selectionStart,
+            (active as HTMLTextAreaElement).selectionEnd,
+          ]
+        : undefined;
     const opened = [
       ...progress.querySelectorAll<HTMLElement>("details[open]"),
     ].map(
@@ -176,10 +325,15 @@ export function createStudyWorkspaceView(
         node.querySelector("details")?.setAttribute("open", "");
     const refocus = focusAfter ?? focused;
     focusAfter = undefined;
-    if (refocus)
-      progress
-        .querySelector<HTMLElement>(refocus)
-        ?.focus({ preventScroll: true });
+    if (refocus) {
+      const target = progress.querySelector<HTMLElement>(refocus);
+      target?.focus({ preventScroll: true });
+      if (caret && target?.tagName === "TEXTAREA")
+        (target as HTMLTextAreaElement).setSelectionRange(
+          caret[0] ?? 0,
+          caret[1] ?? 0,
+        );
+    }
   }
 
   function render() {
@@ -189,6 +343,7 @@ export function createStudyWorkspaceView(
     // One lookup per render: it scans every saved question.
     const current = workspaceQuestion(studyRecord);
     renderHome(studyRecord);
+    if (homeView === "home") loadCards();
     scheduleRouteChange(studyRecord);
     // The path's home replaces the old gap list (docs/LEARNING_PATH.md §1).
     root.toggleAttribute(

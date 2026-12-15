@@ -547,3 +547,57 @@ test("the brief tells the tutor to build a drawing up sentence by sentence, only
   assert.doesNotMatch(off, /Build a drawing up in step/);
   assert.doesNotMatch(off, /Never write the whole picture in one change/);
 });
+
+test("the brief gives the mark meanings and rules only with drawing on", () => {
+  const on = tutorInstructions(brief, { drawing: true });
+  const off = tutorInstructions(brief, { drawing: false });
+  for (const phrase of [
+    "Each mark kind has one meaning",
+    "circle: this line is running now",
+    "strike: wrong, after a verdict",
+    "a mark must land on that part in the same sentence",
+    "Add at most one new mark per sentence",
+    "Clear the running line's circle by id before marking the next line",
+    "Never leave a mark on a part with no purpose",
+  ])
+    assert.ok(on.includes(phrase), phrase);
+  for (const phrase of [
+    "Each mark kind has one meaning",
+    "a mark must land on that part",
+    "one new mark per sentence",
+  ])
+    assert.ok(!off.includes(phrase), phrase);
+  // The walk-before-ask rules stay with drawing off.
+  assert.ok(
+    off.includes(
+      "Never ask about an exhibit in the same reply that first shows it",
+    ),
+  );
+  assert.ok(off.includes("Hand the turn back at least every three stretches"));
+});
+
+test("the example tags in the new drawing text are tags the reader accepts", () => {
+  assert.equal(read({ id: "m1", kind: "circle", on: "x1.L1" }).kind, "mark");
+  assert.equal(read({ id: "m1", kind: "circle", on: "x1.L1" }).mark.id, "m1");
+});
+
+test("the brief carries the B2/B3 mark rules with drawing on and none with it off", () => {
+  const rules = [
+    "bracket it with a label of three words or fewer, and keep that bracket while you walk the lines inside it",
+    "add exactly one row per pass with a single board change",
+    "the learner fills the next cell",
+    "Keep at most three marks emphasised at once",
+    "Start a mark's stroke slightly before the word it points at, never after it",
+    "leave on screen no label, arrow, strike, good or bad mark, and no trace row for the pass you are about to ask about or any later pass",
+  ];
+  const on = tutorInstructions(brief, { drawing: true });
+  const off = tutorInstructions(brief, { drawing: false });
+  for (const rule of rules) {
+    assert.ok(on.includes(rule), rule);
+    assert.ok(!off.includes(rule), `off: ${rule}`);
+  }
+  assert.ok(off.includes("WALKING THROUGH CODE AND FIGURES"));
+  assert.ok(!off.includes("\nDRAWING\n"));
+  assert.ok(!/re-pulse|\bscribe\b|hint mark/i.test(on));
+  assert.ok(new TextEncoder().encode(on).length < 36_000);
+});

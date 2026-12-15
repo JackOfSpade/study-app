@@ -17,7 +17,8 @@ import {
   status,
   watchStreamingReplies,
 } from "./ai";
-import { bridgeRequest } from "./bridge-client";
+import { bridgeRequest, verdictRequest } from "./bridge-client";
+import { createVerdictJudge } from "./live-judge-host";
 import { assess } from "./learning-assessment";
 import { resumableAssessments, resumableTutorRequest } from "./resume-work";
 import { mountBugReport } from "./bug-report";
@@ -138,6 +139,14 @@ import {
 import { topicQuestion } from "./topic-questions";
 import { topicKey } from "./classroom-types";
 import type { ClassroomTopic, Rating, RatingRecord } from "./classroom-types";
+import { QUICK_LIMITS, QUICK_TRACK, isQuickTopicKey } from "./lesson-cards";
+import type { LessonHome } from "./lesson-cards";
+import {
+  cleanQuickText,
+  lessonListSummary,
+  newQuickTopic,
+} from "./quick-lesson";
+import { lectureOfKey } from "./live-series";
 import { eligible as eligibleContract } from "./curriculum";
 import "./board.css";
 import "./board-editor.css";
@@ -1061,7 +1070,94 @@ async function addTsTrackNow() {
   }
 }
 
+/** The lessons the home shows (src/lesson-cards.ts). Its methods run only
+ * when the learner acts, after the live class below exists. */
+let lastLessonListLogged = "";
+const lessonHome: LessonHome = {
+  list: async () => {
+    const began = Date.now();
+    try {
+      const cards = await classroomStore.listLessonCards();
+      const summary = lessonListSummary(cards);
+      const signature = JSON.stringify(summary);
+      if (signature !== lastLessonListLogged) {
+        lastLessonListLogged = signature;
+        logEvent("lesson-list", { ...summary, ms: Date.now() - began });
+      }
+      return cards;
+    } catch (error) {
+      logEvent("lesson-list-failed", {
+        code: String((error as { code?: unknown })?.code ?? "READ").slice(
+          0,
+          60,
+        ),
+      });
+      throw error;
+    }
+  },
+  async start(request, known) {
+    const ask = cleanQuickText(request, QUICK_LIMITS.request);
+    if (!ask) {
+      logEvent("lesson-quick-refused", { reason: "empty" });
+      return { ok: false, reason: "Say what you would like to learn." };
+    }
+    if (!liveClassOffered()) {
+      logEvent("lesson-quick-refused", { reason: "not-connected" });
+      return {
+        ok: false,
+        reason: "Claude is not connected, so a lesson cannot be written now.",
+      };
+    }
+    if (workspaceQuestion(studyRecord)) {
+      logEvent("lesson-quick-refused", { reason: "question-open" });
+      return {
+        ok: false,
+        reason: "Finish your open question first; then take the class.",
+      };
+    }
+    const quick = {
+      request: ask,
+      known: cleanQuickText(known, QUICK_LIMITS.known) || "Nothing yet",
+    };
+    const topic = newQuickTopic(ask);
+    logEvent("lesson-quick-started", {
+      key: topicKey(topic),
+      requestChars: quick.request.length,
+      knownChars: quick.known.length,
+      request: quick.request.slice(0, 120),
+      known: quick.known.slice(0, 60),
+    });
+    void openQuick(topic, quick);
+    return { ok: true };
+  },
+  open(key) {
+    void (async () => {
+      try {
+        const record = await classroomStore.loadLiveClass(key);
+        if (!record) return;
+        if (isQuickTopicKey(record.key)) {
+          logEvent("lesson-quick-opened", {
+            key: lectureOfKey(key).topicKey,
+            lecture: lectureOfKey(key).n,
+            resumed: record.state !== "finished",
+          });
+          await openQuick(record.topic, record.quick, lectureOfKey(key).n);
+        } else await openClass(record.topic);
+      } catch (error) {
+        logEvent("lesson-open-failed", String(error).slice(0, 200));
+      }
+    })();
+  },
+  async remove(key) {
+    const topic = lectureOfKey(key).topicKey;
+    if (!isQuickTopicKey(topic)) return;
+    await classroomStore.deleteLectures(topic);
+    logEvent("lesson-quick-discarded", { key: topic });
+    studySession.render();
+  },
+};
 const studySession = installStudySession({
+  lessons: lessonHome,
   studyRecord: () => studyRecord,
   get roadmap() {
     return roadmap;
@@ -1129,7 +1225,9 @@ const classHost = {
   container: classroomSlot,
   request: bridgeRequest,
   curriculum: (track: string) =>
-    roadmapTrack(roadmap, track as TrackId).curriculum,
+    track === QUICK_TRACK
+      ? ""
+      : roadmapTrack(roadmap, track as TrackId).curriculum,
   store: classroomStore,
   intake: {
     ...intake,
@@ -1203,6 +1301,7 @@ const takeClassQuestion = (topic: ClassroomTopic) => {
 };
 const liveClass = createLiveClass({
   ...classHost,
+  judge: createVerdictJudge((payload) => verdictRequest(payload)),
   canPrepare: liveClassOffered,
   // The tutor can have a new slide made mid-class only when the relay makes
   // them (a relay started before slides existed does not list the call).
@@ -1262,6 +1361,30 @@ lessonSurface.close = () => {
   if (liveClass.isOpen()) liveClass.close();
   closeLesson();
 };
+/** Opens a one-off lesson: new (with what the learner asked) or stored. It
+ * joins no curriculum, so none of openClass's path logic applies. */
+async function openQuick(
+  topic: ClassroomTopic,
+  quick?: { request: string; known: string },
+  lecture?: number,
+) {
+  if (workspaceQuestion(studyRecord)) {
+    setText(
+      "#study-message",
+      "Finish your open question first; then take the class.",
+    );
+    return;
+  }
+  closeLesson();
+  classroom.release();
+  classroomSlot.hidden = false;
+  $("#study-workspace").dataset.lesson = "open";
+  studySession.render();
+  await liveClass.open(topic, {
+    ...(quick ? { quick } : {}),
+    ...(lecture !== undefined ? { lecture } : {}),
+  });
+}
 /** `failedAt` is given only when the learning path sends the learner to be
  * taught again after a failure; a class the learner opens has none. */
 async function openClass(

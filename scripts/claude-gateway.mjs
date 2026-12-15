@@ -253,6 +253,13 @@ const TASK_PROFILES = Object.freeze({
   // general job background) and missed a clash a record held; no Haiku setting
   // came close (best 8.28). After the first plan it runs in the background
   // (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md).
+  // The separate verdict step (docs/AI_TASKS.md). PROVISIONAL, untested:
+  // Sonnet low, copied from `assess` (the nearest small structured judging
+  // call, docs/AI_MODEL_SELECTION.md ladder). Its first test is owed.
+  "check-verdict": {
+    ...live(60_000, "sonnet", "low"),
+    stableKeys: [],
+  },
   "plan-path": {
     ...live(10 * 60_000, "opus", "high"),
     stableKeys: ["planPolicy"],

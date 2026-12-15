@@ -57,6 +57,8 @@ export interface LivePlanExhibit {
   id: string;
   title?: string;
   block: { kind: string };
+  /** Optional walkthrough of a code or table exhibit (additive). */
+  walkthrough?: object;
 }
 
 export type LiveClassState = "preparing" | "ready" | "finished" | "failed";
@@ -70,6 +72,15 @@ export interface LiveCheckResult {
   answer?: string;
   /** Milliseconds since the class started: the clock of the log's `t`. */
   at: number;
+  /** How much help the check got (research E15). Only recorded: nothing that
+   * credits mastery reads it. Absent on older results. */
+  support?:
+    | "independent"
+    | "relocated"
+    | "hinted"
+    | "prompted"
+    | "bottomed_out"
+    | "void_leaked";
 }
 
 /** A control tag kept as data, for replay: a show, a mark, a board change. */
@@ -142,6 +153,9 @@ export interface LiveClassRecord {
    * showed points the learner did not hold, and teaches them again in full
    * (kept so a reload still teaches it so). */
   reteach?: true;
+  /** Only on a one-off lesson's classes: what the learner asked for and
+   * what they said they already know. */
+  quick?: { request: string; known: string };
   /** Ids of the points taught, in the order they were covered. */
   covered: string[];
   checks: Record<string, LiveCheckResult>;

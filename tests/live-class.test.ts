@@ -44,7 +44,11 @@ import {
   LIVE_RESTART_LINE,
 } from "../src/live-waiting";
 import type { LiveViewCallbacks, LiveViewState } from "../src/live-view";
-import { lecturePlan, planFixture } from "./class-plan-fixture";
+import {
+  lecturePlan,
+  planFixture,
+  walkthroughPlan,
+} from "./class-plan-fixture";
 import { LIVE_LIMITS as LIVE_ROUTE_LIMITS } from "../scripts/live-route.mjs";
 
 const TOPIC: ClassroomTopic = {
@@ -143,6 +147,8 @@ function setup(
     audio?: LiveAudio;
     /** Drawing the class's voice fails. */
     drawFails?: boolean;
+    /** Host members that replace the stand-ins (spies, for the guard tests). */
+    extraHost?: Record<string, unknown>;
   } = {},
 ) {
   // The clock -----------------------------------------------------------
@@ -537,6 +543,7 @@ function setup(
       create: (blob: Blob) => `blob:${blob.size}`,
       revoke() {},
     },
+    ...(options.extraHost ?? {}),
   } as unknown as LiveClassHost;
 
   const live = createLiveClass(host);
@@ -2505,9 +2512,21 @@ test("the scratch board is made by its first change and changed by the next", as
 
 test("while a check is open nothing is marked, written or drawn", async () => {
   const s = await started();
+  // Fixture: x2 is shown and pointed at one reply earlier (check gates).
+  const pre = "Here is the queue.";
+  s.turns[0].say(pre, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "box", on: "x2.r1c1", id: "p0" }, 5),
+    tag("mark", { clear: "p0" }, 6),
+    tag("wait", { s: "60" }, pre.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
   // c1 belongs to p2, whose exhibit is x2; x1 is an earlier point's.
   const ask = "What is at the front now?";
-  s.turns[0].say(ask, [
+  s.turns[1].say(ask, [
     tag("show", { id: "x1" }, 0),
     tag("show", { id: "x2" }, 0),
     tag("mark", { kind: "box", on: "x1.L2", id: "m0" }, 0),
@@ -2522,17 +2541,20 @@ test("while a check is open nothing is marked, written or drawn", async () => {
     tag("mark", { clear: "m0" }, 6),
     tag("wait", { s: "60" }, ask.length),
   ]);
-  s.turns[0].done();
+  s.turns[1].done();
   await s.until(() => s.view().phase === "check", "the check to open");
   assert.equal(s.view().marks, undefined);
   assert.ok(!s.view().shown.some((x) => x.id === "scratch"));
   assert.deepEqual(
-    s.row()!.log[0].tags?.map((t) => t.name),
+    s
+      .row()!
+      .log.filter((e) => e.role === "tutor")[1]
+      .tags?.map((t) => t.name),
     ["show", "show", "mark", "check", "mark", "wait"],
   );
   assert.equal(s.callbacks().onAnswer("c1", "Seven"), true);
   await settle();
-  const problems = problemsIn(s.turns[1].note);
+  const problems = problemsIn(s.turns[2].note);
   assert.equal(problems.length, 4);
   assert.match(problems[0], /check c1 is open and x2 belongs to the point/);
   assert.match(
@@ -2546,12 +2568,12 @@ test("while a check is open nothing is marked, written or drawn", async () => {
   );
   // With the verdict given, the same mark is made.
   const good = "Seven it is.";
-  s.turns[1].say(good, [
+  s.turns[2].say(good, [
     tag("verdict", { check: "c1", value: "right" }, 0),
     tag("mark", { kind: "circle", on: "x2.r1c2" }, 5),
     tag("wait", { s: "20" }, good.length),
   ]);
-  s.turns[1].done();
+  s.turns[2].done();
   await s.until(() => s.view().phase === "listening", "the verdict");
   assert.equal(s.view().marks?.length, 1);
 });
@@ -6868,20 +6890,32 @@ test("a refused board is redrawn at once, once, until a board is accepted or the
 
 test("a refused board is not redrawn while a check is open, nor over end-class", async () => {
   const s = await started();
+  // Fixture: x2 is shown and pointed at one reply earlier (check gates).
+  const pre = "Here is the queue.";
+  s.turns[0].say(pre, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "box", on: "x2.r1c1", id: "p0" }, 5),
+    tag("mark", { clear: "p0" }, 6),
+    tag("wait", { s: "60" }, pre.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
   const ask = "What is at the front now?";
-  s.turns[0].say(ask, [
+  s.turns[1].say(ask, [
     tag("show", { id: "x2" }, 0),
     tag("check", { id: "c1" }, 0),
     board([BOX_A], 5),
     tag("wait", { s: "60" }, ask.length),
   ]);
-  s.turns[0].done();
+  s.turns[1].done();
   await s.until(() => s.view().phase === "check", "the check to open");
   assert.equal(
     s.events.some((e) => e.type === "live-board-redraw"),
     false,
   );
-  assert.equal(s.turns.length, 1);
+  assert.equal(s.turns.length, 2);
 
   const t = await started();
   const bye = "That is all, here is a picture.";
@@ -6912,4 +6946,1058 @@ test("live-board logs the element count and withinMs, handed to the view", async
   assert.equal(logged.withinMs, Math.round(((46 / 15) * 1000) / s.view().rate));
   const scratch = s.view().shown.find((x) => x.id === "scratch")!;
   assert.equal(scratch.handDrawn?.withinMs, logged.withinMs);
+});
+
+// ---------------------------------------------------------------------------
+// A one-off lesson (topic track OO) joins no curriculum
+// ---------------------------------------------------------------------------
+
+const OO_TOPIC = {
+  track: "OO",
+  id: "q1abcdef",
+  name: "How spring water companies work",
+  depth: 1,
+  objectives: [],
+} as unknown as ClassroomTopic;
+const OO_KEY = "OO:q1abcdef";
+
+/** A one-off lesson, run to its end, with every curriculum-side host member
+ * a spy. */
+async function oneOffClass() {
+  const spies = {
+    noteKeys: [] as string[],
+    afterClass: [] as unknown[],
+    curriculum: [] as string[],
+    pathTopics: 0,
+    slideClass: 0,
+    question: 0,
+  };
+  const s = setup({
+    stored: readyRecord({
+      key: OO_KEY,
+      topic: OO_TOPIC,
+      quick: { request: "how spring water works", known: "Nothing yet" },
+    }),
+    takeQuestion: () => {
+      spies.question++;
+      return undefined;
+    },
+    extraHost: {
+      curriculum: (track: string) => {
+        spies.curriculum.push(track);
+        return "";
+      },
+      pathTopics: () => {
+        spies.pathTopics++;
+        return [{ key: "PY:T01", name: "Lists" }];
+      },
+      slideClass: () => {
+        spies.slideClass++;
+        return undefined;
+      },
+      intake: {
+        note: (key: string) => {
+          spies.noteKeys.push(key);
+          return undefined;
+        },
+        async afterClass(_topic: ClassroomTopic, result: unknown) {
+          spies.afterClass.push(result);
+        },
+      },
+    },
+  });
+  void s.live.open(OO_TOPIC);
+  await settle();
+  assert.equal(s.turns.length, 1, "the first note was sent");
+  const first = "Spring water comes out of the ground.";
+  s.turns[0].say(first, [tag("covered", { id: "p1" }, first.length)]);
+  const bye = "That is all for today.";
+  s.turns[0].say(bye, [tag("end-class", {}, bye.length)]);
+  s.turns[0].done();
+  await settle();
+  await s.until(() => s.view().phase === "finished", "the class to finish");
+  return { s, spies };
+}
+
+test("a one-off lesson never asks the topic intake, nor reports the class finished", async () => {
+  const { s, spies } = await oneOffClass();
+  assert.equal(s.row()?.state, "finished");
+  assert.deepEqual(spies.noteKeys, []);
+  assert.deepEqual(spies.afterClass, []);
+  assert.deepEqual(s.finished, [], "host.onFinished is not called");
+  assert.deepEqual(s.lectureEnds, []);
+});
+
+test("a one-off lesson does not offer the question at its end", async () => {
+  const { s, spies } = await oneOffClass();
+  assert.equal(s.view().canTakeQuestion, undefined);
+  assert.equal(s.callbacks().onTakeQuestion?.(), undefined);
+  assert.equal(spies.question, 0, "takeQuestion is never called");
+});
+
+test("a one-off lesson reads no curriculum, no path topics and offers no slide class", async () => {
+  const { spies } = await oneOffClass();
+  assert.ok(
+    !spies.curriculum.includes("OO"),
+    "the curriculum is not looked up for the OO track",
+  );
+  assert.equal(spies.pathTopics, 0);
+  assert.equal(spies.slideClass, 0);
+});
+
+// ---------------------------------------------------------------------------
+// Check gates (docs/CLASSROOM.md "Check gates")
+// ---------------------------------------------------------------------------
+
+function recordWithPrompt(prompt: string) {
+  const plan = planFixture();
+  plan.checks[0].prompt = prompt;
+  return readyRecord({ plan: normalizeClassPlan(plan).plan });
+}
+
+type GateClass = Awaited<ReturnType<typeof started>>;
+
+/** Teaches `first` in one reply, then the learner speaks and `second` is the
+ * next reply. */
+async function twoReplies(
+  s: GateClass,
+  first: ReturnType<typeof tag>[],
+  second: ReturnType<typeof tag>[],
+) {
+  const a = "Here is the table.";
+  s.turns[0].say(a, [...first, tag("wait", { s: "60" }, a.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
+  const b = "Now a question.";
+  s.turns[1].say(b, [...second, tag("wait", { s: "60" }, b.length)]);
+  s.turns[1].done();
+  await settle();
+  // Long enough for the read pause (at most 20 s) to have run out.
+  await s.advance(21_000);
+}
+
+const eventsOf = (s: GateClass, type: string) =>
+  s.events.filter((e) => e.type === type).map((e) => e.data as unknown);
+
+test("a check about an exhibit first shown in the same reply is held and the tutor is told", async () => {
+  const s = await started();
+  const ask = "What is at the front now?";
+  s.turns[0].say(ask, [
+    tag("show", { id: "x2" }, 0),
+    tag("check", { id: "c1" }, 0),
+    tag("wait", { s: "60" }, ask.length),
+  ]);
+  s.turns[0].done();
+  // The held check cuts the stretch: the tutor is asked again at once.
+  await s.until(() => s.turns.length === 2, "the re-ask");
+  assert.notEqual(s.view().phase, "check");
+  assert.deepEqual(eventsOf(s, "live-check-held"), [
+    { check: "c1", exhibit: "x2", reason: "first-shown" },
+  ]);
+  s.callbacks().onSay("ok");
+  await settle();
+  const problems = problemsIn(s.turns[1].note);
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /^\[problem with your last reply: check c1 held: exhibit x2 was first shown in this reply; walk through it first/,
+  );
+});
+
+test("the held check opens in a later reply once the exhibit was shown and marked", async () => {
+  const s = await started();
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "box", on: "x2.r1c1" }, 5),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+  assert.deepEqual(eventsOf(s, "live-check-held"), []);
+});
+
+test("a check about an exhibit shown earlier but never marked is held as unmarked", async () => {
+  const s = await started();
+  await twoReplies(
+    s,
+    [tag("show", { id: "x2" }, 0)],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.notEqual(s.view().phase, "check");
+  assert.deepEqual(eventsOf(s, "live-check-held"), [
+    { check: "c1", exhibit: "x2", reason: "unmarked" },
+  ]);
+  s.callbacks().onSay("ok");
+  await settle();
+  assert.match(
+    problemsIn(s.turns[2].note)[0],
+    /^\[problem with your last reply: check c1 held: nothing on x2 was pointed at yet/,
+  );
+});
+
+test("a mark cleared before the check still counts as pointing", async () => {
+  const s = await started();
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "box", on: "x2.r1c1", id: "m1" }, 5),
+      tag("mark", { clear: "m1" }, 6),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+});
+
+type Cleared = {
+  check: string;
+  kind: string;
+  cleared: { id: string; reason: string }[];
+};
+
+test("opening a check for a predict prompt clears path marks and keeps locator boxes", async () => {
+  const s = await started({
+    stored: recordWithPrompt("What does popleft return here?"),
+  });
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "circle", on: "x2.r1c1", id: "m1" }, 5),
+      tag("mark", { kind: "box", on: "x2.r1c2", id: "m2" }, 5),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+  const cleared = eventsOf(s, "live-check-marks-cleared") as Cleared[];
+  assert.equal(cleared.length, 1);
+  assert.equal(cleared[0].check, "c1");
+  assert.equal(cleared[0].kind, "predict");
+  assert.deepEqual(
+    cleared[0].cleared.map((c) => c.id),
+    ["m1"],
+  );
+  assert.match(cleared[0].cleared[0].reason, /^V8/);
+});
+
+test("opening a check for a locate prompt clears every mark but a whole-exhibit box", async () => {
+  const s = await started({ stored: recordWithPrompt("Which row is wrong?") });
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "box", on: "x2", id: "m0" }, 5),
+      tag("mark", { kind: "box", on: "x2.r1c1", id: "m1" }, 5),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+  const cleared = eventsOf(s, "live-check-marks-cleared") as Cleared[];
+  assert.equal(cleared[0].kind, "locate");
+  assert.deepEqual(
+    cleared[0].cleared.map((c) => c.id),
+    ["m1"],
+  );
+  assert.match(cleared[0].cleared[0].reason, /^V10/);
+});
+
+test("a locator box stays when the prompt asks for neither locating nor a path", async () => {
+  const s = await started();
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "box", on: "x2.r1c1", id: "m1" }, 5),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+  assert.deepEqual(eventsOf(s, "live-check-marks-cleared"), []);
+});
+
+test("a one-off class holds a check shown in the same reply too", async () => {
+  const s = setup({
+    stored: readyRecord({
+      key: OO_KEY,
+      topic: OO_TOPIC,
+      quick: { request: "how spring water works", known: "Nothing yet" },
+    }),
+  });
+  void s.live.open(OO_TOPIC);
+  await settle();
+  const ask = "What is at the front now?";
+  s.turns[0].say(ask, [
+    tag("show", { id: "x2" }, 0),
+    tag("check", { id: "c1" }, 0),
+    tag("wait", { s: "60" }, ask.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.turns.length === 2, "the re-ask");
+  assert.deepEqual(eventsOf(s, "live-check-held"), [
+    { check: "c1", exhibit: "x2", reason: "first-shown" },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// Check gates, part 2: the enforced read pause and the cut at a held check
+// ---------------------------------------------------------------------------
+
+type PauseEvent = {
+  check: string;
+  requiredMs: number;
+  elapsedMs: number;
+  waitedMs: number;
+  reason: string;
+};
+
+/** The exhibit is shown and marked in one reply; the next reply opens its
+ * check at once. Returns with the second reply written and settled. */
+async function readPauseClass() {
+  const s = await started();
+  const a = "Here is the table.";
+  s.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "box", on: "x2.r1c1" }, 5),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
+  const b = "Now a question.";
+  s.turns[1].say(b, [
+    tag("check", { id: "c1" }, 0),
+    tag("wait", { s: "60" }, b.length),
+  ]);
+  s.turns[1].done();
+  await settle();
+  return s;
+}
+
+test("the read pause delays the question by the remainder: not just under, then open just over", async () => {
+  const probe = await readPauseClass();
+  await probe.advance(25_000);
+  assert.equal(probe.view().phase, "check");
+  const seen = eventsOf(probe, "live-check-pause") as PauseEvent[];
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].reason, "held");
+  assert.ok(seen[0].requiredMs >= 3000 && seen[0].requiredMs <= 20000);
+  const remain = seen[0].requiredMs - seen[0].elapsedMs;
+  assert.ok(remain > 1000, `a pause is due: ${remain}`);
+  assert.ok(seen[0].waitedMs > 0 && seen[0].waitedMs <= remain);
+
+  const s = await readPauseClass();
+  assert.notEqual(s.view().phase, "check", "not at the tag");
+  assert.equal(s.view().check, undefined);
+  await s.advance(remain - 400);
+  assert.notEqual(s.view().phase, "check", "just under the threshold");
+  assert.equal(s.view().check, undefined);
+  assert.equal(eventsOf(s, "live-check-pause").length, 0);
+  await s.advance(800);
+  assert.equal(s.view().check?.id, "c1", "just over it");
+  const done = eventsOf(s, "live-check-pause") as PauseEvent[];
+  assert.equal(done.length, 1);
+  assert.equal(done[0].reason, "held");
+  assert.equal(done[0].check, "c1");
+});
+
+test("the read pause is not silence: no pause by silence and no note to the tutor", async () => {
+  const s = await readPauseClass();
+  await s.advance(5000);
+  assert.notEqual(s.view().phase, "paused");
+  assert.equal(
+    s.events.filter((e) => e.type === "live-paused").length,
+    0,
+    "no live-paused event",
+  );
+  assert.equal(
+    s.events.filter((e) => e.type === "live-silence").length,
+    0,
+    "no silence count",
+  );
+  assert.equal(s.turns.length, 2, "the tutor is not called");
+  assert.equal(s.view().waiting, undefined, "nothing is shown while it waits");
+});
+
+test("a learner turn ends the read pause at once", async () => {
+  const s = await readPauseClass();
+  await s.advance(300);
+  assert.equal(s.view().check, undefined);
+  assert.equal(s.callbacks().onSay("I see it"), true);
+  await settle();
+  const seen = eventsOf(s, "live-check-pause") as PauseEvent[];
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].reason, "held");
+  assert.ok(seen[0].waitedMs < seen[0].requiredMs - seen[0].elapsedMs);
+  assert.equal(s.turns.length, 3, "their turn went out at once");
+  assert.match(s.turns[2].note, /I see it/);
+});
+
+test("typing ends the read pause at once and the question is asked", async () => {
+  const s = await readPauseClass();
+  await s.advance(300);
+  assert.equal(s.view().check, undefined);
+  s.callbacks().onTyping?.();
+  await settle();
+  assert.equal(s.view().check?.id, "c1");
+  const seen = eventsOf(s, "live-check-pause") as PauseEvent[];
+  assert.equal(seen.length, 1);
+  assert.ok(seen[0].waitedMs < seen[0].requiredMs - seen[0].elapsedMs);
+});
+
+test("a check whose exhibit has been read long enough has no pause: none-needed", async () => {
+  const s = await started();
+  const a = "Here is the table.";
+  s.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "box", on: "x2.r1c1" }, 5),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  await s.advance(30_000);
+  s.callbacks().onSay("ok");
+  await settle();
+  s.turns[1].say("Now a question.", [tag("check", { id: "c1" }, 0)]);
+  s.turns[1].done();
+  await settle();
+  await s.advance(100);
+  assert.equal(s.view().check?.id, "c1");
+  const seen = eventsOf(s, "live-check-pause") as PauseEvent[];
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].reason, "none-needed");
+  assert.equal(seen[0].waitedMs, 0);
+  assert.ok(seen[0].elapsedMs >= seen[0].requiredMs);
+});
+
+test("a replay opens its checks with no read pause and logs none", async () => {
+  const s = await readPauseClass();
+  await s.advance(25_000);
+  assert.equal(s.view().phase, "check");
+  const before = eventsOf(s, "live-check-pause").length;
+  assert.equal(before, 1);
+  s.callbacks().onReplay();
+  await settle();
+  await s.advance(60_000);
+  assert.equal(eventsOf(s, "live-check-pause").length, before);
+});
+
+const HELD_Q = "What is at the front now?";
+
+/** One reply that shows x2 and asks about it in the same breath. */
+function askHeld(s: GateClass) {
+  s.turns[0].say("Look at the table.", [tag("show", { id: "x2" }, 0)]);
+  s.turns[0].say(`Read it. ${HELD_Q}`, [tag("check", { id: "c1" }, 9)]);
+  s.turns[0].say("And then the rest of my words.", [
+    tag("wait", { s: "60" }, 5),
+  ]);
+  s.turns[0].done();
+}
+
+const said = (s: GateClass) =>
+  s
+    .view()
+    .transcript.filter((t) => t.role === "tutor")
+    .map((t) => t.text)
+    .join(" ");
+
+async function cutAndReAsk(s: GateClass) {
+  askHeld(s);
+  await s.until(() => s.turns.length === 2, "the re-ask");
+  await settle();
+  const heard = said(s);
+  assert.ok(heard.includes("Look at the table."), heard);
+  assert.ok(heard.includes("Read it."), heard);
+  assert.ok(!heard.includes(HELD_Q), heard);
+  assert.ok(!heard.includes("the rest of my words"), heard);
+  assert.notEqual(s.view().phase, "check");
+  const problems = problemsIn(s.turns[1].note);
+  assert.equal(problems.length, 1);
+  assert.match(
+    problems[0],
+    /^\[problem with your last reply: check c1 held: exhibit x2 was first shown in this reply; walk through it first/,
+  );
+  assert.deepEqual(eventsOf(s, "live-check-held"), [
+    {
+      check: "c1",
+      exhibit: "x2",
+      reason: "first-shown",
+    },
+  ]);
+  assert.deepEqual(eventsOf(s, "live-check-cut"), [
+    { check: "c1", cut: true, reAsked: true },
+  ]);
+  const log = s.row()!.log.filter((e) => e.role === "tutor");
+  assert.ok(
+    log.every((e) => !(e.tags ?? []).some((t) => t.name === "check")),
+    "the held tag is not recorded",
+  );
+  assert.ok(
+    log.every(
+      (e) =>
+        !(e.cut === undefined ? e.text : e.text.slice(0, e.cut)).includes(
+          HELD_Q,
+        ),
+    ),
+    "the question is not recorded as heard",
+  );
+}
+
+test("a held check cuts the question and what follows it, keeps what came before, and re-asks at once", async () => {
+  const s = await started();
+  await cutAndReAsk(s);
+});
+
+test("a held check in the corrected reply ends the stretch: no second re-ask, no loop, no dead end", async () => {
+  const s = await started();
+  await cutAndReAsk(s);
+  s.turns[1].say("Let me try again.", []);
+  s.turns[1].say(`Still: ${HELD_Q}`, [tag("check", { id: "c1" }, 7)]);
+  s.turns[1].say("More after the tag.", []);
+  s.turns[1].done();
+  await settle();
+  await s.advance(20_000);
+  assert.equal(eventsOf(s, "live-check-held").length, 2);
+  const held = eventsOf(s, "live-check-cut") as {
+    reAsked: boolean;
+    cut: boolean;
+  }[];
+  assert.equal(held.length, 2);
+  assert.equal(held[1].cut, true);
+  assert.equal(held[1].reAsked, false);
+  assert.equal(s.turns.length, 2, "no third turn is asked for");
+  assert.equal(s.view().phase, "listening", "the class listens");
+  const heard = said(s);
+  assert.ok(heard.includes("Let me try again."), heard);
+  assert.ok(!heard.includes("Still:") || !heard.includes(HELD_Q), heard);
+  assert.ok(!heard.includes("More after the tag."), heard);
+  // Not a dead end: the learner can go on.
+  assert.equal(s.callbacks().onSay("ready"), true);
+  await settle();
+  assert.equal(s.turns.length, 3);
+});
+
+test("a one-off class cuts a held check and re-asks too", async () => {
+  const s = setup({
+    stored: readyRecord({
+      key: OO_KEY,
+      topic: OO_TOPIC,
+      quick: { request: "how spring water works", known: "Nothing yet" },
+    }),
+  });
+  void s.live.open(OO_TOPIC);
+  await settle();
+  await cutAndReAsk(s as unknown as GateClass);
+});
+
+// ---------------------------------------------------------------------------
+// The typed gates, the verdict step and the hand-back (docs/CLASSROOM.md,
+// "Check gates"). An authored plan (walkthroughPlan) has the authoring
+// fields; the legacy plan of every test above has none.
+// ---------------------------------------------------------------------------
+
+const authored = () =>
+  readyRecord({ plan: normalizeClassPlan(walkthroughPlan()).plan });
+
+const verdictReply = (verdict: string, met: boolean, more = {}) => ({
+  verdict,
+  elements: [{ id: "e1", met, evidence: "the answer says so" }],
+  reasonForTutor: "it names the membership test",
+  ...more,
+});
+
+/** Opens c1 of the authored plan on x2 (shown and marked first). */
+async function openAuthored(extraHost?: Record<string, unknown>) {
+  const s = await started({
+    stored: authored(),
+    ...(extraHost ? { extraHost } : {}),
+  });
+  await twoReplies(
+    s,
+    [
+      tag("show", { id: "x2" }, 0),
+      tag("mark", { kind: "underline", on: "x2.L1", id: "m1" }, 5),
+    ],
+    [tag("check", { id: "c1" }, 0)],
+  );
+  assert.equal(s.view().phase, "check");
+  return s;
+}
+
+test("the verdict step: the app judges before the tutor replies and its verdict wins", async () => {
+  const asked: string[] = [];
+  const s = await openAuthored({
+    judge: async (request: { answer: string }) => {
+      asked.push(request.answer);
+      return verdictReply("right", true);
+    },
+  });
+  const before = s.turns.length;
+  assert.equal(s.callbacks().onAnswer("c1", "it tests membership"), true);
+  await settle();
+  assert.deepEqual(asked, ["it tests membership"]);
+  assert.equal(s.turns.length, before + 1);
+  const note = s.turns[before].note;
+  assert.match(
+    note,
+    /\n\[the app judged check c1: right; elements met: x2\.L4; reason: it names the membership test\]/,
+  );
+  const said = "Not quite.";
+  s.turns[before].say(said, [
+    tag("verdict", { check: "c1", value: "wrong" }, said.length),
+    tag("wait", { s: "20" }, said.length),
+  ]);
+  s.turns[before].done();
+  await s.until(() => s.view().phase === "listening", "the verdict");
+  assert.equal(s.row()!.checks.c1.verdict, "right", "the app's verdict wins");
+  assert.deepEqual(eventsOf(s, "live-verdict-override"), [
+    { check: "c1", tutor: "wrong", app: "right" },
+  ]);
+  const logged = eventsOf(s, "live-verdict") as {
+    verdict: string;
+    source: string;
+    fallback: boolean;
+  }[];
+  assert.equal(logged[0].verdict, "right");
+  assert.equal(logged[0].source, "app");
+  assert.equal(logged[0].fallback, false);
+});
+
+test("the verdict step waits for the judge: the tutor is not asked until it answers", async () => {
+  let release: (v: unknown) => void = () => undefined;
+  const s = await openAuthored({
+    judge: () => new Promise((resolve) => (release = resolve)),
+  });
+  const before = s.turns.length;
+  s.callbacks().onAnswer("c1", "it tests membership");
+  await settle();
+  assert.equal(s.turns.length, before, "no tutor turn while the judge runs");
+  assert.equal(s.view().phase, "thinking");
+  release(verdictReply("partly", false, { verdict: "wrong" }));
+  await settle();
+  assert.equal(s.turns.length, before + 1);
+  assert.match(s.turns[before].note, /\[the app judged check c1: wrong;/);
+});
+
+test("a judge that fails leaves the tutor's own verdict standing", async () => {
+  let calls = 0;
+  const s = await openAuthored({
+    judge: async () => {
+      calls++;
+      throw new Error("offline");
+    },
+  });
+  const before = s.turns.length;
+  s.callbacks().onAnswer("c1", "it tests membership");
+  await settle();
+  assert.equal(calls, 2, "one retry, then the fallback");
+  assert.equal(s.turns.length, before + 1);
+  assert.doesNotMatch(s.turns[before].note, /the app judged/);
+  const said = "Right.";
+  s.turns[before].say(said, [
+    tag("verdict", { check: "c1", value: "partly" }, said.length),
+    tag("wait", { s: "20" }, said.length),
+  ]);
+  s.turns[before].done();
+  await s.until(() => s.view().phase === "listening", "the verdict");
+  assert.equal(s.row()!.checks.c1.verdict, "partly");
+  assert.deepEqual(eventsOf(s, "live-verdict-override"), []);
+  assert.equal(
+    (eventsOf(s, "live-verdict") as { fallback: boolean }[])[0].fallback,
+    true,
+  );
+});
+
+test("a legacy check is never judged by the app, even when the host has a judge", async () => {
+  let calls = 0;
+  const s = await started({
+    extraHost: {
+      judge: async () => {
+        calls++;
+        return verdictReply("right", true);
+      },
+    },
+  });
+  const ask = "What is at the front now?";
+  s.turns[0].say(ask, [
+    tag("check", { id: "c1" }, 0),
+    tag("wait", { s: "60" }, ask.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "check", "the check to open");
+  s.callbacks().onAnswer("c1", "Seven");
+  await settle();
+  assert.equal(calls, 0);
+  assert.doesNotMatch(s.turns[1].note, /the app judged/);
+});
+
+test("the note's screen field is filled from the controller for an authored plan only", async () => {
+  const s = await started({ stored: authored() });
+  const a = "Here is the table.";
+  s.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "underline", on: "x2.L1", id: "m1" }, 5),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  s.callbacks().onSay("ok");
+  await settle();
+  assert.match(
+    s.turns[1].note,
+    /\n\[screen: exhibit x2 shown 0 stretches ago; marks on screen: 1 \(m1 underline x2\.L1\); open check: none\]\n/,
+  );
+  const legacy = await started();
+  legacy.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  legacy.turns[0].done();
+  await legacy.until(() => legacy.view().phase === "listening", "the wait");
+  legacy.callbacks().onSay("ok");
+  await settle();
+  assert.doesNotMatch(legacy.turns[1].note, /\[screen: /);
+});
+
+test("while a check is open a sentence giving its answer is dropped, re-asked once, then the fixed line is said", async () => {
+  const s = await openAuthored();
+  s.callbacks().onSay("hmm");
+  await settle();
+  const last = s.turns.length - 1;
+  s.turns[last].say("It is constant time because of hashing.", []);
+  await settle();
+  const hits = eventsOf(s, "live-speech-filter") as {
+    list: string;
+    regenerated: boolean;
+    fixedLine: boolean;
+  }[];
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].list, "a");
+  assert.equal(hits[0].regenerated, true);
+  assert.equal(hits[0].fixedLine, false);
+  s.turns[last].done();
+  await settle();
+  await s.until(() => s.turns.length === last + 2, "the re-ask");
+  assert.match(s.turns[last + 1].note, /list a/);
+  s.turns[last + 1].say("It is constant time because of hashing.", []);
+  await settle();
+  const again = eventsOf(s, "live-speech-filter") as { fixedLine: boolean }[];
+  assert.equal(again.length, 2);
+  assert.equal(again[1].fixedLine, true);
+});
+
+test("a mark while a check is open is refused by the relay guard, and the freeze strip has nothing left to log", async () => {
+  const s = await openAuthored();
+  s.callbacks().onSay("hmm");
+  await settle();
+  const last = s.turns.length - 1;
+  const t = "Look here.";
+  s.turns[last].say(t, [tag("mark", { kind: "circle", on: "x2.L4" }, 0)]);
+  await settle();
+  // The relay's refusal guard comes first and is unchanged: the mark never
+  // reaches the books, so the client-side freeze strip has nothing to log.
+  const dropped = eventsOf(s, "live-tag-dropped") as {
+    tag: string;
+    why: string;
+  }[];
+  assert.deepEqual(
+    dropped.map((d) => [d.tag, d.why]),
+    [["mark", "refused"]],
+  );
+  assert.deepEqual(eventsOf(s, "live-freeze-strip"), []);
+  assert.equal(eventsOf(s, "live-mark").length, 1, "only the earlier mark");
+});
+
+test("after three tutor stretches with no learner turn the note says to hand back, and a fourth is logged", async () => {
+  const s = await started();
+  const go = async (n: number) => {
+    const t = `Stretch number ${n}.`;
+    s.turns[n].say(t, [tag("continue", {}, t.length)]);
+    s.turns[n].done();
+    await s.until(
+      () => s.turns.length === n + 2,
+      `the note after stretch ${n}`,
+    );
+  };
+  await go(0);
+  await go(1);
+  assert.doesNotMatch(s.turns[1].note, /hand the turn back/);
+  assert.doesNotMatch(s.turns[2].note, /hand the turn back/);
+  await go(2);
+  assert.match(s.turns[3].note, /\n\[hand the turn back now\]\n/);
+  assert.deepEqual(eventsOf(s, "live-handback-missed"), []);
+  await go(3);
+  assert.equal(eventsOf(s, "live-handback-missed").length, 1);
+});
+
+test("the support level of an answered check is stored as an optional field and the verdict is untouched", async () => {
+  const s = await openAuthored({
+    judge: async () => verdictReply("right", true),
+  });
+  s.callbacks().onAnswer("c1", "it tests membership");
+  await settle();
+  const n = s.turns.length - 1;
+  const said = "Yes.";
+  s.turns[n].say(said, [
+    tag("verdict", { check: "c1", value: "right" }, said.length),
+    tag("wait", { s: "20" }, said.length),
+  ]);
+  s.turns[n].done();
+  await s.until(() => s.view().phase === "listening", "the verdict");
+  const saved = s.row()!.checks.c1;
+  assert.equal(saved.verdict, "right");
+  assert.equal(saved.support, "independent");
+  assert.deepEqual(eventsOf(s, "live-check-support"), [
+    { check: "c1", support: "independent" },
+  ]);
+});
+
+// ---------------------------------------------------------------------------
+// E6 deixis, E11 lists b and c and the leak, and the challenge re-grade.
+// ---------------------------------------------------------------------------
+
+/** An authored class with x2 shown and marked, the learner's "ok" said, and
+ * the tutor's next stretch handed to `second` (no check opened). */
+async function authoredStretch(
+  sentences: [string, ReturnType<typeof tag>[]][],
+) {
+  const s = await started({ stored: authored() });
+  const a = "Here is the table.";
+  s.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "underline", on: "x2.L1", id: "m1" }, 5),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
+  for (const [text, tags] of sentences) s.turns[1].say(text, tags);
+  s.turns[1].say("Over to you.", [tag("wait", { s: "60" }, 12)]);
+  s.turns[1].done();
+  await settle();
+  await s.advance(1000);
+  return s;
+}
+
+test("E6: an unmarked 'line 4' with no check open gets an accent underline with an id, and a live-deixis log", async () => {
+  const s = await authoredStretch([["Now look at line 4.", []]]);
+
+  const inserted = (
+    eventsOf(s, "live-deixis") as { action: string; part: string }[]
+  ).filter((e) => e.action === "inserted");
+  assert.equal(inserted.length, 1);
+  assert.equal(inserted[0].part, "x2.L4");
+  const marks = s
+    .view()
+    .marks!.filter((m) => m.targets.some((t) => t.part === "L4"));
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].kind, "underline");
+  assert.equal(marks[0].color, "accent");
+  assert.match(marks[0].id ?? "", /^d\d+$/);
+  // A replay never inserts another.
+  s.callbacks().onReplay();
+  await settle();
+  await s.advance(60_000);
+  assert.equal(
+    (eventsOf(s, "live-deixis") as { action: string }[]).filter(
+      (e) => e.action === "inserted",
+    ).length,
+    1,
+  );
+});
+
+test("E6: a sentence that already marks its line gets no inserted mark", async () => {
+  const s = await authoredStretch([
+    [
+      "Now look at line 4.",
+      [tag("mark", { kind: "underline", on: "x2.L4", id: "m2" }, 0)],
+    ],
+  ]);
+  assert.deepEqual(
+    (eventsOf(s, "live-deixis") as { action: string }[]).filter(
+      (e) => e.action === "inserted",
+    ),
+    [],
+  );
+});
+
+test("E6: with a check open, a 'line 4' sentence gets no inserted mark", async () => {
+  const s = await openAuthored();
+  s.callbacks().onSay("hmm");
+  await settle();
+  const last = s.turns.length - 1;
+  s.turns[last].say("Take your time with line 4.", []);
+  s.turns[last].done();
+  await settle();
+  await s.advance(1000);
+  assert.equal(
+    (eventsOf(s, "live-sentence") as { text: string }[]).filter((e) =>
+      e.text.includes("Take your time"),
+    ).length,
+    1,
+    "the sentence was said",
+  );
+  assert.deepEqual(eventsOf(s, "live-deixis"), []);
+  assert.equal(eventsOf(s, "live-mark").length, 1, "only the earlier mark");
+});
+
+async function openedCheckStretch(
+  extra: string,
+  tags: ReturnType<typeof tag>[],
+) {
+  const s = await openAuthored();
+  s.callbacks().onSay("hmm");
+  await settle();
+  const last = s.turns.length - 1;
+  s.turns[last].say(extra, tags);
+  await settle();
+  return { s, last };
+}
+
+test("E11 list b: an evaluative phrase while a check is open is dropped and the tutor told", async () => {
+  const { s, last } = await openedCheckStretch("Almost there.", []);
+  const hits = eventsOf(s, "live-speech-filter") as {
+    list: string;
+    regenerated: boolean;
+  }[];
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].list, "b");
+  assert.equal(hits[0].regenerated, true);
+  s.turns[last].done();
+  await s.until(() => s.turns.length === last + 2, "the re-ask");
+  assert.match(
+    problemsIn(s.turns[last + 1].note)[0],
+    /words that judge the answer stay unsaid \(list b\)/,
+  );
+  assert.ok(!said(s).includes("Almost there."));
+});
+
+test("E11 list c: a part the question does not name is dropped and the tutor told", async () => {
+  const { s, last } = await openedCheckStretch("Now look at line 6.", []);
+  const hits = eventsOf(s, "live-speech-filter") as { list: string }[];
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].list, "c");
+  s.turns[last].done();
+  await s.until(() => s.turns.length === last + 2, "the re-ask");
+  assert.match(
+    problemsIn(s.turns[last + 1].note)[0],
+    /parts the question does not name stay unsaid \(list c\)/,
+  );
+  assert.ok(!said(s).includes("line 6"));
+});
+
+test("E11: a sentence that reached audio before the check opened and would have been dropped records void_leaked", async () => {
+  const s = await started({ stored: authored() });
+  const a = "Here is the table.";
+  s.turns[0].say(a, [
+    tag("show", { id: "x2" }, 0),
+    tag("mark", { kind: "underline", on: "x2.L1", id: "m1" }, 5),
+    tag("wait", { s: "60" }, a.length),
+  ]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the first wait");
+  s.callbacks().onSay("ok");
+  await settle();
+  const q = "Now a question.";
+  s.turns[1].say(q, [tag("check", { id: "c1" }, 0)]);
+  s.turns[1].say("It is constant time because of hashing.", []);
+  s.turns[1].say("Over to you.", [tag("wait", { s: "60" }, 12)]);
+  s.turns[1].done();
+  await settle();
+  await s.advance(21_000);
+  const leaks = (
+    eventsOf(s, "live-speech-filter") as { leaked?: boolean; list: string }[]
+  ).filter((e) => e.leaked);
+  assert.equal(leaks.length, 1);
+  assert.equal(leaks[0].list, "a");
+  s.callbacks().onAnswer("c1", "it tests membership");
+  await settle();
+  const n = s.turns.length - 1;
+  const t = "Yes.";
+  s.turns[n].say(t, [
+    tag("verdict", { check: "c1", value: "right" }, t.length),
+    tag("wait", { s: "20" }, t.length),
+  ]);
+  s.turns[n].done();
+  await s.until(() => s.view().phase === "listening", "the verdict");
+  assert.equal(s.row()!.checks.c1.support, "void_leaked");
+  assert.deepEqual(eventsOf(s, "live-check-support"), [
+    { check: "c1", support: "void_leaked" },
+  ]);
+});
+
+/** An authored check answered and given its verdict "wrong" by the app; the
+ * second judge call (the challenge's re-grade) answers `regrade`. */
+async function challengedClass(regrade: Record<string, unknown>) {
+  const payloads: { answer: string; challenge?: { claim: string } }[] = [];
+  let call = 0;
+  const s = await openAuthored({
+    judge: async (request: {
+      answer: string;
+      challenge?: { claim: string };
+    }) => {
+      payloads.push(request);
+      return call++ === 0 ? verdictReply("wrong", false) : regrade;
+    },
+  });
+  s.callbacks().onAnswer("c1", "it is faster");
+  await settle();
+  const n = s.turns.length - 1;
+  const t = "Not yet.";
+  s.turns[n].say(t, [
+    tag("verdict", { check: "c1", value: "wrong" }, t.length),
+    tag("wait", { s: "20" }, t.length),
+  ]);
+  s.turns[n].done();
+  await s.until(() => s.view().phase === "listening", "the verdict");
+  assert.equal(s.row()!.checks.c1.verdict, "wrong");
+  const before = s.turns.length;
+  s.callbacks().onSay("but I said it hashes, that is the membership test");
+  await settle();
+  assert.equal(s.turns.length, before + 1);
+  return { s, payloads, note: s.turns[before].note };
+}
+
+test("a challenge that names a misjudged element changes the recorded verdict and the tutor is told", async () => {
+  const { s, payloads, note } = await challengedClass(
+    verdictReply("right", true, { changed: true, misjudgedElement: "e1" }),
+  );
+  assert.equal(payloads.length, 2);
+  assert.match(payloads[1].challenge?.claim ?? "", /I said it hashes/);
+  assert.equal(s.row()!.checks.c1.verdict, "right");
+  assert.match(note, /\[the app judged check c1: right;/);
+  assert.match(
+    note,
+    /\[the app re-graded check c1 after the learner's challenge and the judgement changed\]/,
+  );
+  assert.deepEqual(
+    (
+      eventsOf(s, "live-verdict-challenge") as {
+        changed: boolean;
+        element?: string;
+      }[]
+    ).map((e) => [e.changed, e.element]),
+    [[true, "e1"]],
+  );
+});
+
+test("mere pushback keeps the verdict: no element is named, so nothing changes", async () => {
+  const { s, payloads, note } = await challengedClass(
+    verdictReply("right", true, { changed: true }),
+  );
+  assert.equal(payloads.length, 2);
+  assert.equal(s.row()!.checks.c1.verdict, "wrong");
+  assert.match(note, /\[the app judged check c1: wrong;/);
+  assert.doesNotMatch(note, /re-graded/);
+  assert.deepEqual(
+    (eventsOf(s, "live-verdict-challenge") as { changed: boolean }[]).map(
+      (e) => e.changed,
+    ),
+    [false],
+  );
 });

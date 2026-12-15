@@ -993,3 +993,138 @@ test("a failure says why: rejected, stalled or fetch", async () => {
   assert.equal(fetched.player.state().failures, 1);
   assert.equal(fetched.player.state().lastFailure, "fetch");
 });
+
+// ---- streamed chunks, ducking, TTS failure ---------------------------------
+
+import { LIVE_DUCK_LEVEL, mergeAlignmentChunks } from "../src/live-player";
+
+/** Every character takes 0.1 s, counted from the chunk's own start. */
+const chunkOf = (text: string): Alignment => ({
+  chars: [...text],
+  starts: [...text].map((_, i) => i / 10),
+  ends: [...text].map((_, i) => (i + 1) / 10),
+});
+
+test("chunk alignments are joined with a running offset", () => {
+  const merged = mergeAlignmentChunks([chunkOf("Hello "), chunkOf("you")]);
+  assert.equal(merged.chars.join(""), "Hello you");
+  // "you" restarts at 0 in its chunk but starts at 0.6 s in the clip.
+  near(merged.starts[6], 0.6);
+  near(merged.ends[8], 0.9);
+  // Without the offset the second chunk would start over at zero.
+  assert.ok(merged.starts[6] > merged.starts[5]);
+});
+
+test("a tag in the second chunk fires at its offset time, not at the chunk's start", async () => {
+  const clock = fakeClock();
+  const fired: number[] = [];
+  const text = "Hello world again.";
+  const player = createLivePlayer<LiveTag>({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    speak: async () => ({
+      alignment: chunkOf(text),
+      chunks: [chunkOf("Hello world "), chunkOf("again.")],
+    }),
+    onTag: () => fired.push(clock.now()),
+  });
+  player.enqueue({ text, tags: [{ at: 12 }] });
+  await flush();
+  clock.advance(1_100);
+  assert.deepEqual(fired, []);
+  clock.advance(100);
+  assert.equal(fired.length, 1);
+  assert.ok(Math.abs(fired[0] - 1_200) <= 20, `fired at ${fired[0]}`);
+  player.destroy();
+});
+
+test("duck lowers the volume to 20 % and unduck restores it without pausing", () => {
+  const volumes: number[] = [];
+  let pauses = 0;
+  const audio: LiveAudio = {
+    play: () => undefined,
+    pause: () => void pauses++,
+    time: () => 0,
+    onEnded: () => {},
+    setVolume: (v) => void volumes.push(v),
+  };
+  const clock = fakeClock();
+  const player = createLivePlayer({
+    audio,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+  assert.equal(LIVE_DUCK_LEVEL, 0.2);
+  player.duck();
+  player.unduck();
+  player.duck(0.5);
+  assert.deepEqual(volumes, [0.2, 1, 0.5]);
+  assert.equal(pauses, 0);
+  player.destroy();
+  player.duck();
+  assert.equal(volumes.length, 3, "nothing after destroy");
+});
+
+test("when the voice fails the sentence goes on as text and the class continues", async () => {
+  const clock = fakeClock();
+  const started: number[] = [];
+  let idle = 0;
+  const player = createLivePlayer({
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+    speak: async () => {
+      throw new Error("tts down");
+    },
+    onSentenceStart: (i) => started.push(i),
+    onIdle: () => void idle++,
+  });
+  player.enqueue({ text: "First sentence here.", tags: [] });
+  player.enqueue({ text: "Second one.", tags: [] });
+  player.endOfReply();
+  await flush();
+  const s = player.state();
+  assert.equal(s.silent, true);
+  assert.equal(s.lastFailure, "fetch");
+  assert.deepEqual(started, [0]);
+  clock.advance(10_000);
+  await flush();
+  assert.deepEqual(started, [0, 1], "the next sentence is still spoken");
+  assert.equal(idle, 1);
+  assert.equal(player.state().failures, 2);
+  player.destroy();
+});
+
+import { resumeOnGesture } from "../src/live-audio";
+
+test("the audio context is resumed on the first user gesture, then listening stops", async () => {
+  const handlers = new Map<string, () => void>();
+  const target = {
+    addEventListener: (type: string, fn: () => void) =>
+      void handlers.set(type, fn),
+    removeEventListener: (type: string) => void handlers.delete(type),
+  };
+  let resumes = 0;
+  const context = {
+    state: "suspended",
+    async resume() {
+      resumes++;
+      if (resumes === 1) throw new Error("not allowed yet");
+      this.state = "running";
+    },
+  };
+  let resumed = 0;
+  resumeOnGesture(context, target, () => void resumed++);
+  assert.equal(resumes, 0, "nothing is resumed before a gesture");
+  handlers.get("pointerdown")?.();
+  await flush();
+  assert.equal(resumes, 1);
+  assert.ok(handlers.size > 0, "a refused resume keeps listening");
+  handlers.get("keydown")?.();
+  await flush();
+  assert.equal(resumes, 2);
+  assert.equal(resumed, 1);
+  assert.equal(handlers.size, 0);
+});

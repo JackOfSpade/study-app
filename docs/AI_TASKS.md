@@ -47,3 +47,13 @@ The voice (ElevenLabs text to speech and Scribe transcription) is not an AI task
 A `complete` operation once judged an answer submitted from a separate editor. It was removed on 2026-11-18: every question is a conversation that a `tutor` reply finishes, and an older saved question that used the editor is answered the same way.
 
 The earlier ChatGPT transport used the same operations. It was removed in November 2026 and survives only in git history; saved records still name it as the `chatgpt-handoff` provider.
+
+## `check-verdict`: the separate verdict step
+
+One learner answer to one live-class check, judged before the tutor speaks. The request carries the check (`id`, `prompt`, `type`, `requiredElements`, `answerTokens`, `rubric`, optional `choiceOptions`), the `answer`, and optionally `hintLevel`, `actualOutput` (a real run; the ground truth for output questions) and `challenge` (`{claim, previous}`). The reply is `{verdict: right|partly|wrong|ask, elements: [{id, met, evidence}], reasonForTutor (<= 240 characters, for the tutor, never shown raw), askBack?, changed?, misjudgedElement?}`.
+
+- The verdict is derived from the elements (all met right, some partly, none wrong). `scripts/lib/verdict-schema.mjs` corrects an inconsistent model verdict and notes it, requires `askBack` for `ask`, rejects an invented element id and caps lengths.
+- A homophone that changes the meaning (cash for cache) returns `ask`, never `wrong`.
+- A challenge is a fresh side-by-side re-grade; the verdict changes only when the reply names an element whose judgement actually differs from the previous one.
+- Client: `src/live-verdict.ts` (`buildVerdictRequest`, `judgeCheck` with one retry and a `fallback` result, `challengeRegrade`) over `verdictRequest` in `src/bridge-client.ts`.
+- Setting: Sonnet low, PROVISIONAL and untested, copied from `assess`. Gold-labelled ladder cases: `scripts/ai-capture/build-verdict-cases.ts`. The wiring into the class is in `docs/drafts/verdict-step.md`.

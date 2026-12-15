@@ -74,16 +74,83 @@ export interface PlanPoint {
   check?: string;
 }
 
+/** The research's question types. */
+export type QuestionType =
+  | "predict_output"
+  | "trace_values"
+  | "find_bug"
+  | "fix_located_bug"
+  | "which_line_slow"
+  | "complexity_named_line"
+  | "complexity_function"
+  | "explain_named_line"
+  | "line_purpose"
+  | "compare_named_options"
+  | "fill_blank"
+  | "choose_data_structure"
+  | "design_tradeoff"
+  | "spot_edge_case"
+  | "recall_definition"
+  | "order_steps"
+  | "read_figure_value"
+  | "identify_region";
+export declare const QUESTION_TYPES: readonly QuestionType[];
+export type WalkthroughMark =
+  "underline" | "box" | "bracket" | "circle" | "highlight" | "none";
+export declare const WALKTHROUGH_MARKS: readonly WalkthroughMark[];
+export declare const WALKTHROUGH_LIMITS: Readonly<
+  Record<string, number | readonly number[]>
+>;
+/** Keys a check may carry besides today's: answerParts, searchSpace and
+ * answerTokens are answer-key data, never shown to the tutor's plan text. */
+export declare const CHECK_AUTHORING_KEYS: readonly string[];
+
+/** An optional, additive walkthrough of a code or table exhibit. Part ids:
+ * "x2", "x2.L4", "x2.L3-L6", "x2.L4.t3", "x2.r2c3". */
+export interface Walkthrough {
+  /** One sentence (5-240). */
+  orient: string;
+  /** Local line ids ("L2") in the order they run for the worked input; [] for
+   * a table exhibit (a code order over 40 ids keeps the first 40). */
+  executionOrder: string[];
+  beats: {
+    id: string;
+    parts: string[];
+    /** At most 25 words, no code symbols. */
+    say: string;
+    mark: WalkthroughMark;
+    asks?: string;
+  }[];
+  subgoals?: { label: string; parts: string[] }[];
+  /** Per-line paraphrases in words, keyed "L3". */
+  lines?: Record<string, string>;
+}
+
 export interface PlanExhibit {
   /** /^x[1-9]\d?$/, unique. */
   id: string;
   title?: string;
   /** svg and photo blocks are briefs until the figure pass fills them. */
   block: ExhibitBlock;
+  walkthrough?: Walkthrough;
+}
+
+/** Optional authored fields of a check. */
+export interface CheckAuthoring {
+  questionType?: QuestionType;
+  questionParts?: string[];
+  /** Answer key. */
+  searchSpace?: string[];
+  /** Answer key. */
+  answerParts?: string[];
+  optionParts?: string[];
+  locateIsAnswer?: boolean;
+  /** Answer key: strings that must not appear before the verdict. */
+  answerTokens?: string[];
 }
 
 /** A check in today's short or choice shape, with its id (/^c[1-9]\d?$/). */
-export type PlanCheck = SlideCheck & { id: string };
+export type PlanCheck = SlideCheck & { id: string } & CheckAuthoring;
 
 export interface PlanDetour {
   /** The path topic key the skill belongs to ("PY:T02"). */
@@ -146,7 +213,7 @@ export interface ClassPlanError extends Error {
 export declare function normalizeClassPlan(
   raw: unknown,
   options?: NormalizeClassPlanOptions,
-): { plan: ClassPlan; dropped: string[] };
+): { plan: ClassPlan; dropped: string[]; notes: string[] };
 
 /** The soft problems of an accepted plan (a lecture that is not its topic's
  * last planned shorter than `shortLecture` minutes; board layout; numbers a

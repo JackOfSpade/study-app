@@ -82,6 +82,8 @@ import { createLiveListen } from "./live-listen";
 import type { LiveListen } from "./live-listen";
 import type { ClassroomStore } from "./classroom-store";
 import { topicKey } from "./classroom-types";
+import { isQuickTopicKey } from "./lesson-cards";
+import { planFailureFields } from "./quick-lesson";
 import type { ClassroomTopic, NoteRecord, Rating } from "./classroom-types";
 import { createVoiceClient } from "./classroom-voice";
 import type { VoiceClient } from "./classroom-voice";
@@ -106,9 +108,46 @@ import {
   dropExhibitMarks,
   dropMark,
   emptyMarks,
+  MARKS_ON_SCREEN_MAX,
+  markExhibits,
   markTargets,
 } from "./live-marks";
-import type { MarkBook } from "./live-marks";
+import type { LiveMark, MarkBook } from "./live-marks";
+import {
+  classifyCheckPrompt,
+  gateMarkId,
+  marksToClear,
+  readPauseMs,
+} from "./live-check-gate";
+import {
+  covers,
+  deixisLint,
+  findPartRefs,
+  freezeFilter,
+  overlaps,
+  speechFilter,
+  supportLevel,
+  toValMark,
+  validateAtOpen,
+} from "./live-check-validate";
+import { verdictRequest } from "./bridge-client";
+import type {
+  CheckSpec,
+  FreezeOp,
+  SupportEvent,
+  SupportLevel,
+} from "./live-check-validate";
+import {
+  buildVerdictRequest,
+  challengeRegrade,
+  judgeCheck,
+} from "./live-verdict";
+import type {
+  VerdictCall,
+  VerdictRequest,
+  VerdictResult,
+} from "./live-verdict";
+import type { Verdict, VerdictValue } from "../scripts/lib/verdict-schema.mjs";
 import {
   NOTE_BYTES_MAX,
   PARTS_NOTE_BYTES,
@@ -289,6 +328,11 @@ export interface LiveClassHost extends Pick<
   listen?: typeof createLiveListen;
   prepare?: typeof prepareLiveClass;
   makeSlide?: typeof makeSlide;
+  /** The verdict judge's call (`check-verdict`, src/live-verdict.ts): sends
+   * the request, resolves to the raw reply. Absent, an authored check is
+   * judged through `request`, and a legacy check is not judged at all: the
+   * tutor's own verdict stands. */
+  judge?: VerdictCall;
   /** Milliseconds. */
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => number;
@@ -302,6 +346,9 @@ export interface LiveClassHost extends Pick<
 }
 
 export interface LiveOpenOptions {
+  /** A new one-off lesson: what the learner asked for and what they know.
+   * Written with the first class; later classes read it from that one. */
+  quick?: { request: string; known: string };
   /** The learner's own rating; sent only when the topic has no profile. */
   rating?: Rating;
   /** When the learning path last saw the learner fail the topic, given only
@@ -334,6 +381,8 @@ export interface LiveClassReport {
   depth: number;
   /** Marks the report as a live class's. */
   live: true;
+  /** Whether the class is a one-off lesson. */
+  quick: boolean;
   /** The screen the learner is on (the view's phase). */
   stage: LiveViewPhase;
   replay: boolean;
@@ -921,6 +970,16 @@ export function createLiveClass(host: LiveClassHost) {
   let prepRun: Promise<void> = Promise.resolve();
   /** How the open class was asked for. */
   let asked: LiveOpenOptions = {};
+  /** The open one-off lesson's request and what the learner knows, from the
+   * open options or its first stored class; absent on a curriculum class. */
+  let quickAsk: { request: string; known: string } | undefined;
+  /** Whether the open class is a one-off lesson: it joins no curriculum. */
+  const isQuick = () => !!topic && isQuickTopicKey(topicKey(topic));
+  /** The topic and kind every lifecycle event carries. */
+  const whoIs = () => ({
+    topic: topic ? topicKey(topic) : undefined,
+    quick: isQuick(),
+  });
   /** The lecture of the topic that is open (src/live-series.ts): its row is
    * `lectureKey(topicKey, lecture)`. */
   let lecture = 1;
@@ -1038,6 +1097,38 @@ export function createLiveClass(host: LiveClassHost) {
   let questions: string[] = [];
   let problems: string[] = [];
   let newlyShown: string[] = [];
+  // Check gates (memory only, re-derivable): the reply an exhibit was first
+  // shown / first marked in, when it first rendered, and the holds logged.
+  const shownIn = new Map<string, number>();
+  const markedIn = new Map<string, number>();
+  const renderedAt = new Map<string, number>();
+  const heldLogged = new Set<string>();
+  /** E4: the voice is held at a check tag until its exhibit has been read. */
+  let readHold:
+    | {
+        id: string;
+        tag: ReplyTag;
+        at: number;
+        timer: number;
+        since: number;
+        requiredMs: number;
+        elapsedMs: number;
+        remainMs: number;
+      }
+    | undefined;
+  /** A check was held in the reply being said: set by `applyReading`. */
+  let heldNow: { exhibit: string; reason: string } | undefined;
+  /** Turns whose words after a held check were dropped. */
+  const cutTurns = new Set<number>();
+  /** Turns in which a check was held. */
+  const heldTurns = new Set<number>();
+  /** The tutor was asked again (in place of its held check) and has not yet
+   * answered without a hold: no second re-ask. */
+  let heldRun = false;
+  /** The cut stretch is to be re-asked at its end. */
+  let reAskNow = false;
+  /** The cut stretch ended without a re-ask (second hold): listen. */
+  let heldEnd = false;
   /** Exhibits whose parts an early note already listed, before the voice
    * reached the tag that shows them. */
   const toldEarly = new Set<string>();
@@ -1092,6 +1183,34 @@ export function createLiveClass(host: LiveClassHost) {
   let failedCards: { id: string; timer: number }[] = [];
   /** When the learner last typed: a wait they are typing in is theirs. */
   let typedAt = -Infinity;
+
+  // The typed gates (memory only) --------------------------------------------
+  /** The app's verdict of each open check's answer, until the tutor's tag
+   * (or the check's end) uses it. */
+  const appVerdict = new Map<string, VerdictValue>();
+  /** The last judged answer, kept for a challenge's re-grade. */
+  let lastJudged:
+    | {
+        check: string;
+        request: VerdictRequest;
+        verdict: string;
+        elements: Verdict["elements"];
+      }
+    | undefined;
+  /** The verdict call being waited for (a counter, and the seq it is for). */
+  let verdictToken = 0;
+  /** What each check has earned in help so far (E15). */
+  const supportEvents = new Map<string, SupportEvent[]>();
+  /** Speech-filter re-asks used per check since the learner last spoke. */
+  const speechTries = new Map<string, number>();
+  /** Tutor stretches finished since the learner last took a turn. */
+  let stretchesSince = 0;
+  /** The words of the tutor's last stretch, by sentence. */
+  let lastStretch: { turn: number; sentences: string[] } = {
+    turn: 0,
+    sentences: [],
+  };
+  let deixisMarks = 0;
 
   // -----------------------------------------------------------------------
   // Clock and screen
@@ -1328,7 +1447,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (earlierLecture) return {};
     if (moreToCome())
       return host.canPrepare?.() !== false ? { nextClass: lecture + 1 } : {};
-    return host.takeQuestion ? { canTakeQuestion: true } : {};
+    return host.takeQuestion && !isQuick() ? { canTakeQuestion: true } : {};
   }
 
   function render() {
@@ -1740,6 +1859,647 @@ export function createLiveClass(host: LiveClassHost) {
     };
   }
 
+  const linesOf = (id: string): number => {
+    const block = exhibitOf(id)?.block as
+      { kind: string; code?: string; rows?: unknown[] } | undefined;
+    if (!block) return 0;
+    if (block.kind === "code")
+      return String(block.code ?? "")
+        .split("\n")
+        .filter((line) => line.trim()).length;
+    if (block.kind === "table") return (block.rows?.length ?? 0) + 1;
+    return 0;
+  };
+  const markable = (id: string): boolean => {
+    const kind = (exhibitOf(id)?.block as { kind?: string } | undefined)?.kind;
+    return kind === "code" || kind === "table";
+  };
+
+  /** E1 and E2: why a live check may not open yet, if it may not. */
+  function checkHold(
+    id: string,
+    to: Books,
+  ): { problem: string; exhibit: string; reason: string } | undefined {
+    const own = (index?.pointOfCheck(id)?.exhibits ?? []).filter((x) =>
+      to.shown.includes(x),
+    );
+    const fresh = own.find((x) => shownIn.get(x) === lastTurn);
+    if (fresh)
+      return {
+        exhibit: fresh,
+        reason: "first-shown",
+        problem: `check ${id} held: exhibit ${fresh} was first shown in this reply; walk through it first (point at what it shows) and ask in a later reply`,
+      };
+    if (DRAWING) {
+      const candidates = own.filter((x) => markable(x) && linesOf(x) > 1);
+      const marked = (x: string) => {
+        const at = markedIn.get(x);
+        return at === undefined
+          ? to.marks.list.some((m) =>
+              markTargets(m).some((t) => t.exhibit === x),
+            )
+          : at < lastTurn;
+      };
+      if (candidates.length && !candidates.some(marked))
+        return {
+          exhibit: candidates[0],
+          reason: "unmarked",
+          problem: `check ${id} held: nothing on ${candidates[0]} was pointed at yet; point at the part you will ask about in a completed stretch first`,
+        };
+    }
+    return undefined;
+  }
+
+  /** E3 and E4: takes down marks that would give the answer away, and
+   * measures the read pause (measure-only: no safe hold point exists). */
+  function clearCheckMarks(id: string, to: Books) {
+    const own = index?.pointOfCheck(id)?.exhibits ?? [];
+    if (!own.length) return;
+    const kind = classifyCheckPrompt(index?.check(id)?.prompt ?? "");
+    const on = to.marks.list.filter((m) =>
+      markTargets(m).some((t) => own.includes(t.exhibit)),
+    );
+    const spec = authoredSpec(id, own);
+    // A legacy check (no authoring fields) is cleared as it always was.
+    if (!spec) {
+      const cleared = marksToClear(on, kind);
+      if (cleared.length) {
+        const gone = new Set(cleared.map((c) => c.id));
+        to.marks = {
+          made: to.marks.made,
+          list: to.marks.list.filter((m) => !gone.has(gateMarkId(m))),
+        };
+        host.log("live-check-marks-cleared", { check: id, kind, cleared });
+      }
+      return;
+    }
+    const board = (to.scratch?.elements ?? []).flatMap((el, row) => {
+      const text = (el as { text?: unknown }).text;
+      return typeof text === "string" ? [{ row, text }] : [];
+    });
+    const actions = validateAtOpen(
+      spec,
+      on.map((m) => ({
+        ...toValMark(m),
+        ...(m.text ? { label: m.text } : {}),
+      })),
+      { board },
+    );
+    const gone = new Set(actions.clear.map((c) => c.id));
+    const bare = new Set(actions.stripLabels.map((c) => c.id));
+    if (actions.hideRows.length && to.scratch) {
+      const hide = actions.hideRows.flatMap((row) => {
+        const el = to.scratch?.elements[row];
+        return el ? [el.id] : [];
+      });
+      if (hide.length) {
+        const change = { ops: [{ op: "remove", ids: hide }] } as never;
+        const ops = [...to.scratch.ops, ...(change as { ops: never[] }).ops];
+        const elements = applyChange(to.scratch.elements, change, "tutor");
+        to.scratch = {
+          ...to.scratch,
+          ops,
+          elements,
+          block: {
+            kind: "board",
+            alt: LIVE_SCRATCH_ALT,
+            change: { ops },
+          } as unknown as LiveViewExhibit["block"],
+        };
+      }
+    }
+    if (gone.size || bare.size) {
+      to.marks = {
+        made: to.marks.made,
+        list: to.marks.list
+          .filter((m) => !gone.has(gateMarkId(m)))
+          .map((m) => {
+            if (!bare.has(gateMarkId(m)) || m.text === undefined) return m;
+            const { text: _text, ...rest } = m;
+            return rest;
+          }),
+      };
+    }
+    if (gone.size || bare.size || actions.hideRows.length) {
+      host.log("live-check-marks-cleared", {
+        check: id,
+        kind,
+        type: actions.type,
+        cleared: actions.clear,
+        ...(bare.size ? { labelsStripped: actions.stripLabels } : {}),
+        ...(actions.hideRows.length ? { hiddenRows: actions.rowReasons } : {}),
+        ...(actions.locators.length ? { locators: actions.locators } : {}),
+      });
+    }
+  }
+
+  /** The plan check as the validator reads it, or undefined for a legacy
+   * check that has none of the authoring fields. */
+  function authoredSpec(id: string, own: string[]): CheckSpec | undefined {
+    const c = index?.check(id) as unknown as
+      (CheckSpec & { prompt: string }) | undefined;
+    if (!c) return undefined;
+    const has =
+      !!c.questionType ||
+      !!c.questionParts?.length ||
+      !!c.searchSpace?.length ||
+      !!c.answerParts?.length ||
+      !!c.optionParts?.length ||
+      c.locateIsAnswer !== undefined ||
+      !!c.answerTokens?.length;
+    if (!has) return undefined;
+    // The exhibit its parts are on, not merely the point's first one: "line 4"
+    // names x2's line when the check asks about x2 and the point also owns x1.
+    const named = [
+      ...(c.questionParts ?? []),
+      ...(c.searchSpace ?? []),
+      ...(c.answerParts ?? []),
+    ]
+      .map((part) => String(part).split(".")[0])
+      .find((x) => own.includes(x));
+    return { ...c, id, exhibit: c.exhibit ?? named ?? own[0] };
+  }
+
+  /** E4: what the read pause of a check needs, if its exhibit has rendered. */
+  function readNeed(id: string) {
+    const own = (index?.pointOfCheck(id)?.exhibits ?? []).filter(
+      (x) => renderedAt.has(x) && markable(x),
+    );
+    let best:
+      { requiredMs: number; elapsedMs: number; remainMs: number } | undefined;
+    for (const x of own) {
+      const requiredMs = readPauseMs(linesOf(x));
+      const elapsedMs = Math.max(0, clock() - (renderedAt.get(x) ?? clock()));
+      const remainMs = Math.min(20000, Math.max(0, requiredMs - elapsedMs));
+      if (!best || remainMs > best.remainMs)
+        best = { requiredMs, elapsedMs, remainMs };
+    }
+    return best;
+  }
+
+  /** Ends the read hold. `apply`: the check tag is applied now; `resume`:
+   * the voice is let go on (a caller that stops or pauses the voice does
+   * that itself). */
+  function endReadHold(apply: boolean, resume: boolean) {
+    const hold = readHold;
+    if (!hold) return;
+    readHold = undefined;
+    clearTimer(hold.timer);
+    host.log("live-check-pause", {
+      check: hold.id,
+      requiredMs: hold.requiredMs,
+      elapsedMs: hold.elapsedMs,
+      waitedMs: Math.min(hold.remainMs, Math.max(0, now() - hold.since)),
+      reason: "held",
+    });
+    if (!apply) return;
+    const sentence = sentences.get(hold.at);
+    if (!sentence || sentence.abandoned || !player) return;
+    if (resume) player.resume();
+    onTag(hold.tag, hold.at, true);
+  }
+
+  /** Cuts the stretch at a held check: what follows the tag is neither
+   * spoken nor kept, and the tutor is asked again unless it already was. */
+  function cutHeld(
+    sentence: Sentence,
+    tag: ReplyTag,
+    held: { exhibit: string; reason: string },
+  ) {
+    const turnId = sentence.turn;
+    cutTurns.add(turnId);
+    heldTurns.add(turnId);
+    const reAsk = !heldRun;
+    const once = `${turnId}:${tag.attrs.id}`;
+    if (!heldLogged.has(once)) {
+      heldLogged.add(once);
+      host.log("live-check-held", {
+        check: tag.attrs.id,
+        exhibit: held.exhibit,
+        reason: held.reason,
+      });
+      // What was done about it; the held event's own fields are unchanged.
+      host.log("live-check-cut", {
+        check: tag.attrs.id,
+        cut: true,
+        reAsked: reAsk,
+      });
+    }
+    const keep = Math.max(0, tag.at);
+    const before = sentence.text.slice(0, keep).trim();
+    const full = sentence.text.trim();
+    player?.stop();
+    if (sentence.entry)
+      sentence.entry.cut = Math.min(sentence.entry.cut ?? keep, keep);
+    const last = books.transcript[books.transcript.length - 1];
+    if (
+      full &&
+      sentence.entry &&
+      last?.role === "tutor" &&
+      last.text.endsWith(full)
+    ) {
+      const head = last.text.slice(0, last.text.length - full.length).trim();
+      const text = [head, before].filter(Boolean).join(" ");
+      if (text) last.text = text;
+      else books.transcript.pop();
+    }
+    abandon();
+    ending = undefined;
+    prefetch = undefined;
+    if (reAsk) {
+      heldRun = true;
+      reAskNow = true;
+    } else heldEnd = true;
+    // The rest of the turn is ignored; when it is over the class goes on.
+    if (!gen) player?.endOfReply();
+    render();
+  }
+
+  const ownOf = (id: string): string[] =>
+    index?.pointOfCheck(id)?.exhibits ?? [];
+
+  const partsOfMark = (mark: Pick<LiveMark, "targets" | "from" | "to">) =>
+    markTargets(mark).map((t) =>
+      t.part ? `${t.exhibit}.${t.part}` : t.exhibit,
+    );
+
+  /** Whether the plan has any check with authoring fields. A legacy plan has
+   * none, and none of the typed gates run for it. */
+  function authoredPlan(): boolean {
+    return (plan?.checks ?? []).some((c) => !!authoredSpec(c.id, ownOf(c.id)));
+  }
+
+  const speechProblem = (list: string, id: string) =>
+    `your last sentence was not said: while check ${id} is open, ${
+      list === "a"
+        ? "words that are the answer"
+        : list === "b"
+          ? "words that judge the answer"
+          : "parts the question does not name"
+    } stay unsaid (list ${list}). Say the question again plainly, or wait.`;
+
+  // E5: what the note's screen line says, from the controller's memory.
+  function screenOf(at: Books): NoteParts["screen"] | undefined {
+    if (!DRAWING || replay || !authoredPlan()) return undefined;
+    const ids = at.shown.filter((id) => id !== SCRATCH_ID && markable(id));
+    if (!ids.length) return undefined;
+    const said = lastStretch.sentences.join(" ");
+    const exhibits = ids.map((id) => {
+      const mine = at.marks.list.filter((m) => markExhibits(m).includes(id));
+      const ago = Math.max(0, turnSeq - (shownIn.get(id) ?? turnSeq));
+      const named = [...new Set(findPartRefs(said, id).map((ref) => ref.part))];
+      const up = mine.flatMap((m) => partsOfMark(m));
+      return {
+        id,
+        shownAgo: ago,
+        marks: mine.length,
+        unmarkedStretches: mine.length ? 0 : ago,
+        named,
+        unmarkedNamed: named.filter(
+          (part) => !up.some((q) => covers(q, part) || overlaps(q, part)),
+        ),
+      };
+    });
+    const marksDetail = at.marks.list.flatMap((m) => {
+      const id = m.id ?? m.key;
+      const on = partsOfMark(m)[0];
+      return id && on ? [{ id, kind: m.kind, on }] : [];
+    });
+    return { exhibits, marksDetail, openCheck: at.openCheck };
+  }
+
+  // E6: a line or row named with no mark at its sentence gets an underline.
+  function lintDeixis(sentence: Sentence, at: number) {
+    if (
+      replay ||
+      !DRAWING ||
+      books.openCheck ||
+      !authoredPlan() ||
+      sentence.filler ||
+      sentence.opener ||
+      !sentence.entry
+    )
+      return;
+    const exhibit = [...books.shown].reverse().find((id) => markable(id));
+    if (!exhibit) return;
+    const own = sentence.tags
+      .filter((tag) => tag.name === "mark")
+      .map((tag) => ({
+        on: (tag.attrs.on ?? tag.attrs.from ?? "")
+          .split(",")
+          .map((part) => part.trim())
+          .filter(Boolean),
+      }));
+    let inserted = false;
+    for (const fix of deixisLint(sentence.text, own, null, { exhibit })) {
+      if ("log" in fix) {
+        host.log("live-deixis", {
+          action: "logged",
+          sentence: at,
+          why: fix.log,
+        });
+        continue;
+      }
+      const part = fix.insert.on;
+      const logged = (why: string) =>
+        host.log("live-deixis", { action: "logged", sentence: at, part, why });
+      if (inserted || books.marks.list.length >= MARKS_ON_SCREEN_MAX - 1) {
+        logged("limit");
+        continue;
+      }
+      const attrs = {
+        kind: "underline",
+        on: part,
+        id: `d${++deixisMarks}`,
+        color: "accent",
+      };
+      const reading = interpretTag(
+        { name: "mark", attrs, at: 0 },
+        tagContext(),
+      );
+      if ("problem" in reading || reading.kind !== "mark") {
+        logged("refused");
+        continue;
+      }
+      const found = view?.checkMark?.(reading.mark);
+      if (
+        found?.missing.length ||
+        found?.ambiguous.length ||
+        found?.undrawable
+      ) {
+        logged("not-found");
+        continue;
+      }
+      applyReading(reading);
+      sentence.entry.tags?.push({ name: "mark", attrs, at: 0 });
+      inserted = true;
+      dirty = true;
+      host.log("live-deixis", { action: "inserted", sentence: at, part });
+      render();
+    }
+  }
+
+  const SPEECH_LISTS = {
+    answer_token: "a",
+    evaluative: "b",
+    out_of_scope: "c",
+  } as const;
+  const SPEECH_FIXED_LINE =
+    "That is what I am asking. Take your time, or say pass.";
+
+  /** E11: a sentence of the stretch being read, while a check is open. Gives
+   * nothing back when it may be spoken; "stop" when it was dropped and the
+   * rest of the stretch is cut; else the sentence to speak in its place. */
+  function filterSpeech(
+    turn: Turn,
+    tags: readonly ReplyTag[],
+    text: string,
+  ): "stop" | { text: string; kept: readonly ReplyTag[] } | undefined {
+    if (replay || !plan || !plan.checks.length) return undefined;
+    if (tags.some((tag) => tag.name === "verdict" || tag.name === "check"))
+      return undefined;
+    const id = (books.openCheck ? ahead().books.openCheck : null) ?? null;
+    if (!id) return undefined;
+    const spec = authoredSpec(id, ownOf(id));
+    if (!spec) return undefined;
+    const hit = speechFilter(text, spec, {});
+    if (!hit.drop || !hit.list) return undefined;
+    const list = SPEECH_LISTS[hit.list];
+    const tries = speechTries.get(id) ?? 0;
+    speechTries.set(id, tries + 1);
+    cutTurns.add(turn.id);
+    const stays = (tag: ReplyTag) =>
+      FLOW_TAGS.has(tag.name) || tag.name === "verdict";
+    if (!tries) {
+      problems.push(speechProblem(list, id));
+      reAskNow = true;
+      host.log("live-speech-filter", {
+        check: id,
+        list,
+        regenerated: true,
+        fixedLine: false,
+      });
+      return "stop";
+    }
+    heldEnd = true;
+    host.log("live-speech-filter", {
+      check: id,
+      list,
+      regenerated: false,
+      fixedLine: true,
+    });
+    return {
+      text: SPEECH_FIXED_LINE,
+      kept: tags.filter(stays).map((tag) => ({ ...tag, at: 0 })),
+    };
+  }
+
+  /** E11: a sentence that reached audio while a check was open and would
+   * have been dropped: the check is void. */
+  function checkLeak(sentence: Sentence, at: number) {
+    const id = books.openCheck;
+    if (
+      replay ||
+      !id ||
+      sentence.filler ||
+      sentence.opener ||
+      sentence.text === SPEECH_FIXED_LINE ||
+      sentence.tags.some((t) => t.name === "check" || t.name === "verdict")
+    )
+      return;
+    const spec = authoredSpec(id, ownOf(id));
+    const hit = spec ? speechFilter(sentence.text, spec, {}) : undefined;
+    if (!hit?.drop || !hit.list) return;
+    supportEvents.set(id, [...(supportEvents.get(id) ?? []), "void_leaked"]);
+    host.log("live-speech-filter", {
+      check: id,
+      list: SPEECH_LISTS[hit.list],
+      regenerated: false,
+      fixedLine: false,
+      leaked: true,
+      sentence: at,
+    });
+  }
+
+  /** E14, as defence in depth only: a mark or board change reaching the
+   * controller while a check is open is stripped. The relay refuses these
+   * first; the three exceptions of freezeFilter stay disabled. */
+  function frozen(
+    reading: Exclude<TagReading, { problem: string }>,
+    turn: number,
+  ): boolean {
+    const id = books.openCheck;
+    if (replay || !id || (reading.kind !== "mark" && reading.kind !== "board"))
+      return false;
+    const spec = authoredSpec(id, ownOf(id));
+    if (!spec) return false;
+    const op: FreezeOp =
+      reading.kind === "mark"
+        ? {
+            type: "mark",
+            kind: reading.mark.kind,
+            on: partsOfMark(reading.mark),
+            colour: reading.mark.color,
+            ...(reading.mark.text ? { label: reading.mark.text } : {}),
+          }
+        : { type: "board", text: JSON.stringify(reading.change) };
+    const result = freezeFilter(
+      op,
+      { ...spec, openPolicy: { allowRepulse: false, allowScribe: false } },
+      {
+        validatedLocators: [],
+        lastRequestedRung: null,
+        helpRequestedSinceLastRung: false,
+        lastLearnerUtterance: "",
+      },
+    );
+    if (result.allow) return false;
+    host.log("live-freeze-strip", {
+      check: id,
+      kind: reading.kind,
+      reason: result.reason,
+      turn,
+    });
+    return true;
+  }
+
+  /** E15: the support a check earned, recorded (and logged) with its result;
+   * nothing that credits mastery reads it. Only for an authored check. */
+  function supportOf(id: string): SupportLevel | undefined {
+    if (!authoredSpec(id, ownOf(id))) return undefined;
+    const level = supportLevel(supportEvents.get(id) ?? []);
+    host.log("live-check-support", { check: id, support: level });
+    return level;
+  }
+
+  /** The verdict judge's call for a check: the host's, else the bridge's for
+   * a check with authoring fields. A legacy check has none (the tutor's own
+   * verdict stands). */
+  function judgeFor(id: string): VerdictCall | undefined {
+    if (replay || !authoredSpec(id, ownOf(id))) return undefined;
+    return host.judge ?? ((payload) => verdictRequest(payload));
+  }
+
+  /** A learner line that disputes a verdict. */
+  const CHALLENGE =
+    /\b(but|disagree|that'?s not|not right|i (said|meant|wrote)|you (said|marked)|my answer|should (count|be)|actually|why (is|was|did) (that|it|you)|mistake|unfair|already (said|did))\b/i;
+
+  /** The verdict step: the app judges the learner's answer (or re-grades a
+   * challenge) before the tutor is asked to reply. `go` sends the tutor's
+   * note, with the judgement when there is one. Answers whether the call was
+   * started; false means the caller sends at once, as it always did. */
+  function judgeFirst(
+    id: string,
+    text: string,
+    challenge: boolean,
+    go: (judged?: NonNullable<NoteParts["judged"]>) => void,
+  ): boolean {
+    const call = judgeFor(id);
+    const planCheck = index?.check(id);
+    if (!call || !planCheck) return false;
+    const token = ++verdictToken;
+    const mine = seq;
+    const t0 = now();
+    const prior =
+      challenge && lastJudged?.check === id ? lastJudged : undefined;
+    if (challenge && !prior) return false;
+    const finish = (judged?: NonNullable<NoteParts["judged"]>) => {
+      if (token !== verdictToken || mine !== seq || !live()) return;
+      go(judged);
+    };
+    let request: VerdictRequest;
+    try {
+      request = prior?.request ?? buildVerdictRequest(planCheck, text);
+    } catch {
+      return false;
+    }
+    const run = prior
+      ? challengeRegrade(
+          request,
+          { verdict: prior.verdict, elements: prior.elements },
+          text,
+          call,
+        )
+      : judgeCheck(request, call);
+    void run.then((result: VerdictResult) => {
+      const ms = Math.round(now() - t0);
+      if (result.fallback || !result.verdict) {
+        host.log("live-verdict", {
+          check: id,
+          verdict: null,
+          source: "tutor",
+          ms,
+          fallback: true,
+        });
+        return finish();
+      }
+      const keyText = new Map(
+        request.check.requiredElements.map((e) => [e.id, e.text]),
+      );
+      const judged = {
+        id,
+        verdict: result.verdict,
+        met: result.elements
+          .filter((e) => e.met)
+          .map((e) => keyText.get(e.id) ?? e.id),
+        reason: result.reasonForTutor,
+        ...(result.askBack ? { askBack: result.askBack } : {}),
+      };
+      if (prior) {
+        const stored = books.checks[id];
+        const flips =
+          result.changed === true &&
+          !!result.misjudgedElement &&
+          result.verdict !== "ask" &&
+          !!stored &&
+          stored.verdict !== "skipped" &&
+          stored.verdict !== result.verdict;
+        host.log("live-verdict-challenge", {
+          check: id,
+          changed: flips,
+          verdict: result.verdict,
+          ...(result.misjudgedElement
+            ? { element: result.misjudgedElement }
+            : {}),
+          ms,
+        });
+        if (flips && stored && result.verdict !== "ask") {
+          books.checks[id] = { ...stored, verdict: result.verdict };
+          if (books.panel?.id === id)
+            books.panel = { ...books.panel, verdict: result.verdict };
+          lastJudged = {
+            check: id,
+            request,
+            verdict: result.verdict,
+            elements: result.elements,
+          };
+          void checkpoint();
+        }
+        return finish({
+          ...judged,
+          verdict: flips ? result.verdict : (prior.verdict as never),
+          ...(flips ? { changed: true } : {}),
+        });
+      }
+      appVerdict.set(id, result.verdict);
+      lastJudged = {
+        check: id,
+        request,
+        verdict: result.verdict,
+        elements: result.elements,
+      };
+      host.log("live-verdict", {
+        check: id,
+        verdict: result.verdict,
+        source: "app",
+        ms,
+        fallback: false,
+      });
+      finish(judged);
+    });
+    return true;
+  }
+
   /** Closes the open check with no judgement: the tutor left it. */
   function leaveCheck(to: Books) {
     const id = to.openCheck;
@@ -1779,6 +2539,10 @@ export function createLiveClass(host: LiveClassHost) {
           }
         if (!to.shown.includes(reading.id)) {
           to.shown.push(reading.id);
+          if (real) {
+            shownIn.set(reading.id, lastTurn);
+            renderedAt.set(reading.id, clock());
+          }
           // Its parts are listed once: not again if an early note did.
           if (real && !toldEarly.delete(reading.id))
             newlyShown.push(reading.id);
@@ -1792,6 +2556,10 @@ export function createLiveClass(host: LiveClassHost) {
         break;
       case "mark":
         to.marks = addMark(to.marks, reading.mark).book;
+        if (real)
+          for (const target of markTargets(reading.mark))
+            if (!markedIn.has(target.exhibit))
+              markedIn.set(target.exhibit, lastTurn);
         break;
       case "unmark":
         to.marks = clearMarks(to.marks, reading.id);
@@ -1864,10 +2632,19 @@ export function createLiveClass(host: LiveClassHost) {
         // adds evidence without judging the response.
         break;
       case "check":
+        if (real && to.openCheck !== reading.id) {
+          const held = checkHold(reading.id, to);
+          if (held) {
+            if (!problems.includes(held.problem)) problems.push(held.problem);
+            heldNow = { exhibit: held.exhibit, reason: held.reason };
+            break;
+          }
+        }
         if (to.openCheck !== reading.id) {
           // The tutor moved on from a check it left unanswered.
           leaveCheck(to);
           to.answered = false;
+          if (real) clearCheckMarks(reading.id, to);
         }
         to.openCheck = reading.id;
         to.panel = panelOf(reading.id);
@@ -1898,13 +2675,29 @@ export function createLiveClass(host: LiveClassHost) {
         }
         // The first judgement stands: a check is never judged twice.
         const had = to.checks[reading.check];
+        let value: "right" | "partly" | "wrong" = reading.value;
+        if (real && (!had || had.verdict === "skipped")) {
+          // The app's own verdict wins when the tutor's tag disagrees.
+          const app = appVerdict.get(reading.check);
+          if (app && app !== "ask" && app !== value) {
+            host.log("live-verdict-override", {
+              check: reading.check,
+              tutor: value,
+              app,
+            });
+            value = app;
+          }
+          appVerdict.delete(reading.check);
+        }
+        const support = real ? supportOf(reading.check) : undefined;
         if (!replay && (!had || had.verdict === "skipped"))
           to.checks[reading.check] = {
-            verdict: reading.value,
+            verdict: value,
             ...(answers[reading.check]
               ? { answer: answers[reading.check] }
               : {}),
             at: clock(),
+            ...(support ? { support } : {}),
           };
         to.openCheck = null;
         to.answered = false;
@@ -1913,7 +2706,7 @@ export function createLiveClass(host: LiveClassHost) {
             id: reading.check,
             kind: "short" as const,
           }),
-          verdict: reading.value,
+          verdict: value,
         };
         break;
       }
@@ -1949,11 +2742,12 @@ export function createLiveClass(host: LiveClassHost) {
     return { books: next, shows };
   }
 
-  function onTag(tag: ReplyTag, at: number) {
+  function onTag(tag: ReplyTag, at: number, afterPause = false) {
     const sentence = sentences.get(at) ?? enqueuing;
     if (!sentence || !topic) return;
     sentence.fired.add(tag);
     touch();
+    if (!replay && cutTurns.has(sentence.turn)) return;
     const first = interpretTag(tag, tagContext());
     // A `<wait for>` naming a slide asked for in this class, which ended
     // (made or not) during this reply, before the voice reached the wait: a
@@ -1988,6 +2782,38 @@ export function createLiveClass(host: LiveClassHost) {
       // A board refused for any reason but an open check is drawn again.
       if (tag.name === "board" && !books.openCheck) boardRefused = true;
       return;
+    }
+    // E14, defence in depth: the relay already refuses these while a check is
+    // open; anything that still reaches here is stripped and logged.
+    if (frozen(reading, sentence.turn)) return;
+    if (
+      reading.kind === "check" &&
+      !afterPause &&
+      books.openCheck !== reading.id &&
+      !checkHold(reading.id, books)
+    ) {
+      // E4: the question waits until the exhibit has had time to be read.
+      const need = readNeed(reading.id);
+      if (need && need.remainMs > 0 && player && !paused && !readHold) {
+        player.pause();
+        readHold = {
+          id: reading.id,
+          tag,
+          at,
+          since: now(),
+          timer: setTimer(() => endReadHold(true, true), need.remainMs),
+          ...need,
+        };
+        return;
+      }
+      if (need)
+        host.log("live-check-pause", {
+          check: reading.id,
+          requiredMs: need.requiredMs,
+          elapsedMs: need.elapsedMs,
+          waitedMs: 0,
+          reason: "none-needed",
+        });
     }
     if (reading.kind === "mark") {
       // The page looks for what the mark points at before anything is
@@ -2082,7 +2908,13 @@ export function createLiveClass(host: LiveClassHost) {
         reading.kind === "hide" &&
         made.has(reading.id) &&
         books.shown.includes(reading.id);
+      heldNow = undefined;
       applyReading(reading);
+      const heldHere = (() => heldNow)();
+      if (heldHere) {
+        cutHeld(sentence, tag, heldHere);
+        return;
+      }
       if (reading.kind === "board") {
         if (books.scratch && boardWithin !== undefined)
           books.scratch = { ...books.scratch, withinMs: boardWithin };
@@ -2400,7 +3232,10 @@ export function createLiveClass(host: LiveClassHost) {
         id: job.id,
         waitedMs: Math.round(job.startedAt - job.askedAt),
       });
-    const note = host.intake.note(topicKey(t));
+    // A one-off lesson has no note: it is not part of the learner's path.
+    const note = isQuickTopicKey(topicKey(t))
+      ? undefined
+      : host.intake.note(topicKey(t));
     const words = learnerWords(note);
     const profile =
       note?.state === "ready" && note.profile ? note.profile : undefined;
@@ -2441,7 +3276,7 @@ export function createLiveClass(host: LiveClassHost) {
         ...(style ? { style } : {}),
       },
       hasPicture: (id) => pictureUrls.has(id),
-      curriculum: host.curriculum(t.track),
+      curriculum: isQuickTopicKey(topicKey(t)) ? "" : host.curriculum(t.track),
       rowKey: rec.key,
     };
     const mine = seq;
@@ -2760,6 +3595,16 @@ export function createLiveClass(host: LiveClassHost) {
         ms: Math.round(now() - turn.sentAt),
       });
     }
+    // The typed gates (no-ops for a plan with no authored check).
+    checkLeak(sentence, at);
+    lintDeixis(sentence, at);
+    if (!sentence.opener && sentence.text.trim() && authoredPlan())
+      host.log("live-sentence", {
+        turn: sentence.turn,
+        index: at,
+        words: sentence.text.trim().split(/\s+/).length,
+        text: sentence.text.trim().slice(0, 200),
+      });
     // It is answering: it has been told what the learner heard before.
     if (!sentence.opener) waited = [];
     // The tutor has the floor: what was being heard is no longer shown.
@@ -2786,6 +3631,7 @@ export function createLiveClass(host: LiveClassHost) {
 
   /** `silent`: the sentences run on the clock, with no voice. */
   function makePlayer(silent = false) {
+    endReadHold(false, false);
     player?.destroy();
     sentences.clear();
     speaking = undefined;
@@ -2958,6 +3804,15 @@ export function createLiveClass(host: LiveClassHost) {
     // the class as that reply leaves it.
     const view = early ? ahead() : { books, shows: [] };
     const at = view.books;
+    // E10: the learner took a turn, or the tutor has had three stretches in
+    // a row with none.
+    const learnerTurn = !!(parts.learner || parts.checkAnswer);
+    if (learnerTurn) {
+      stretchesSince = 0;
+      speechTries.clear();
+    }
+    const handBack = !replay && !learnerTurn && stretchesSince >= 3;
+    const screen = screenOf(at);
     for (const id of view.shows) toldEarly.add(id);
     const fresh = [...newlyShown.splice(0), ...view.shows].filter(
       (id, i, all) => at.shown.includes(id) && all.indexOf(id) === i,
@@ -2980,6 +3835,8 @@ export function createLiveClass(host: LiveClassHost) {
       ...(openerSaid ? { openerSaid } : {}),
       ...(waited.length ? { waited: waited.join(" ") } : {}),
       ...slideParts(at),
+      ...(screen ? { screen } : {}),
+      ...(handBack ? { handBack: true } : {}),
       ...parts,
     };
     openerSaid = "";
@@ -3127,6 +3984,7 @@ export function createLiveClass(host: LiveClassHost) {
   function onEvent(turn: Turn, event: LiveEvent) {
     touch();
     lastContact = now();
+    if (cutTurns.has(turn.id)) return;
     if (event.type === "unknown") {
       problems.push(unknownProblem(event.raw));
       return;
@@ -3158,6 +4016,20 @@ export function createLiveClass(host: LiveClassHost) {
         if (!kept.length) return;
       }
     }
+    // E11: while a check is open, a sentence that gives it away is not said.
+    if (text && !replay && authoredPlan()) {
+      const filtered = filterSpeech(turn, kept, text);
+      if (filtered === "stop") return;
+      if (filtered) {
+        text = filtered.text;
+        kept = filtered.kept;
+      }
+    }
+    if (text) {
+      if (lastStretch.turn !== turn.id)
+        lastStretch = { turn: turn.id, sentences: [] };
+      lastStretch.sentences.push(text);
+    }
     turn.enqueued++;
     enqueue({ turn: turn.id, text }, kept);
   }
@@ -3174,7 +4046,23 @@ export function createLiveClass(host: LiveClassHost) {
       sentences: turn.enqueued,
       retried: turn.retried,
     });
-    if (turn.sawContinue) prefetch = turn.id;
+    if (turn.sawContinue && !cutTurns.has(turn.id)) prefetch = turn.id;
+    // E10: a stretch is over; the fourth with no learner turn was missed.
+    if (!replay) {
+      stretchesSince++;
+      if (stretchesSince >= 4)
+        host.log("live-handback-missed", {
+          turn: turn.id,
+          stretches: stretchesSince,
+        });
+      if (authoredPlan() && lastStretch.turn === turn.id)
+        host.log("live-stretch", {
+          turn: turn.id,
+          sentences: lastStretch.sentences.length,
+          words: lastStretch.sentences.join(" ").trim().split(/\s+/).length,
+          stretches: stretchesSince,
+        });
+    }
     touch();
     player?.endOfReply();
     maybePrefetch();
@@ -3229,6 +4117,21 @@ export function createLiveClass(host: LiveClassHost) {
     ending = undefined;
     void checkpoint();
     if (end?.kind === "end") return finish();
+    // A check was held and its question cut: the tutor is asked again at
+    // once, with the held note (once; a second hold just ends the stretch).
+    if (reAskNow) {
+      reAskNow = false;
+      heldEnd = false;
+      setPhase("thinking");
+      carryOn();
+      return;
+    }
+    if (heldEnd) {
+      heldEnd = false;
+      return startWait(WAIT.fallback);
+    }
+    // A stretch said to its end with no hold: the next hold is asked about.
+    heldRun = false;
     // A board the tutor drew was refused: it is told at once, once, so it
     // draws it again while the class is still looking at the slide.
     if (
@@ -3296,6 +4199,7 @@ export function createLiveClass(host: LiveClassHost) {
    * to its cap) and is not counted as unanswered. */
   function typing() {
     typedAt = now();
+    endReadHold(true, true);
     const wait = waiting;
     if (!wait || !live() || paused) return;
     if (wait.slide === undefined && !wait.stop) {
@@ -3355,7 +4259,7 @@ export function createLiveClass(host: LiveClassHost) {
       silenceTimer = setTimer(closeListener, LISTEN_SILENCE_CLOSE_MS);
       clockHalt();
       void checkpoint();
-      host.log("live-paused", { by: "silence" });
+      host.log("live-paused", { by: "silence", ...whoIs() });
       setPhase("paused", LIVE_PAUSED_SILENT);
       return;
     }
@@ -3424,6 +4328,13 @@ export function createLiveClass(host: LiveClassHost) {
    * was heard and what was not goes into the next note. */
   function takeFloor(by: string) {
     if (!player) return;
+    const holding = !!readHold;
+    endReadHold(false, false);
+    reAskNow = false;
+    heldEnd = false;
+    heldRun = false;
+    // A verdict call still out is no longer waited for.
+    verdictToken++;
     const filling = speaking?.filler ? speaking.text : undefined;
     // A waiting line with nothing behind it is not the tutor talking.
     const busy = holdsTeaching(player.state());
@@ -3431,7 +4342,7 @@ export function createLiveClass(host: LiveClassHost) {
     // Stopped while still paused, so the cut is where the pause left the
     // voice: a resumed voice would say the rest of its word first.
     const stop = withoutFiller(withoutOpener(player.stop()), filling);
-    if (paused === "learner" || paused === "relay") player.resume();
+    if (paused === "learner" || paused === "relay" || holding) player.resume();
     abandon();
     // The opener's turn goes with the tutor's.
     abortOpenerAsk(true);
@@ -3476,7 +4387,7 @@ export function createLiveClass(host: LiveClassHost) {
 
   function unpause() {
     if (!paused) return;
-    host.log("live-resumed", { from: paused });
+    host.log("live-resumed", { from: paused, ...whoIs() });
     paused = undefined;
     clearSilenceTimer();
     resend = undefined;
@@ -3524,8 +4435,24 @@ export function createLiveClass(host: LiveClassHost) {
     // A verdict already given leaves the screen with the next thing said.
     if (books.panel?.verdict) books.panel = undefined;
     setPhase("thinking");
-    send({ ...held, learner: { text, ...(typed ? { typed: true } : {}) } });
-    held = {};
+    const tell = (judged?: NonNullable<NoteParts["judged"]>) => {
+      send({
+        ...held,
+        learner: { text, ...(typed ? { typed: true } : {}) },
+        ...(judged ? { judged } : {}),
+      });
+      held = {};
+    };
+    // An answer said aloud is judged first; so is a challenge to a verdict.
+    const recent = lastJudged?.check;
+    const started = open
+      ? judgeFirst(open, text, false, tell)
+      : !!recent &&
+        !!books.checks[recent] &&
+        books.checks[recent].verdict !== "skipped" &&
+        CHALLENGE.test(text) &&
+        judgeFirst(recent, text, true, tell);
+    if (!started) tell();
     // At the same moment, and never waited for.
     if (!open && !wasPaused) askOpener(text, typed, tutorSaid);
     void checkpoint();
@@ -3775,8 +4702,13 @@ export function createLiveClass(host: LiveClassHost) {
     books.answered = true;
     learnerLine(text, true);
     setPhase("thinking");
-    send({ ...held, checkAnswer: parts });
-    held = {};
+    const tell = (judged?: NonNullable<NoteParts["judged"]>) => {
+      send({ ...held, checkAnswer: parts, ...(judged ? { judged } : {}) });
+      held = {};
+    };
+    // The verdict step: the app judges first, covered by the same thinking
+    // phase as any tutor wait; with no judge the tutor's turn goes at once.
+    if (!judgeFirst(checkId, text, false, tell)) tell();
     void checkpoint();
     return true;
   }
@@ -4090,6 +5022,8 @@ export function createLiveClass(host: LiveClassHost) {
       return;
     }
     if (!live() || paused) return;
+    // The read hold ends at once (the voice stays paused with the class).
+    endReadHold(true, false);
     paused = "learner";
     // A slide is not made for a class nobody is in.
     stopSlides("learner");
@@ -4103,7 +5037,7 @@ export function createLiveClass(host: LiveClassHost) {
     releaseMic();
     clockHalt();
     void checkpoint();
-    host.log("live-paused", { by: "learner" });
+    host.log("live-paused", { by: "learner", ...whoIs() });
     setPhase("paused");
   }
 
@@ -4149,6 +5083,10 @@ export function createLiveClass(host: LiveClassHost) {
   /** Ends everything that spends or listens; the screen is the caller's.
    * `keepLine`: the waiting line being said is left to finish. */
   function stopLive(closeSession: boolean, keepLine = false) {
+    endReadHold(false, false);
+    reAskNow = false;
+    heldEnd = false;
+    heldRun = false;
     connAbort?.abort();
     connAbort = undefined;
     gen?.abort.abort();
@@ -4251,7 +5189,7 @@ export function createLiveClass(host: LiveClassHost) {
     player?.pause();
     clockHalt();
     void checkpoint();
-    host.log("live-paused", { by: "relay" });
+    host.log("live-paused", { by: "relay", ...whoIs() });
     setPhase("paused", message);
   }
 
@@ -4295,7 +5233,10 @@ export function createLiveClass(host: LiveClassHost) {
     restarts++;
     host.log("live-restart", { turn: turn.id, code });
     // What was written and not yet said is given up with the session.
+    const holding = !!readHold;
+    endReadHold(false, false);
     if (player && player.state().phase !== "idle") player.stop();
+    if (holding && !paused) player?.resume();
     abandon();
     stopWaiting();
     restarting = true;
@@ -4423,10 +5364,14 @@ export function createLiveClass(host: LiveClassHost) {
     const saved = checkpoint({ state: "finished", finishedAt });
     host.log("live-finished", {
       topic: topicKey(t),
+      quick: isQuickTopicKey(topicKey(t)),
+      elapsedMs: ms,
       ms,
       covered: books.covered.length,
       points: p.points.length,
       checks: Object.keys(books.checks).length,
+      checksAnswered: Object.keys(books.checks).length,
+      lecture,
       turns: turnSeq,
       restarts,
     });
@@ -4450,14 +5395,18 @@ export function createLiveClass(host: LiveClassHost) {
       host.log("topic-intake-after-class-failed", String(error));
     const refreshKey = topicKey(t);
     const profileRefresh = saved.then(() => {
-      let update: Promise<unknown>;
-      try {
-        update = host.intake.afterClass(t, result).catch(afterFailed);
-      } catch (error) {
-        afterFailed(error);
-        update = Promise.resolve();
+      let update: Promise<unknown> = Promise.resolve();
+      // A one-off lesson joins no curriculum: no profile update, no ledger.
+      const oneOff = isQuickTopicKey(refreshKey);
+      if (!oneOff) {
+        try {
+          update = host.intake.afterClass(t, result).catch(afterFailed);
+        } catch (error) {
+          afterFailed(error);
+          update = Promise.resolve();
+        }
+        host.onFinished?.(t, { n, last });
       }
-      host.onFinished?.(t, { n, last });
       if (mine === seq) render();
       return update;
     });
@@ -4660,7 +5609,10 @@ export function createLiveClass(host: LiveClassHost) {
     const t = topic;
     const p = plan;
     if (!t || !p) throw new LiveError("LIVE_FAILED");
-    const note = host.intake.note(topicKey(t));
+    // A one-off lesson has no note: it is not part of the learner's path.
+    const note = isQuickTopicKey(topicKey(t))
+      ? undefined
+      : host.intake.note(topicKey(t));
     const words = learnerWords(note);
     const profile =
       note?.state === "ready" && note.profile ? note.profile : undefined;
@@ -4699,6 +5651,7 @@ export function createLiveClass(host: LiveClassHost) {
     const instructions = tutorInstructions(brief, {
       drawing: DRAWING,
       slides: slidesOn,
+      ...(isQuick() ? { quick: true } : {}),
     });
     // The characters the tutor will quote and write that the hand traces
     // from the font are traced while the page is idle, so a mark or a board
@@ -4859,6 +5812,9 @@ export function createLiveClass(host: LiveClassHost) {
     }
     questions = facts.said;
     problems = [];
+    reAskNow = false;
+    heldEnd = false;
+    heldRun = false;
     boardRefused = false;
     boardRedrawn = false;
     newlyShown = [];
@@ -5077,6 +6033,11 @@ export function createLiveClass(host: LiveClassHost) {
         throw new LivePrepareError(LIVE_EARLIER_UNREAD);
       }
       if (mine !== seq) return;
+      host.log("live-plan-requested", {
+        topic: topicKey(t),
+        quick: isQuickTopicKey(topicKey(t)),
+        lecture: n,
+      });
       const run = (host.prepare ?? prepareLiveClass)({
         host,
         topic: t,
@@ -5088,6 +6049,7 @@ export function createLiveClass(host: LiveClassHost) {
           ...(reteach ? { reteach: true } : {}),
         },
         ...(regenerate ? { regenerate: true } : {}),
+        ...(quickAsk ? { quick: quickAsk } : {}),
         signal: abort.signal,
         resume: resumeHalf,
         newId,
@@ -5121,11 +6083,36 @@ export function createLiveClass(host: LiveClassHost) {
       // Too late to cancel: connecting has nothing of its own to stop.
       cancelAsked = false;
       if (mine !== seq) return;
-      host.log("live-prepared", { ms: Math.round(now() - started) });
+      host.log("live-prepared", {
+        ms: Math.round(now() - started),
+        quick: isQuickTopicKey(topicKey(t)),
+      });
+      host.log("live-plan-ready", {
+        topic: topicKey(t),
+        quick: isQuickTopicKey(topicKey(t)),
+        points: storedPlan(rec.plan)?.points.length ?? 0,
+        minutes: storedPlan(rec.plan)?.minutes ?? 0,
+        exhibits: storedPlan(rec.plan)?.exhibits.length ?? 0,
+        checks: storedPlan(rec.plan)?.checks.length ?? 0,
+        ms: Math.round(now() - started),
+        lecture: n,
+      });
       await connect(rec, mine, false);
     } catch (error) {
       if (prepAbort === abort) prepAbort = undefined;
       if (mine !== seq) return;
+      const cancelledNow =
+        (error instanceof LivePrepareError && error.cancelled) ||
+        abort.signal.aborted;
+      host.log("live-plan-failed", {
+        topic: topicKey(t),
+        quick: isQuickTopicKey(topicKey(t)),
+        ...planFailureFields(error, {
+          aborted: cancelledNow,
+          ms: Math.round(now() - started),
+        }),
+        lecture: n,
+      });
       if (error instanceof LivePrepareError && error.cancelled)
         return cancelledEnd(t, mine, n);
       lastError = "LIVE_PREPARE_FAILED";
@@ -5507,7 +6494,7 @@ export function createLiveClass(host: LiveClassHost) {
           void nextClass();
           return undefined;
         }
-        if (earlierLecture || !host.takeQuestion) return undefined;
+        if (earlierLecture || !host.takeQuestion || isQuick()) return undefined;
         const why = host.takeQuestion(t);
         if (!why) close();
         return why;
@@ -5530,7 +6517,7 @@ export function createLiveClass(host: LiveClassHost) {
     };
     view = (host.mountView ?? mountLiveView)(viewHost, callbacks, {
       reducedMotion: host.reducedMotion,
-      location: classLocation(t, host.pathTopics?.()),
+      location: classLocation(t, isQuick() ? undefined : host.pathTopics?.()),
       ...(tools ? { tools } : {}),
     });
   }
@@ -5539,7 +6526,7 @@ export function createLiveClass(host: LiveClassHost) {
    * joined, or the path's re-teach cannot be written here. */
   function useSlides() {
     const t = topic;
-    if (!t || !host.slideClass) return;
+    if (!t || !host.slideClass || isQuick()) return;
     const ask = {
       ...(rating !== undefined ? { rating } : {}),
       ...(asked.failedAt !== undefined ? { failedAt: asked.failedAt } : {}),
@@ -5624,6 +6611,12 @@ export function createLiveClass(host: LiveClassHost) {
       phase,
       ms: clock(),
       turns: turnSeq,
+      quick: isQuickTopicKey(topicKey(t)),
+      covered: books.covered.length,
+      points: plan?.points.length ?? 0,
+      elapsedMs: clock(),
+      finished: phase === "finished",
+      lecture,
     });
     release();
     ownedVoice?.dispose();
@@ -5729,6 +6722,9 @@ export function createLiveClass(host: LiveClassHost) {
       return;
     }
     if (mine !== seq) return;
+    quickAsk = isQuickTopicKey(key)
+      ? (options.quick ?? rows.find((row) => row.quick)?.quick)
+      : undefined;
     const canWrite = host.canPrepare?.() !== false;
     const lectures = rows
       .map((row) => ({ n: lectureOfKey(row.key).n, row }))
@@ -5889,6 +6885,7 @@ export function createLiveClass(host: LiveClassHost) {
     describe(): LiveClassReport | undefined {
       if (!topic) return undefined;
       return {
+        quick: isQuick(),
         topic: topicKey(topic),
         name: topic.name,
         depth: topic.depth,

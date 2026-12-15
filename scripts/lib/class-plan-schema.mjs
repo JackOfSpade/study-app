@@ -176,7 +176,7 @@ const POINT_KEYS = [
   "exhibits",
   "check",
 ];
-const EXHIBIT_KEYS = ["id", "title", "block"];
+const EXHIBIT_KEYS = ["id", "title", "block", "walkthrough"];
 const DETOUR_KEYS = ["topic", "skill", "point"];
 // One letter and a number from 1 to 99 with no leading zero: "p1", "x12".
 const POINT_ID = /^p[1-9]\d?$/;
@@ -398,6 +398,8 @@ export function normalizeClassPlan(raw, options = {}) {
   const final = options.final === true;
   const problems = [];
   const dropped = [];
+  /** Why an optional walkthrough or check authoring field was left out. */
+  const notes = [];
   const fault = (rule, text) => problems.push({ rule, message: text });
   const guard = (rule, fn) => {
     try {
@@ -556,10 +558,26 @@ export function normalizeClassPlan(raw, options = {}) {
     }
     if (id === undefined || block === undefined || problems.length > before)
       return undefined;
+    // The walkthrough is optional and never fails the plan: one that is not
+    // whole is left out, and the lint names why (one correction round).
+    let walkthrough;
+    const rawWalkthrough = own(entry, "walkthrough");
+    if (given(rawWalkthrough)) {
+      try {
+        walkthrough = normalizeWalkthrough(
+          rawWalkthrough,
+          { id, block },
+          (note) => notes.push(`${name} walkthrough: ${note}`),
+        );
+      } catch (error) {
+        notes.push(`${name} walkthrough left out: ${reason(error)}`);
+      }
+    }
     exhibits.push({
       id,
       ...(shownTitle === undefined ? {} : { title: shownTitle }),
       block,
+      ...(walkthrough === undefined ? {} : { walkthrough }),
     });
   });
 
@@ -575,10 +593,26 @@ export function normalizeClassPlan(raw, options = {}) {
     const id = guard("check.id", () =>
       entryId(entry, CHECK_ID, "c", at, declaredChecks),
     );
-    const made = guard("check.body", () =>
-      normalizeCheck(entry, id === undefined ? at : `check ${id}`),
+    const base = Object.fromEntries(
+      Object.entries(entry).filter(
+        ([key]) => !CHECK_AUTHORING_KEYS.includes(key),
+      ),
     );
-    if (id !== undefined && made !== undefined) checks.push({ id, ...made });
+    const made = guard("check.body", () =>
+      normalizeCheck(base, id === undefined ? at : `check ${id}`),
+    );
+    let authoring = {};
+    if (CHECK_AUTHORING_KEYS.some((key) => given(own(entry, key)))) {
+      try {
+        authoring = normalizeCheckAuthoring(entry, exhibits);
+      } catch (error) {
+        notes.push(
+          `check ${id ?? at} authoring fields left out: ${reason(error)}`,
+        );
+      }
+    }
+    if (id !== undefined && made !== undefined)
+      checks.push({ id, ...made, ...authoring });
     return undefined;
   });
 
@@ -768,7 +802,14 @@ export function normalizeClassPlan(raw, options = {}) {
         message: `The lesson plan is ${bytes} bytes of JSON; the most allowed is ${L.bytes}: shorten the longest exhibits and examples`,
       },
     ]);
-  return { plan, dropped };
+  // The notes ride on the plan without being part of it (never stored or
+  // copied): lintClassPlan reads them.
+  if (notes.length)
+    Object.defineProperty(plan, "walkthroughNotes", {
+      value: notes,
+      enumerable: false,
+    });
+  return { plan, dropped, notes };
 }
 
 /** A board exhibit without the free text elements its layout lint faults (the
@@ -841,6 +882,7 @@ export function lintClassPlan(plan) {
         `check ${check.id} names the exhibit id ${named[1]}, which the learner never sees: say what it is in words, such as its title`,
       );
   }
+  out.push(...(plan.walkthroughNotes ?? []), ...lintWalkthroughs(plan));
   const at = planBlocks(plan);
   for (const exhibit of plan.exhibits) {
     if (exhibit.block.kind !== "board") continue;
@@ -1257,6 +1299,8 @@ export function planForTutor(plan, options = {}) {
       `${exhibit.id} [${exhibit.block.kind}]${exhibit.title ? ` ${exhibit.title}` : ""} (for ${users.join(", ") || "no point"})`,
       indent(exhibitDigest(exhibit, hasPicture)),
     );
+    if (exhibit.walkthrough)
+      out.push(...walkthroughLines(exhibit.walkthrough, indent));
   }
   out.push("", "CHECKS, with answer keys (never shown to the learner)");
   for (const entry of plan.checks) {
@@ -1393,4 +1437,542 @@ export function exhibitParts(exhibit) {
     default:
       return [];
   }
+}
+
+/* ------------------------------------------------------------------------
+ * The walkthrough (docs/drafts/walkthrough-field.md): optional, additive,
+ * authored with the plan for a code or table exhibit, and never fatal.
+ * ---------------------------------------------------------------------- */
+
+export const WALKTHROUGH_LIMITS = Object.freeze({
+  orientChars: 240,
+  order: 40,
+  beats: Object.freeze([1, 8]),
+  beatParts: 4,
+  sayWords: 25,
+  sayChars: 200,
+  askChars: 160,
+  subgoals: 6,
+  subgoalChars: 24,
+  subgoalWords: 3,
+  lines: 24,
+  lineChars: 160,
+  checkParts: 8,
+  tokens: 8,
+  tokenChars: 40,
+});
+const W = WALKTHROUGH_LIMITS;
+
+export const WALKTHROUGH_MARKS = Object.freeze([
+  "underline",
+  "box",
+  "bracket",
+  "circle",
+  "highlight",
+  "none",
+]);
+
+/** The research's question types (docs/drafts/research-b4-walkthrough.md). */
+export const QUESTION_TYPES = Object.freeze([
+  "predict_output",
+  "trace_values",
+  "find_bug",
+  "fix_located_bug",
+  "which_line_slow",
+  "complexity_named_line",
+  "complexity_function",
+  "explain_named_line",
+  "line_purpose",
+  "compare_named_options",
+  "fill_blank",
+  "choose_data_structure",
+  "design_tradeoff",
+  "spot_edge_case",
+  "recall_definition",
+  "order_steps",
+  "read_figure_value",
+  "identify_region",
+]);
+const LOCATE_TYPES = [
+  "find_bug",
+  "which_line_slow",
+  "identify_region",
+  "spot_edge_case",
+];
+const NOT_LOCATE_TYPES = [
+  "design_tradeoff",
+  "recall_definition",
+  "choose_data_structure",
+];
+
+/** The new optional fields of a check. answerParts, searchSpace and
+ * answerTokens are answer-key data: planForTutor never prints them. */
+export const CHECK_AUTHORING_KEYS = Object.freeze([
+  "questionType",
+  "questionParts",
+  "searchSpace",
+  "answerParts",
+  "optionParts",
+  "locateIsAnswer",
+  "answerTokens",
+]);
+
+const PART_ID =
+  /^(x[1-9]\d?)(?:\.(?:L([1-9]\d*)(?:-L([1-9]\d*)|\.t([1-9]\d*))?|r([1-9]\d*)c([1-9]\d*)|r([1-9]\d*)|c([1-9]\d*)))?$/;
+const CODE_SYMBOLS = /[{}[\]()=<>`_*\\|&^%$#@~+/]/;
+
+const partsCache = new WeakMap();
+/** The atoms (L3 / r2c3) of a code or table exhibit, or undefined. */
+function atomsOfExhibit(exhibit) {
+  const kind = exhibit?.block?.kind;
+  if (kind === "code") {
+    const n = exhibit.block.code.split("\n").length;
+    return {
+      kind,
+      lines: n,
+      atoms: Array.from({ length: n }, (_, i) => `L${i + 1}`),
+    };
+  }
+  if (kind === "table") {
+    const rows = exhibit.block.rows.length;
+    const cols = exhibit.block.columns.length;
+    const atoms = [];
+    for (let r = 1; r <= rows; r++)
+      for (let c = 1; c <= cols; c++) atoms.push(`r${r}c${c}`);
+    return { kind, rows, cols, atoms };
+  }
+  return undefined;
+}
+
+/** What one part id names in `exhibit`: {ex, whole, atoms} or a string
+ * saying why it names nothing. */
+function partInfo(exhibit, id) {
+  if (typeof id !== "string") return "a part id must be a string";
+  const m = PART_ID.exec(id);
+  if (!m)
+    return `${clip(id)} is not a part id such as x2, x2.L4, x2.L3-L6 or x2.r2c3`;
+  if (m[1] !== exhibit.id)
+    return `${id} names another exhibit than ${exhibit.id}`;
+  let known = partsCache.get(exhibit.block);
+  if (!known) {
+    known = atomsOfExhibit(exhibit);
+    if (known) partsCache.set(exhibit.block, known);
+  }
+  if (id === m[1]) return { ex: m[1], whole: true, atoms: known?.atoms ?? [] };
+  if (!known) return `${id} names a part of an exhibit that has none`;
+  const out = (atoms) => ({ ex: m[1], whole: false, atoms });
+  if (known.kind === "code") {
+    if (m[2] === undefined) return `${id} is not a line of a code exhibit`;
+    const a = Number(m[2]);
+    const b = m[3] === undefined ? a : Number(m[3]);
+    if (m[5] !== undefined || a < 1 || b < a || b > known.lines)
+      return `${id} is not within the ${known.lines} lines of ${exhibit.id}`;
+    const lines = [];
+    for (let i = a; i <= b; i++) lines.push(`L${i}`);
+    return out(lines);
+  }
+  const r = m[5] ?? m[7];
+  const c = m[6] ?? m[8];
+  if (m[2] !== undefined)
+    return `${id} is a line, but ${exhibit.id} is a table`;
+  if ((r && Number(r) > known.rows) || (c && Number(c) > known.cols))
+    return `${id} is outside the table ${exhibit.id}`;
+  return out(
+    known.atoms.filter((atom) => {
+      const [, ar, ac] = /^r(\d+)c(\d+)$/.exec(atom);
+      return (!r || ar === r) && (!c || ac === c);
+    }),
+  );
+}
+
+function partList(raw, label, min, max, exhibitOf) {
+  if (!Array.isArray(raw) || raw.length < min || raw.length > max)
+    throw bad(`G1 ${label} must be a list of ${min}-${max} part ids`);
+  const seen = new Set();
+  return raw.map((id) => {
+    if (typeof id !== "string" || !PART_ID.test(id))
+      throw bad(`G2 ${label} holds ${clip(id)}, which is not a part id`);
+    const exhibit = exhibitOf(id);
+    if (!exhibit)
+      throw bad(`G2 ${label} names ${id}, whose exhibit is not in the plan`);
+    const info = partInfo(exhibit, id);
+    if (typeof info === "string") throw bad(`G2 ${label}: ${info}`);
+    if (seen.has(id)) throw bad(`G1 ${label} lists ${id} twice`);
+    seen.add(id);
+    return id;
+  });
+}
+
+const words = (text) => text.split(/\s+/).filter(Boolean).length;
+
+/** A walkthrough read for one exhibit; throws (message starts with the rule,
+ * G1 shape or G2 part ids) when any part of it is unusable. */
+function normalizeWalkthrough(raw, exhibit, note = () => {}) {
+  if (!plain(raw)) throw bad("G1 the walkthrough must be an object");
+  if (!atomsOfExhibit(exhibit))
+    throw bad("G1 only a code or table exhibit carries a walkthrough");
+  const extra = Object.keys(raw).find(
+    (k) =>
+      !["orient", "executionOrder", "beats", "subgoals", "lines"].includes(k),
+  );
+  if (extra !== undefined)
+    throw bad(`G1 the walkthrough has an unknown key "${clip(extra)}"`);
+  const mine = (id) =>
+    typeof id === "string" && id.split(".")[0] === exhibit.id
+      ? exhibit
+      : undefined;
+  const lineId = (id, label) => {
+    const info =
+      typeof id === "string" && /^L[1-9]\d*$/.test(id)
+        ? partInfo(exhibit, `${exhibit.id}.${id}`)
+        : "not a line id such as L3";
+    if (typeof info === "string") throw bad(`G2 ${label} ${clip(id)}: ${info}`);
+    return id;
+  };
+  const text = (value, label, min, max) => {
+    try {
+      return lessonText(value, label, min, max);
+    } catch (error) {
+      throw bad(`G1 ${reason(error)}`);
+    }
+  };
+  const orient = text(own(raw, "orient"), "orient", 5, W.orientChars);
+  const order = own(raw, "executionOrder");
+  const isCode = exhibit.block.kind === "code";
+  let executionOrder = [];
+  if (isCode || (given(order) && !(Array.isArray(order) && !order.length))) {
+    if (!Array.isArray(order) || order.length < 1)
+      throw bad(`G1 executionOrder must list 1-${W.order} line ids`);
+    let kept = order;
+    if (isCode && order.length > W.order) {
+      kept = order.slice(0, W.order);
+      note(
+        `executionOrder listed ${order.length} line ids; kept the first ${W.order}`,
+      );
+    } else if (order.length > W.order)
+      throw bad(`G1 executionOrder must list 1-${W.order} line ids`);
+    executionOrder = kept.map((id) => lineId(id, "executionOrder"));
+  }
+  const rawBeats = own(raw, "beats");
+  if (
+    !Array.isArray(rawBeats) ||
+    rawBeats.length < W.beats[0] ||
+    rawBeats.length > W.beats[1]
+  )
+    throw bad(`G1 beats must hold ${W.beats[0]}-${W.beats[1]} beats`);
+  const seen = new Set();
+  const beats = rawBeats.map((beat, i) => {
+    const at = `beat ${i + 1}`;
+    if (!plain(beat)) throw bad(`G1 ${at} must be an object`);
+    const bad1 = Object.keys(beat).find(
+      (k) => !["id", "parts", "say", "mark", "asks"].includes(k),
+    );
+    if (bad1 !== undefined)
+      throw bad(`G1 ${at} has an unknown key "${clip(bad1)}"`);
+    const id = own(beat, "id");
+    if (typeof id !== "string" || !/^b[1-9]\d?$/.test(id) || seen.has(id))
+      throw bad(`G1 ${at} needs a unique id such as b1`);
+    seen.add(id);
+    const parts = partList(
+      own(beat, "parts"),
+      `${id} parts`,
+      1,
+      W.beatParts,
+      mine,
+    );
+    const say = text(own(beat, "say"), `${id} say`, 5, W.sayChars);
+    if (words(say) > W.sayWords)
+      throw bad(`G1 ${id} say is ${words(say)} words; at most ${W.sayWords}`);
+    if (CODE_SYMBOLS.test(say))
+      throw bad(`G1 ${id} say holds a code symbol: say it in words`);
+    const mark = own(beat, "mark");
+    if (!WALKTHROUGH_MARKS.includes(mark))
+      throw bad(`G1 ${id} mark must be one of ${WALKTHROUGH_MARKS.join(", ")}`);
+    const asks = own(beat, "asks");
+    return {
+      id,
+      parts,
+      say,
+      mark,
+      ...(given(asks) ? { asks: text(asks, `${id} asks`, 3, W.askChars) } : {}),
+    };
+  });
+  const out = { orient, executionOrder, beats };
+  const rawSub = own(raw, "subgoals");
+  if (given(rawSub)) {
+    if (!Array.isArray(rawSub) || rawSub.length > W.subgoals)
+      throw bad(`G1 subgoals must be a list of at most ${W.subgoals}`);
+    out.subgoals = rawSub.map((s, i) => {
+      if (!plain(s)) throw bad(`G1 subgoal ${i + 1} must be an object`);
+      const label = text(own(s, "label"), "subgoal label", 1, W.subgoalChars);
+      if (words(label) > W.subgoalWords)
+        throw bad(
+          `G1 subgoal label "${label}" is more than ${W.subgoalWords} words`,
+        );
+      return {
+        label,
+        parts: partList(own(s, "parts"), "subgoal parts", 1, W.beatParts, mine),
+      };
+    });
+  }
+  const rawLines = own(raw, "lines");
+  if (given(rawLines)) {
+    if (!plain(rawLines) || Object.keys(rawLines).length > W.lines)
+      throw bad(`G1 lines must be an object of at most ${W.lines} entries`);
+    out.lines = {};
+    for (const [key, value] of Object.entries(rawLines)) {
+      lineId(key, "lines key");
+      const say = text(value, `line ${key}`, 3, W.lineChars);
+      if (CODE_SYMBOLS.test(say))
+        throw bad(`G1 line ${key} holds a code symbol: say it in words`);
+      out.lines[key] = say;
+    }
+  }
+  return out;
+}
+
+/** The authoring fields of a check, read against the plan's exhibits. */
+function normalizeCheckAuthoring(entry, exhibits) {
+  const byId = new Map(exhibits.map((e) => [e.id, e]));
+  const exhibitOf = (id) => byId.get(String(id).split(".")[0]);
+  const out = {};
+  const type = own(entry, "questionType");
+  if (given(type)) {
+    if (!QUESTION_TYPES.includes(type))
+      throw bad(`G1 questionType must be one of ${QUESTION_TYPES.join(", ")}`);
+    out.questionType = type;
+  }
+  for (const key of [
+    "questionParts",
+    "searchSpace",
+    "answerParts",
+    "optionParts",
+  ]) {
+    const value = own(entry, key);
+    if (key === "optionParts" && type !== "compare_named_options") {
+      // Only a compare check needs options; a short list is dropped quietly.
+      if (!Array.isArray(value) || value.length < 2) continue;
+    } else if (Array.isArray(value) && value.length === 0) continue;
+    if (given(value))
+      out[key] = partList(
+        value,
+        key,
+        key === "optionParts" ? 2 : 1,
+        W.checkParts,
+        exhibitOf,
+      );
+  }
+  const locate = own(entry, "locateIsAnswer");
+  if (given(locate)) {
+    if (typeof locate !== "boolean")
+      throw bad("G1 locateIsAnswer must be true or false");
+    out.locateIsAnswer = locate;
+  }
+  const tokens = own(entry, "answerTokens");
+  if (given(tokens)) {
+    if (!Array.isArray(tokens) || tokens.length < 1 || tokens.length > W.tokens)
+      throw bad(`G1 answerTokens must list 1-${W.tokens} strings`);
+    out.answerTokens = tokens.map((t) =>
+      lessonText(t, "answer token", 1, W.tokenChars),
+    );
+  }
+  return out;
+}
+
+/** The walkthrough as the tutor is told it: the order to walk, the beats, the
+ * words for each line. Never a check's keys (answerParts, searchSpace,
+ * answerTokens), which are not part of an exhibit. */
+function walkthroughLines(w, pad) {
+  const out = [
+    "Walkthrough (walk the exhibit in this order, in your own words; never read code symbols aloud):",
+    `  Orient: ${w.orient}`,
+  ];
+  if (w.executionOrder.length)
+    out.push(
+      `  Run order for the worked input: ${w.executionOrder.join(", ")}`,
+    );
+  if (w.subgoals?.length)
+    out.push(
+      `  Subgoals: ${w.subgoals.map((s) => `${s.label} (${s.parts.join(", ")})`).join("; ")}`,
+    );
+  out.push("  Beats:");
+  for (const b of w.beats)
+    out.push(
+      `    ${b.id} [mark: ${b.mark}] on ${b.parts.join(", ")}: ${b.say}${b.asks ? ` Then ask: ${b.asks}` : ""}`,
+    );
+  if (w.lines && Object.keys(w.lines).length) {
+    out.push("  Lines in words:");
+    for (const [id, say] of Object.entries(w.lines))
+      out.push(`    ${id}: ${say}`);
+  }
+  return out.map((line) => pad(line));
+}
+
+const atomKeys = (info) => new Set(info.atoms.map((a) => `${info.ex}.${a}`));
+
+/** G1-G6 over the walkthroughs and the checks' authoring fields: soft faults,
+ * one sentence each; empty for a plan with neither. */
+function lintWalkthroughs(plan) {
+  const out = [];
+  const byId = new Map(plan.exhibits.map((e) => [e.id, e]));
+  const info = (id) => {
+    const exhibit = byId.get(String(id).split(".")[0]);
+    return exhibit ? partInfo(exhibit, id) : "its exhibit is not in the plan";
+  };
+  const resolved = (list) =>
+    (list ?? []).map(info).filter((i) => typeof i !== "string");
+  // G2: every part id resolves.
+  for (const exhibit of plan.exhibits) {
+    const w = exhibit.walkthrough;
+    if (!w) continue;
+    const ids = [
+      ...w.beats.flatMap((b) => b.parts),
+      ...(w.subgoals ?? []).flatMap((s) => s.parts),
+      ...w.executionOrder.map((l) => `${exhibit.id}.${l}`),
+      ...Object.keys(w.lines ?? {}).map((l) => `${exhibit.id}.${l}`),
+    ];
+    for (const id of ids) {
+      const found = info(id);
+      if (typeof found === "string")
+        out.push(`G2 exhibit ${exhibit.id} walkthrough: ${found}`);
+    }
+  }
+  const askedAt = (checkId) =>
+    plan.points.findIndex((p) => p.check === checkId);
+  for (const check of plan.checks) {
+    if (!CHECK_AUTHORING_KEYS.some((k) => check[k] !== undefined)) continue;
+    const name = `check ${check.id}`;
+    for (const key of [
+      "questionParts",
+      "searchSpace",
+      "answerParts",
+      "optionParts",
+    ])
+      for (const id of check[key] ?? []) {
+        const found = info(id);
+        if (typeof found === "string") out.push(`G2 ${name} ${key}: ${found}`);
+      }
+    const q = resolved(check.questionParts);
+    const search = resolved(check.searchSpace);
+    const answer = resolved(check.answerParts);
+    const searchSet = new Set(search.flatMap((i) => [...atomKeys(i)]));
+    // G3: every part the question names was the focus of a beat.
+    for (const part of q) {
+      const exhibit = byId.get(part.ex);
+      const w = exhibit?.walkthrough;
+      if (!w) continue;
+      const focus = resolved(w.beats.flatMap((b) => b.parts));
+      const covered = new Set(focus.flatMap((i) => [...atomKeys(i)]));
+      const missing = part.whole
+        ? focus.length === 0
+        : [...atomKeys(part)].some((a) => !covered.has(a));
+      if (missing)
+        out.push(
+          `G3 ${name} asks about ${part.ex}, but no beat of its walkthrough puts the part the question names in focus first: add a beat for it`,
+        );
+    }
+    const type = check.questionType;
+    if (type && LOCATE_TYPES.includes(type) && check.locateIsAnswer !== true)
+      out.push(
+        `G4 ${name} is a ${type} question, so locateIsAnswer must be true`,
+      );
+    if (
+      type &&
+      NOT_LOCATE_TYPES.includes(type) &&
+      check.locateIsAnswer === true
+    )
+      out.push(
+        `G4 ${name} is a ${type} question, so locateIsAnswer must be false`,
+      );
+    if (check.locateIsAnswer === true) {
+      // G4: a locate check searches a real space that holds the answer.
+      if (searchSet.size < 2)
+        out.push(
+          `G4 ${name} asks to find a part but its searchSpace holds fewer than two places: name the whole region to search`,
+        );
+      if (!answer.length)
+        out.push(`G4 ${name} asks to find a part but has no answerParts`);
+      const outside = answer.some((i) =>
+        [...atomKeys(i)].some((a) => !searchSet.has(a)),
+      );
+      if (answer.length && outside)
+        out.push(`G4 ${name}: answerParts lies outside its searchSpace`);
+    } else if (check.locateIsAnswer === false) {
+      // G5: the search stays inside what the question names; options are
+      // marked alike.
+      const named = new Set(q.flatMap((i) => [...atomKeys(i)]));
+      if (
+        q.length &&
+        search.some((i) => [...atomKeys(i)].some((a) => !named.has(a)))
+      )
+        out.push(
+          `G5 ${name}: searchSpace reaches beyond questionParts, so it would point at more than the question names`,
+        );
+    }
+    const options = resolved(check.optionParts);
+    if (options.length) {
+      let kind;
+      for (const exhibit of plan.exhibits) {
+        for (const b of exhibit.walkthrough?.beats ?? []) {
+          if (b.mark === "none") continue;
+          const touch = new Set(
+            resolved(b.parts).flatMap((i) => [...atomKeys(i)]),
+          );
+          const hit = options.filter((o) =>
+            [...atomKeys(o)].some((a) => touch.has(a)),
+          );
+          if (!hit.length) continue;
+          if (hit.length < options.length)
+            out.push(
+              `G5 ${name}: beat ${b.id} marks some of the options being compared but not all of them`,
+            );
+          if (kind !== undefined && kind !== b.mark)
+            out.push(
+              `G5 ${name}: the options are marked differently (${kind} and ${b.mark}) in the walkthrough`,
+            );
+          kind = kind ?? b.mark;
+        }
+      }
+    }
+    // G6: no answer token in the text shown before the verdict.
+    const tokens = (check.answerTokens ?? [])
+      .map((t) => [t, ` ${leakWords(t)} `])
+      .filter(([, t]) => t.trim());
+    if (!tokens.length) continue;
+    const shown = [];
+    for (const exhibit of plan.exhibits) {
+      const w = exhibit.walkthrough;
+      if (!w) continue;
+      shown.push(
+        ["orient", w.orient],
+        ...(w.subgoals ?? []).map((s) => ["subgoal label", s.label]),
+        ...Object.entries(w.lines ?? {}).map(([k, v]) => [`line ${k}`, v]),
+        ...w.beats.flatMap((b) => [
+          [`beat ${b.id}`, b.say],
+          ...(b.asks ? [[`beat ${b.id} question`, b.asks]] : []),
+        ]),
+      );
+    }
+    shown.push([
+      `${name} question`,
+      [check.prompt, ...(check.options ?? []).map((o) => o.text)].join("\n"),
+    ]);
+    plan.checks.forEach((other) => {
+      if (
+        other.id !== check.id &&
+        askedAt(other.id) >= 0 &&
+        askedAt(other.id) < askedAt(check.id)
+      )
+        shown.push([`check ${other.id} question`, other.prompt]);
+    });
+    for (const [where, text] of shown) {
+      const padded = ` ${leakWords(text)} `;
+      const hit = tokens.find(([, t]) => padded.includes(t));
+      if (hit)
+        out.push(
+          `G6 the ${where} says "${hit[0]}", which is part of the answer to ${name}: reword it so the answer is not given away before it is asked`,
+        );
+    }
+  }
+  return out;
 }

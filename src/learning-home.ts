@@ -13,6 +13,7 @@ import {
   type PathOverviewStep,
   type PathStep,
 } from "./learning-path";
+import { QUICK_LIMITS, type LessonCard } from "./lesson-cards";
 import type { Roadmap, StudyRecord } from "./model";
 import { latestTopicAssessment } from "./topic-assessment";
 import { roadmapTrack, type TrackId } from "./tracks";
@@ -117,15 +118,115 @@ export function routeChangeTimeLeft(g: StudyRecord): number | undefined {
 /** What the route planner is doing, for the home's status line. */
 export type PlanStatus = "idle" | "planning" | "failed";
 
+/** The learner's one-off lesson form as the view keeps it. */
+export interface QuickFormState {
+  draft: { request: string; known: string };
+  busy: boolean;
+  message: string;
+}
+
+/** How many lessons to continue show before "Show all". */
+export const LESSON_CARD_CAP = 6;
+
+const byNewest = (a: LessonCard, b: LessonCard) =>
+  a.at < b.at ? 1 : a.at > b.at ? -1 : 0;
+
+const kindChip = (c: LessonCard) =>
+  `<span class="lesson-chip">${c.kind === "quick" ? "One-off" : `Curriculum${c.trackName ? ` · ${esc(c.trackName)}` : ""}`}</span>`;
+
+function discardHtml(c: LessonCard, discarding?: string) {
+  if (c.kind !== "quick") return "";
+  const key = esc(c.key);
+  if (discarding === c.key)
+    return `<span class="lesson-confirm" role="group" aria-label="Discard this lesson?"><span class="lesson-confirm-text">Discard this lesson?</span><button type="button" class="lesson-danger" data-lesson-discard-confirm="${key}">Yes, discard</button><button type="button" class="lesson-quiet" data-lesson-discard-cancel="${key}">Keep</button></span>`;
+  return `<button type="button" class="lesson-quiet" data-lesson-discard="${key}">Discard</button>`;
+}
+
+function cardHtml(c: LessonCard, discarding?: string) {
+  const key = esc(c.key);
+  const hasPlan = c.points > 0;
+  const text =
+    c.status === "preparing"
+      ? "Being written…"
+      : c.status === "ready"
+        ? "Not started"
+        : hasPlan
+          ? `${c.covered} of ${c.points} parts${typeof c.minutesIn === "number" ? ` · ${c.minutesIn} min in` : ""}`
+          : "";
+  const progress = text ? `<p class="lesson-progress">${esc(text)}</p>` : "";
+  const bar =
+    hasPlan && c.status !== "preparing"
+      ? `<progress class="lesson-bar" max="${c.points}" value="${Math.min(c.covered, c.points)}" aria-label="Progress of ${esc(c.title)}"></progress>`
+      : "";
+  const lecture =
+    typeof c.lecture === "number" && c.lecture > 1
+      ? `<span class="lesson-class">Class ${c.lecture}</span>`
+      : "";
+  const primary =
+    c.status === "preparing"
+      ? `<button type="button" class="lesson-open" disabled>Please wait</button>`
+      : `<button type="button" class="lesson-open" data-lesson-open="${key}">${c.status === "paused" ? "Continue" : c.status === "ready" ? "Start" : "Replay"}</button>`;
+  return `<li class="lesson-card" data-lesson-card="${key}" data-status="${c.status}"><div class="lesson-meta">${kindChip(c)}${lecture}</div><h3 class="lesson-title">${esc(c.title)}</h3>${progress}${bar}<div class="lesson-actions">${primary}${discardHtml(c, discarding)}</div></li>`;
+}
+
+/** The lessons to pick up (paused, preparing, ready), newest first: six, then
+ * the rest behind "Show all". "" when there are none. */
+export function lessonCardsHtml(cards: LessonCard[], discarding?: string) {
+  const active = cards.filter((c) => c.status !== "finished").sort(byNewest);
+  if (!active.length) return "";
+  const list = (items: LessonCard[]) =>
+    `<ul class="lesson-grid">${items.map((c) => cardHtml(c, discarding)).join("")}</ul>`;
+  const more =
+    active.length > LESSON_CARD_CAP
+      ? `<div data-step-key="lessons-more"><details class="lesson-more"><summary>Show all ${active.length}</summary>${list(active.slice(LESSON_CARD_CAP))}</details></div>`
+      : "";
+  return `<section class="lesson-section" aria-labelledby="lesson-pick-title"><h2 id="lesson-pick-title">Pick up where you left off</h2>${list(active.slice(0, LESSON_CARD_CAP))}${more}</section>`;
+}
+
+/** Finished lessons in a closed list; "" when there are none. */
+export function finishedLessonsHtml(cards: LessonCard[], discarding?: string) {
+  const done = cards.filter((c) => c.status === "finished").sort(byNewest);
+  if (!done.length) return "";
+  const rows = done
+    .map((c) => {
+      const key = esc(c.key);
+      return `<li class="lesson-done" data-lesson-card="${key}" data-status="finished">${kindChip(c)}<span class="lesson-done-title">${esc(c.title)}</span><span class="lesson-actions"><button type="button" class="lesson-open" data-lesson-open="${key}">Replay</button>${discardHtml(c, discarding)}</span></li>`;
+    })
+    .join("");
+  return `<div class="lesson-section" data-step-key="lessons-finished"><details class="lesson-finished"><summary>Finished lessons</summary><ul class="lesson-done-list">${rows}</ul></details></div>`;
+}
+
+/** The "Learn something new" form. */
+export function quickFormHtml(state: QuickFormState) {
+  const { draft, busy, message } = state;
+  const blank = !draft.request.trim() || !draft.known.trim();
+  return `<section class="lesson-section lesson-form" aria-labelledby="lesson-form-title"><h2 id="lesson-form-title">Learn something new</h2><p class="lesson-help">Ask about anything. This lesson is just for you and isn't part of your curriculum.</p><label class="lesson-label" for="lesson-request">What do you want to learn?</label><textarea id="lesson-request" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.request}" placeholder="For example: how spring water companies work">${esc(draft.request)}</textarea><label class="lesson-label" for="lesson-known">What do you already know about it?</label><textarea id="lesson-known" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.known}">${esc(draft.known)}</textarea><div class="lesson-form-actions"><button type="button" id="lesson-nothing" class="lesson-quiet" data-lesson-nothing>Nothing yet</button><button type="button" id="lesson-start" class="lesson-open" data-lesson-start${busy || blank ? " disabled" : ""}>${busy ? "Starting…" : "Start lesson"}</button></div><p id="quick-lesson-status" class="quick-lesson-status" role="status">${esc(message)}</p></section>`;
+}
+
+interface LessonOptions {
+  lessons?: LessonCard[];
+  quick?: QuickFormState;
+  /** The key of the lesson whose Discard awaits confirmation. */
+  discarding?: string;
+}
+
+const lessonsTop = (o: LessonOptions) =>
+  o.lessons ? lessonCardsHtml(o.lessons, o.discarding) : "";
+const lessonsBottom = (o: LessonOptions) =>
+  `${o.quick ? quickFormHtml(o.quick) : ""}${o.lessons ? finishedLessonsHtml(o.lessons, o.discarding) : ""}`;
+
 function homeHtml(
   r: Roadmap,
   l: LearnerLedger | undefined,
   today: string,
   plan: PlanStatus = "idle",
   lectureDue?: LectureDue,
+  lo: LessonOptions = {},
 ) {
+  const top = lessonsTop(lo);
+  const bottom = lessonsBottom(lo);
   if (!l)
-    return `<section class="learning-home">${START_NEXT_BUTTON}</section>`;
+    return `<section class="learning-home">${top}${START_NEXT_BUTTON}${bottom}</section>`;
   const overview = pathOverview(r, l, today);
   const current = overview.steps.find((s) => s.key === overview.current);
   const route = l.learningPath?.route;
@@ -155,7 +256,10 @@ function homeHtml(
   const attention = overview.steps.filter(
     (s) => s.kind === "topic" && s.status === "done" && (s.gap || s.reviewDue),
   ).length;
-  return `<section class="learning-home"><div class="learning-primary">${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p>${know}${change}</div><div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
+  const lead = top
+    ? `<h2 class="learning-lead">Up next in your curriculum</h2>`
+    : "";
+  return `<section class="learning-home">${top}<div class="learning-primary">${lead}${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p>${know}${change}</div>${bottom}<div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
 }
 
 /** Whether two roadmaps differ in having the TypeScript track. The home, the
@@ -258,12 +362,26 @@ export function learningHomeHtml(
     plan?: PlanStatus;
     /** The current topic's next class, when a later one is due. */
     lectureDue?: LectureDue;
+    /** The lessons to show; present only when the host keeps lessons. */
+    lessons?: LessonCard[];
+    /** The "Learn something new" form's state; same condition. */
+    quick?: QuickFormState;
+    /** The lesson whose Discard is awaiting its confirmation. */
+    discarding?: string;
   },
 ) {
-  if (!r.tracks.TS) return options.offerTsTrack ? ADD_TS_TRACK_CARD : "";
+  const lo: LessonOptions = {
+    ...(options.lessons ? { lessons: options.lessons } : {}),
+    ...(options.quick ? { quick: options.quick } : {}),
+    ...(options.discarding ? { discarding: options.discarding } : {}),
+  };
+  if (!r.tracks.TS) {
+    const add = options.offerTsTrack ? ADD_TS_TRACK_CARD : "";
+    return `${lessonsTop(lo)}${add}${lessonsBottom(lo)}`;
+  }
   const l = g.study.learner;
-  if (!l) return homeHtml(r, undefined, today);
+  if (!l) return homeHtml(r, undefined, today, "idle", undefined, lo);
   if (view === "review") return reviewHtml(r, l, today);
   if (view === "curriculum") return curriculumHtml(g, r, l, today);
-  return homeHtml(r, l, today, options.plan, options.lectureDue);
+  return homeHtml(r, l, today, options.plan, options.lectureDue, lo);
 }

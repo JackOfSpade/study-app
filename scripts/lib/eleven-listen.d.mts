@@ -21,6 +21,21 @@ export interface ListenOptions {
 }
 export const LISTEN_DEFAULTS: Readonly<ListenOptions>;
 
+export const KEYTERM_LIMITS: Readonly<{
+  defaultTerms: 50;
+  maxTerms: 100;
+  maxChars: 1000;
+  maxTermChars: 50;
+  maxTermWords: 5;
+}>;
+/** The keyterm list for a lesson or section, from plain text arguments. */
+export function buildKeyterms(args?: {
+  title?: string;
+  text?: string;
+  terms?: readonly string[];
+  max?: number;
+}): string[];
+
 export type ListenErrorCode =
   /** No key in the keychain, or the keychain could not be read. */
   | "listen-unavailable"
@@ -82,6 +97,9 @@ export interface Listener {
   /** Reports everything in flight, and `through`, as lost with `code`. */
   fail(code: ListenErrorCode, through?: number): void;
   close(): void;
+  /** Biases recognition towards these terms (kept within the limits);
+   * returns the list kept. */
+  updateKeyterms(list: readonly string[]): string[];
   readonly closed: boolean;
   stats(): ListenStats;
 }

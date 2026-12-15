@@ -121,6 +121,9 @@ export interface TutorBrief {
   /** Same as the option of the second argument, which wins when both are
    * given. */
   slides?: boolean;
+  /** A one-off lesson: the brief says nothing of a curriculum, a path,
+   * interviews or the learner's test. */
+  quick?: boolean;
   /** Which class of its topic this one is (src/live-class.ts). Absent, or
    * part 1 that is also the last and no reteach, says nothing. */
   lecture?: TutorLecture;
@@ -152,7 +155,7 @@ export interface TutorLecture {
  * brief is the bytes it was before slides existed. */
 export function tutorInstructions(
   input: TutorBrief,
-  options?: { drawing?: boolean; slides?: boolean },
+  options?: { drawing?: boolean; slides?: boolean; quick?: boolean },
 ): string;
 
 /** The brief of the fast session that writes only a short neutral reaction;
@@ -231,6 +234,21 @@ export interface NoteParts {
    * `; the ones you named: m1, m2`. The class gives them only to a session
    * that was started again and so has never seen them. */
   markIds?: readonly string[];
+  /** What is on screen, as one `[screen: ...]` line after the marks line,
+   * plus `[exhibit x2 shown, unmarked for N stretches]` for an exhibit shown
+   * 2 or more stretches with no mark. Left out when no exhibit is up. */
+  screen?: {
+    exhibits: {
+      id: string;
+      shownAgo: number;
+      marks: number;
+      unmarkedStretches: number;
+      named: string[];
+      unmarkedNamed: string[];
+    }[];
+    marksDetail?: { id: string; kind: string; on: string; muted?: boolean }[];
+    openCheck?: string | null;
+  };
   /** `[open check: c2]`: the check waiting for its verdict. */
   openCheck?: string | null;
   /** Check ids never opened: `[checks not yet asked: c3, c4]`; an empty
@@ -287,6 +305,20 @@ export interface NoteParts {
   /** `[Before your last reply the learner heard a short acknowledgement in
    * your voice: '…'.]` (what was heard of the opener's words). */
   openerSaid?: string;
+  /** `[the app judged check c2: right|partly|wrong|ask; elements met: …;
+   * reason: …]`: the app's verdict step for the learner's answer. Text is
+   * one line, quotes and brackets removed, and capped. */
+  judged?: {
+    id: string;
+    verdict: "right" | "partly" | "wrong" | "ask";
+    met?: readonly string[];
+    reason?: string;
+    askBack?: string;
+    /** A challenge re-grade changed the judgement. */
+    changed?: boolean;
+  };
+  /** `[hand the turn back now]`: three stretches with no learner turn. */
+  handBack?: boolean;
   /** `[carry on]` */
   carryOn?: boolean;
 }

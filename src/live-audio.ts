@@ -12,6 +12,8 @@ import type { LiveAudio } from "./live-player";
 export interface LiveAudioAdapter extends LiveAudio {
   play(url: string, at?: number): Promise<void>;
   setRate(rate: number): void;
+  /** 0 to 1, kept across the two elements (a barge-in ducks to 0.2). */
+  setVolume(volume: number): void;
   preload(url: string): void;
   /** Lets go of a clip that will not be played again: an element still
    * holding it is emptied (never the one sounding it), and an object URL is
@@ -35,6 +37,7 @@ type Clip = Pick<
   | "removeEventListener"
   | "removeAttribute"
 > & {
+  volume?: number;
   preload: string;
   playbackRate: number;
   defaultPlaybackRate: number;
@@ -42,6 +45,54 @@ type Clip = Pick<
 };
 
 const isObjectUrl = (url: string) => url.startsWith("blob:");
+
+/** The part of an `AudioContext` that `resumeOnGesture` uses. */
+export interface ResumableContext {
+  readonly state: string;
+  resume(): Promise<void>;
+}
+
+/** The part of a `document` that `resumeOnGesture` listens on. */
+export interface GestureTarget {
+  addEventListener(type: string, fn: () => void, options?: object): void;
+  removeEventListener(type: string, fn: () => void, options?: object): void;
+}
+
+const GESTURES = ["pointerdown", "keydown", "touchend", "click"] as const;
+
+/**
+ * A browser keeps an `AudioContext` suspended until the user acts on the
+ * page. This resumes it on the first gesture (and again on later ones while
+ * it is still suspended), then stops listening once it runs. Returns a
+ * function that stops listening at once.
+ */
+export function resumeOnGesture(
+  context: ResumableContext,
+  target: GestureTarget = document,
+  onResumed?: () => void,
+): () => void {
+  const stop = () => {
+    for (const type of GESTURES) target.removeEventListener(type, handler);
+  };
+  const handler = () => {
+    if (context.state === "running") {
+      stop();
+      return;
+    }
+    context.resume().then(
+      () => {
+        if (context.state === "running") {
+          stop();
+          onResumed?.();
+        }
+      },
+      // Refused: the next gesture tries again.
+      () => {},
+    );
+  };
+  for (const type of GESTURES) target.addEventListener(type, handler);
+  return stop;
+}
 
 export function createLiveAudio(
   /** Makes one audio element (the tests hand in stand-ins). */
@@ -57,6 +108,7 @@ export function createLiveAudio(
   const given = new Set<string>();
   let active = 0;
   let rate = 1;
+  let volume = 1;
   let ended: (() => void) | undefined;
   let destroyed = false;
 
@@ -64,6 +116,7 @@ export function createLiveAudio(
   // set again when the clip's metadata arrives.
   const applyRate = (el: Clip) => {
     try {
+      el.volume = volume;
       el.defaultPlaybackRate = rate;
       el.playbackRate = rate;
       el.preservesPitch = true;
@@ -154,6 +207,11 @@ export function createLiveAudio(
     setRate(next) {
       if (!(next > 0)) return;
       rate = next;
+      for (const el of elements) applyRate(el);
+    },
+    setVolume(next) {
+      if (!Number.isFinite(next)) return;
+      volume = Math.min(1, Math.max(0, next));
       for (const el of elements) applyRate(el);
     },
     preload(url) {

@@ -4495,3 +4495,63 @@ export function buildMark(
     verdict: judged ?? verdict(target, target),
   };
 }
+
+/* Word-timed marks -------------------------------------------------------- */
+
+/** A mark's stroke starts this long before the word that follows its tag
+ * (a teacher's pen is on the page just before the word is said). */
+export const MARK_LEAD_MS = { min: 150, default: 250, max: 400 } as const;
+/** However it was asked for, a stroke never starts more than this early. */
+export const MARK_MAX_EARLY_MS = 1_000;
+
+export interface MarkStart {
+  /** When the stroke starts, ms on the clip's clock. */
+  startMs: number;
+  /** What was clamped, when anything was. */
+  clamped?: "lead" | "early" | "late";
+}
+
+/**
+ * When a mark's stroke starts, given when the word after its tag is said
+ * (`wordStartMs`, from the alignment with its chunk offsets applied). With
+ * no `requestedStartMs` the stroke starts `leadMs` before the word (150 to
+ * 400 ms, default 250). A requested start is kept unless it is more than 1 s
+ * before the word or after it: then it is clamped to those limits. Every
+ * clamp is reported to `log` (default `console.warn`) with the numbers only.
+ */
+export function markStartTime(
+  input: { wordStartMs: number; leadMs?: number; requestedStartMs?: number },
+  log: (message: string) => void = (message) => console.warn(message),
+): MarkStart {
+  const { wordStartMs } = input;
+  if (!Number.isFinite(wordStartMs)) return { startMs: 0 };
+  if (
+    input.requestedStartMs !== undefined &&
+    Number.isFinite(input.requestedStartMs)
+  ) {
+    const asked = input.requestedStartMs;
+    if (asked > wordStartMs) {
+      log(
+        `mark start clamped: ${asked} ms was after its word at ${wordStartMs} ms`,
+      );
+      return { startMs: wordStartMs, clamped: "late" };
+    }
+    if (asked < wordStartMs - MARK_MAX_EARLY_MS) {
+      const startMs = wordStartMs - MARK_MAX_EARLY_MS;
+      log(
+        `mark start clamped: ${asked} ms was over ${MARK_MAX_EARLY_MS} ms before its word at ${wordStartMs} ms`,
+      );
+      return { startMs, clamped: "early" };
+    }
+    return { startMs: asked };
+  }
+  const wanted = Number.isFinite(input.leadMs)
+    ? (input.leadMs as number)
+    : MARK_LEAD_MS.default;
+  const lead = Math.min(MARK_LEAD_MS.max, Math.max(MARK_LEAD_MS.min, wanted));
+  if (lead !== wanted) log(`mark lead clamped: ${wanted} ms became ${lead} ms`);
+  return {
+    startMs: wordStartMs - lead,
+    ...(lead !== wanted ? { clamped: "lead" as const } : {}),
+  };
+}

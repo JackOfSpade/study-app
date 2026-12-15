@@ -162,3 +162,194 @@ export const seriesPayload = (part = 2): J => {
     },
   };
 };
+
+/** The walkthrough of research B4's worked example (first_repeat), in the
+ * scaled shape: exhibit x2, four checks with their authoring fields. */
+export const firstRepeatWalkthrough = (): J => ({
+  orient:
+    "A function that walks a list once and returns the first value it meets for the second time, or nothing if no value repeats.",
+  executionOrder: ["L2", "L3", "L4", "L6", "L3", "L4", "L6", "L3", "L4", "L5"],
+  subgoals: [
+    { label: "set up", parts: ["x2.L2"] },
+    { label: "check each item", parts: ["x2.L3-L6"] },
+    { label: "no repeat", parts: ["x2.L7"] },
+  ],
+  lines: {
+    L1: "line one, the function takes a list called items",
+    L2: "line two, seen starts as an empty set",
+    L3: "line three, the loop takes each item in turn",
+    L4: "line four, the membership test: is the item already in seen",
+    L5: "line five, if so, hand the item back straight away",
+    L6: "line six, otherwise add the item to seen",
+    L7: "line seven, the loop ended with no repeat, so hand back nothing",
+  },
+  beats: [
+    {
+      id: "b1",
+      parts: ["x2.L1"],
+      mark: "underline",
+      say: "The function takes a list and gives back the first value that shows up a second time.",
+    },
+    {
+      id: "b2",
+      parts: ["x2.L2"],
+      mark: "bracket",
+      say: "Before the loop, seen starts empty. It will hold every value met so far.",
+    },
+    {
+      id: "b3",
+      parts: ["x2.L3-L6"],
+      mark: "bracket",
+      say: "The loop body does one job per item: check it, then remember it.",
+    },
+    {
+      id: "b4",
+      parts: ["x2.L4"],
+      mark: "circle",
+      say: "Line four is the question asked on every pass: has this value been met before?",
+      asks: "What do you think that line is asking?",
+    },
+    {
+      id: "b5",
+      parts: ["x2.L3", "x2.L6"],
+      mark: "circle",
+      say: "Pass one: the item is three, it is not in seen, so three is added.",
+    },
+    {
+      id: "b6",
+      parts: ["x2.L4", "x2.L5"],
+      mark: "circle",
+      say: "Pass three: the item is three again, the test says yes, so line five hands it back.",
+    },
+  ],
+});
+
+const FIRST_REPEAT_CODE = [
+  "def first_repeat(items):",
+  "    seen = set()",
+  "    for x in items:",
+  "        if x in seen:",
+  "            return x",
+  "        seen.add(x)",
+  "    return None",
+].join("\n");
+
+/** A plan with the worked example's exhibit (x2, with walkthrough) and its
+ * four checks. x1 is a plain exhibit with no walkthrough. */
+export const walkthroughPlan = (): J => {
+  const point = (
+    n: number,
+    goal: string,
+    fact: string,
+    exhibits: string[],
+  ) => ({
+    id: `p${n}`,
+    goal,
+    facts: [fact],
+    exhibits,
+    check: `c${n}`,
+  });
+  return {
+    v: 1,
+    title: "Finding the first repeat",
+    summary: "Reading a function that uses a set.",
+    minutes: 10,
+    lastPart: true,
+    methods: ["worked-example"],
+    points: [
+      point(
+        1,
+        "Explain why the function keeps a set.",
+        "A set answers a membership test in about constant time.",
+        ["x1", "x2"],
+      ),
+      point(
+        2,
+        "Trace the second pass.",
+        "Each pass adds the item to seen after the test.",
+        ["x2"],
+      ),
+      point(
+        3,
+        "State the cost of the whole function.",
+        "The loop runs at most once per item.",
+        ["x2"],
+      ),
+      point(
+        4,
+        "Name an input that breaks it.",
+        "A set can only hold hashable values.",
+        ["x2"],
+      ),
+    ],
+    exhibits: [
+      {
+        id: "x1",
+        block: { kind: "code", language: "python", code: "total = 0" },
+      },
+      {
+        id: "x2",
+        title: "first_repeat",
+        block: { kind: "code", language: "python", code: FIRST_REPEAT_CODE },
+        walkthrough: firstRepeatWalkthrough(),
+      },
+    ],
+    checks: [
+      {
+        id: "c1",
+        kind: "short",
+        prompt:
+          "Seen, on line two, is a set, and line four asks it a question on every pass. Why a set and not a list?",
+        answer:
+          "Because a set answers the membership test in about constant time by hashing, while a list scans every stored value.",
+        questionType: "compare_named_options",
+        questionParts: ["x2.L2", "x2.L4"],
+        searchSpace: ["x2.L2", "x2.L4"],
+        answerParts: ["x2.L4"],
+        locateIsAnswer: false,
+        answerTokens: ["constant time", "hash", "scans", "linear", "quadratic"],
+      },
+      {
+        id: "c2",
+        kind: "short",
+        prompt:
+          "Now pass two. What is x, does line four say yes or no, and what does seen hold after the pass?",
+        answer: "x is 1; line four says no; seen holds 3 and 1 afterwards.",
+        questionType: "trace_values",
+        questionParts: ["x2.L3-L6"],
+        searchSpace: ["x2.L3-L6"],
+        answerParts: ["x2.L3", "x2.L4", "x2.L6"],
+        locateIsAnswer: false,
+        answerTokens: ["{3, 1}", "{1, 3}", "3 and 1", "x is 1"],
+      },
+      {
+        id: "c3",
+        kind: "short",
+        prompt:
+          "For a list of n items, what is the running time of the whole function, and which operation decides it?",
+        answer:
+          "Linear on average: n passes, each set operation about constant time.",
+        questionType: "complexity_function",
+        questionParts: ["x2"],
+        searchSpace: ["x2.L1-L7"],
+        answerParts: ["x2.L3", "x2.L4", "x2.L6"],
+        locateIsAnswer: false,
+        answerTokens: ["O(n)", "linear", "constant time", "O(1)"],
+      },
+      {
+        id: "c4",
+        kind: "short",
+        prompt:
+          "Name one kind of input that makes this function raise an error instead of returning a value.",
+        answer:
+          "A list holding unhashable items such as lists: line four raises TypeError.",
+        questionType: "spot_edge_case",
+        questionParts: ["x2"],
+        searchSpace: ["x2.L1-L7"],
+        answerParts: ["x2.L4"],
+        locateIsAnswer: true,
+        answerTokens: ["unhashable", "hashable", "TypeError", "list of lists"],
+      },
+    ],
+  };
+};

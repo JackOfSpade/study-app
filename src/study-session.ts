@@ -15,6 +15,7 @@ import {
   workspaceSelectedQuestion,
 } from "./study-workspace";
 import type { LectureDue, PlanStatus } from "./learning-home";
+import type { LessonHome } from "./lesson-cards";
 import { createStudyWorkspaceView } from "./study-workspace-view";
 
 interface StudySessionHost {
@@ -55,6 +56,8 @@ interface StudySessionHost {
   planStatus?(): PlanStatus;
   /** The current topic's class still to take, for the home's "class N". */
   lectureDue?(): LectureDue | undefined;
+  /** The home's lessons: the list, the one-off lesson form and its actions. */
+  lessons?: LessonHome;
 }
 
 export function installStudySession(host: StudySessionHost) {
@@ -87,6 +90,7 @@ export function installStudySession(host: StudySessionHost) {
         else setText("#study-message", "Cheat sheets are being added.");
       },
       onKnowTopic: (key) => host.onKnowTopic?.(key),
+      ...(host.lessons ? { lessons: host.lessons } : {}),
       planStatus: () => host.planStatus?.() ?? "idle",
       lectureDue: () => host.lectureDue?.(),
     },

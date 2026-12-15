@@ -106,3 +106,40 @@ test("a reply that is not a list of fixes is refused, so the caller keeps the wr
   for (const reply of [null, [], { verdict: "ok" }, { fixes: "none" }])
     assert.throws(() => applyClassPlanCheck(answer, reply, any), /fixes/);
 });
+
+test("a correction that leaves out the writer's walkthrough or check authoring keeps them", () => {
+  const walk = { orient: "Walks the list.", executionOrder: ["L1"], beats: [] };
+  const authored = {
+    ...plan,
+    exhibits: [{ ...plan.exhibits[0], walkthrough: walk }],
+    checks: [
+      {
+        ...plan.checks[0],
+        questionType: "predict_output",
+        answerParts: ["x1.L1"],
+      },
+    ],
+  };
+  const ans = { requestId: "r", text: "Queues", plan: authored };
+  const { walkthrough: _w, ...bareExhibit } = authored.exhibits[0];
+  const {
+    questionType: _q,
+    answerParts: _a,
+    ...bareCheck
+  } = authored.checks[0];
+  const done = applyClassPlanCheck(
+    ans,
+    {
+      fixes: [
+        fix({ ...bareExhibit, block: { kind: "code", code: "q = deque()" } }),
+        fix({ ...bareCheck, answer: "B." }),
+      ],
+    },
+    any,
+  );
+  assert.deepEqual(done.answer.plan.exhibits[0].walkthrough, walk);
+  assert.equal(done.answer.plan.exhibits[0].block.code, "q = deque()");
+  assert.equal(done.answer.plan.checks[0].questionType, "predict_output");
+  assert.deepEqual(done.answer.plan.checks[0].answerParts, ["x1.L1"]);
+  assert.equal(done.answer.plan.checks[0].answer, "B.");
+});

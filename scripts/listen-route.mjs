@@ -41,6 +41,7 @@ const PATHS = new Set([
   "/api/listen/commit",
   "/api/listen/close",
   "/api/listen/beat",
+  "/api/listen/keyterms",
 ]);
 const REQUEST_ID = /^[A-Za-z0-9._:-]{1,120}$/;
 const SESSION_ID = /^[0-9a-f-]{36}$/;
@@ -139,6 +140,7 @@ function usageSink(target) {
  *                           → {accepted}
  *   POST /api/listen/commit {sessionId, utterance, pieces?} → {accepted}
  *   POST /api/listen/beat   {sessionId} → {ok: true}
+ *   POST /api/listen/keyterms {sessionId, keyterms: string[]} → {accepted, count}
  *   POST /api/listen/close  {sessionId} or {requestId} → {closed}
  *
  * Audio is 16 kHz mono signed 16-bit little-endian PCM. `utterance` counts
@@ -518,6 +520,25 @@ export function createListenRoute({
     if (!res.destroyed) send(res, 200, { accepted });
   }
 
+  /** A section boundary: the terms to bias recognition towards. The list
+   * is trimmed to the service's limits (100 terms, 1,000 characters). */
+  async function keyterms(req, res) {
+    const body = onlyKeys(await readJsonBody(req, 20_000), [
+      "sessionId",
+      "keyterms",
+    ]);
+    const session = find(body.sessionId);
+    if (
+      !Array.isArray(body.keyterms) ||
+      body.keyterms.length > 1_000 ||
+      !body.keyterms.every((term) => typeof term === "string")
+    )
+      throw badInput("keyterms must be a list of text.");
+    touch(session);
+    const kept = session.listener.updateKeyterms(body.keyterms);
+    send(res, 200, { accepted: true, count: kept.length });
+  }
+
   async function small(path, req, res) {
     const body = onlyKeys(await readJsonBody(req, SMALL_BODY), [
       "sessionId",
@@ -553,6 +574,7 @@ export function createListenRoute({
         else if (path === "/api/listen/events") await events(req, res);
         else if (path === "/api/listen/audio") await audio(req, res);
         else if (path === "/api/listen/commit") await commit(req, res);
+        else if (path === "/api/listen/keyterms") await keyterms(req, res);
         else await small(path, req, res);
       } catch (error) {
         if (res.writableEnded || res.destroyed) return true;

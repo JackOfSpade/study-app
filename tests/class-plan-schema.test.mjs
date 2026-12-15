@@ -1317,3 +1317,391 @@ test("a check that names an exhibit by its id is asked to say it in words", () =
   made.checks[0].prompt = `If ${id} = 3, what is printed?`;
   assert.deepEqual(lintClassPlan(made), []);
 });
+
+// ---- The walkthrough field (docs/drafts/walkthrough-field.md) ----
+import {
+  firstRepeatWalkthrough,
+  planFixture as legacyPlan,
+  walkthroughPlan,
+} from "./class-plan-fixture.ts";
+
+const wt = (change) => {
+  const raw = walkthroughPlan();
+  change(raw);
+  return normalizeClassPlan(raw).plan;
+};
+const x2 = (raw) => raw.exhibits.find((e) => e.id === "x2");
+const check = (raw, id) => raw.checks.find((c) => c.id === id);
+const only = (lines, rule) => lines.filter((l) => l.startsWith(rule));
+
+test("a valid walkthrough and the research's worked example round-trip and lint clean", () => {
+  const { plan: made, notes } = normalizeClassPlan(walkthroughPlan());
+  assert.equal(notes.length, 0);
+  assert.deepEqual(made.exhibits[1].walkthrough, firstRepeatWalkthrough());
+  assert.equal(made.checks[3].locateIsAnswer, true);
+  assert.deepEqual(made.checks[0].answerParts, ["x2.L4"]);
+  const again = normalizeClassPlan(JSON.parse(JSON.stringify(made))).plan;
+  assert.deepEqual(again, made);
+  // The worked example trips none of G1 to G6.
+  assert.deepEqual(lintClassPlan(made), []);
+});
+
+test("a plan with no walkthrough is unchanged: same fields, same tutor text", () => {
+  const raw = legacyPlan();
+  const { plan: made, notes } = normalizeClassPlan(raw);
+  assert.deepEqual(notes, []);
+  assert.deepEqual(made, raw);
+  assert.ok(!planForTutor(made).includes("Walkthrough"));
+  // Taking the walkthrough out of a plan that has one leaves exactly the
+  // text of the plan without it.
+  const withWt = normalizeClassPlan(walkthroughPlan()).plan;
+  const bare = structuredClone(withWt);
+  delete bare.exhibits[1].walkthrough;
+  const shown = planForTutor(withWt).split("\n");
+  const start = shown.findIndex((l) => l.includes("Walkthrough ("));
+  const end = shown.findIndex((l, i) => i > start && l === "");
+  const stripped = [...shown.slice(0, start), ...shown.slice(end)].join("\n");
+  assert.equal(stripped, planForTutor(bare));
+  assert.ok(start > 0);
+});
+
+test("an invalid or partly invalid walkthrough is dropped with a lint note, never the plan", () => {
+  const cases = [
+    [
+      "a part that is not in the exhibit",
+      (r) => (x2(r).walkthrough.beats[0].parts = ["x2.L9"]),
+      /G2/,
+    ],
+    [
+      "a part that is not an id",
+      (r) => (x2(r).walkthrough.beats[0].parts = ["line 3"]),
+      /G2/,
+    ],
+    [
+      "another exhibit's part",
+      (r) => (x2(r).walkthrough.beats[0].parts = ["x1.L1"]),
+      /G2/,
+    ],
+    [
+      "a line that does not exist in the run order",
+      (r) => (x2(r).walkthrough.executionOrder = ["L2", "L40"]),
+      /G2/,
+    ],
+    [
+      "an unknown mark",
+      (r) => (x2(r).walkthrough.beats[0].mark = "strike"),
+      /G1/,
+    ],
+    [
+      "a beat of too many words",
+      (r) => (x2(r).walkthrough.beats[0].say = "one ".repeat(26)),
+      /G1/,
+    ],
+    [
+      "a beat with code symbols",
+      (r) => (x2(r).walkthrough.beats[0].say = "seen equals set of nothing ()"),
+      /G1/,
+    ],
+    [
+      "a subgoal label over three words",
+      (r) => (x2(r).walkthrough.subgoals[0].label = "a b c d"),
+      /G1/,
+    ],
+    ["an unknown key", (r) => (x2(r).walkthrough.extra = 1), /G1/],
+  ];
+  for (const [name, change, rule] of cases) {
+    const made = wt(change);
+    assert.equal(made.exhibits[1].walkthrough, undefined, name);
+    assert.equal(made.exhibits.length, 2, name);
+    const notes = lintClassPlan(made);
+    assert.ok(
+      notes.some(
+        (n) => /^exhibit x2 walkthrough left out: /.test(n) && rule.test(n),
+      ),
+      `${name}: ${notes.join(" | ")}`,
+    );
+  }
+  // A walkthrough on a prose exhibit is dropped too.
+  const prose = wt((r) => {
+    r.exhibits[0].block = { kind: "prose", text: "Label" };
+    r.exhibits[0].walkthrough = firstRepeatWalkthrough();
+  });
+  assert.equal(prose.exhibits[0].walkthrough, undefined);
+});
+
+test("check fields: the question types are the research's 18, part ids are validated", () => {
+  const made = wt(() => {});
+  assert.equal(made.checks[1].questionType, "trace_values");
+  const typeBad = wt((r) => (check(r, "c1").questionType = "guess"));
+  assert.equal(typeBad.checks[0].questionType, undefined);
+  assert.equal(typeBad.checks[0].answerParts, undefined);
+  assert.ok(
+    lintClassPlan(typeBad).some((n) =>
+      /^check c1 authoring fields left out: G1/.test(n),
+    ),
+  );
+  const partBad = wt((r) => (check(r, "c2").searchSpace = ["x2.L3-L1"]));
+  assert.equal(partBad.checks[1].searchSpace, undefined);
+  assert.equal(partBad.checks[1].prompt, made.checks[1].prompt);
+  assert.ok(
+    lintClassPlan(partBad).some((n) =>
+      /^check c2 authoring fields left out: G2/.test(n),
+    ),
+  );
+  const cell = wt((r) => {
+    r.exhibits[0].block = {
+      kind: "table",
+      columns: ["a", "b"],
+      rows: [
+        ["1", "2"],
+        ["3", "4"],
+      ],
+    };
+    check(r, "c1").questionParts = ["x1.r2c2", "x2.L2"];
+  });
+  assert.deepEqual(cell.checks[0].questionParts, ["x1.r2c2", "x2.L2"]);
+  const outside = wt((r) => {
+    r.exhibits[0].block = {
+      kind: "table",
+      columns: ["a", "b"],
+      rows: [["1", "2"]],
+    };
+    check(r, "c1").questionParts = ["x1.r2c2"];
+  });
+  assert.equal(outside.checks[0].questionParts, undefined);
+});
+
+test("G1 and G2 fire on a hand-built plan whose walkthrough or check names a missing part", () => {
+  const made = normalizeClassPlan(walkthroughPlan()).plan;
+  made.exhibits[1].walkthrough.beats[0].parts = ["x2.L99"];
+  made.checks[0].answerParts = ["x7.L1"];
+  const notes = lintClassPlan(made);
+  assert.equal(only(notes, "G2 exhibit x2").length, 1);
+  assert.equal(only(notes, "G2 check c1 answerParts").length, 1);
+});
+
+test("G3 fires when a question names a part no beat focused", () => {
+  const made = normalizeClassPlan(walkthroughPlan()).plan;
+  check(made, "c1").questionParts = ["x2.L2", "x2.L7"];
+  const found = only(lintClassPlan(made), "G3");
+  assert.equal(found.length, 1);
+  assert.match(found[0], /check c1/);
+});
+
+test("G4 fires on a locate check that searches one place, hides its answer outside it, or has the wrong flag", () => {
+  const narrow = normalizeClassPlan(walkthroughPlan()).plan;
+  check(narrow, "c4").searchSpace = ["x2.L4"];
+  assert.match(only(lintClassPlan(narrow), "G4")[0], /fewer than two places/);
+  const outside = normalizeClassPlan(walkthroughPlan()).plan;
+  check(outside, "c4").searchSpace = ["x2.L1-L3"];
+  assert.ok(
+    only(lintClassPlan(outside), "G4").some((n) =>
+      /outside its searchSpace/.test(n),
+    ),
+  );
+  const flag = normalizeClassPlan(walkthroughPlan()).plan;
+  check(flag, "c4").locateIsAnswer = false;
+  assert.ok(
+    only(lintClassPlan(flag), "G4").some((n) =>
+      /locateIsAnswer must be true/.test(n),
+    ),
+  );
+  const recall = normalizeClassPlan(walkthroughPlan()).plan;
+  Object.assign(check(recall, "c1"), {
+    questionType: "recall_definition",
+    locateIsAnswer: true,
+  });
+  assert.ok(
+    only(lintClassPlan(recall), "G4").some((n) => /must be false/.test(n)),
+  );
+});
+
+test("G5 fires when a search reaches beyond the question and when options are marked unevenly", () => {
+  const wide = normalizeClassPlan(walkthroughPlan()).plan;
+  check(wide, "c2").searchSpace = ["x2.L1-L7"];
+  assert.equal(only(lintClassPlan(wide), "G5").length, 1);
+  const uneven = normalizeClassPlan(walkthroughPlan()).plan;
+  // Beat b4 circles line 4 only: comparing lines 4 and 6 marks one of them.
+  check(uneven, "c1").optionParts = ["x2.L4", "x2.L6"];
+  const found = only(lintClassPlan(uneven), "G5");
+  assert.ok(
+    found.some((n) => /beat b4 marks some of the options/.test(n)),
+    found.join("|"),
+  );
+});
+
+test("G6 fires when an answer token is in the walkthrough text or an earlier question", () => {
+  const where = (change) => {
+    const made = normalizeClassPlan(walkthroughPlan()).plan;
+    change(made);
+    return only(lintClassPlan(made), "G6");
+  };
+  const line = where(
+    (p) =>
+      (p.exhibits[1].walkthrough.lines.L4 =
+        "line four, a set checks by hashing: is the item in seen"),
+  );
+  assert.equal(line.length, 0, "hashing is not the token hash");
+  assert.match(
+    where(
+      (p) =>
+        (p.exhibits[1].walkthrough.lines.L4 =
+          "line four, a hash lookup of the item"),
+    )[0],
+    /line L4.*"hash".*check c1/,
+  );
+  assert.match(
+    where(
+      (p) => (p.exhibits[1].walkthrough.orient += " It runs in linear time."),
+    )[0],
+    /orient.*"linear"/,
+  );
+  assert.match(
+    where(
+      (p) =>
+        (p.exhibits[1].walkthrough.beats[2].say =
+          "Each item is checked, which scans nothing"),
+    )[0],
+    /beat b3.*"scans"/,
+  );
+  assert.match(
+    where(
+      (p) => (p.exhibits[1].walkthrough.subgoals[0].label = "linear setup"),
+    )[0],
+    /subgoal label/,
+  );
+  assert.match(
+    where(
+      (p) =>
+        (p.exhibits[1].walkthrough.beats[3].asks = "Is a set quadratic here?"),
+    )[0],
+    /beat b4 question/,
+  );
+  // The check's own prompt, and a question asked before it.
+  assert.match(
+    where((p) => (check(p, "c4").prompt += " Think about TypeError."))[0],
+    /check c4 question/,
+  );
+  assert.match(
+    where((p) => (check(p, "c1").prompt += " Is it O(n) overall?"))[0],
+    /check c1 question.*check c3/,
+  );
+});
+
+test("answer keys never reach the tutor's plan text, the beats and lines do", () => {
+  const made = normalizeClassPlan(walkthroughPlan()).plan;
+  check(made, "c4").answerTokens = ["zorblat-token"];
+  check(made, "c4").answerParts = ["x2.L4.t3"];
+  check(made, "c4").searchSpace = ["x2.L1-L7"];
+  const text = planForTutor(made);
+  for (const secret of [
+    "zorblat-token",
+    "answerParts",
+    "searchSpace",
+    "answerTokens",
+    "locateIsAnswer",
+    "questionType",
+    "spot_edge_case",
+    "x2.L4.t3",
+    "x2.L1-L7",
+  ])
+    assert.ok(!text.includes(secret), `the tutor text holds ${secret}`);
+  assert.match(
+    text,
+    /Run order for the worked input: L2, L3, L4, L6, L3, L4, L6, L3, L4, L5/,
+  );
+  assert.match(
+    text,
+    /b4 \[mark: circle\] on x2\.L4: Line four is the question asked on every pass/,
+  );
+  assert.match(text, /L5: line five, if so, hand the item back straight away/);
+  assert.match(
+    text,
+    /Subgoals: set up \(x2\.L2\); check each item \(x2\.L3-L6\)/,
+  );
+});
+
+const withRaw = (change) => {
+  const raw = walkthroughPlan();
+  change(raw);
+  return normalizeClassPlan(raw);
+};
+const allNotes = (result) => result.notes.concat(lintClassPlan(result.plan));
+
+test("optionParts only matter for compare_named_options; an empty list counts as not given", () => {
+  for (const empty of [[], ["x2.L4"]]) {
+    const result = withRaw((raw) =>
+      Object.assign(check(raw, "c4"), {
+        questionType: "find_bug",
+        optionParts: empty,
+      }),
+    );
+    const c4 = check(result.plan, "c4");
+    assert.equal(c4.questionType, "find_bug");
+    assert.deepEqual(c4.searchSpace, ["x2.L1-L7"]);
+    assert.deepEqual(c4.answerParts, ["x2.L4"]);
+    assert.equal(c4.locateIsAnswer, true);
+    assert.equal(c4.optionParts, undefined);
+    assert.ok(
+      !allNotes(result).some((n) => /authoring fields left out/.test(n)),
+    );
+  }
+  const emptyQ = withRaw((raw) => {
+    check(raw, "c2").searchSpace = [];
+  });
+  assert.equal(check(emptyQ.plan, "c2").searchSpace, undefined);
+  assert.deepEqual(check(emptyQ.plan, "c2").questionParts, ["x2.L3-L6"]);
+  const compare = withRaw((raw) => {
+    check(raw, "c1").optionParts = ["x2.L4"];
+  });
+  const c1 = check(compare.plan, "c1");
+  assert.equal(c1.questionType, undefined);
+  assert.equal(c1.optionParts, undefined);
+  assert.ok(
+    allNotes(compare).some(
+      (n) =>
+        /^check c1 authoring fields left out: /.test(n) &&
+        /optionParts must be a list of 2-8 part ids/.test(n),
+    ),
+  );
+});
+
+test("a table walkthrough needs no executionOrder; a long code run order keeps its first 40", () => {
+  const made = wt((raw) => {
+    const x = x2(raw);
+    x.block = {
+      kind: "table",
+      columns: ["Operation", "Cost"],
+      rows: [
+        ["append", "constant"],
+        ["popleft", "constant"],
+      ],
+    };
+    x.walkthrough = {
+      orient: "A table of what each operation costs.",
+      beats: [
+        { id: "b1", parts: ["x2.r1"], say: "the first operation", mark: "box" },
+      ],
+    };
+  });
+  const w = made.exhibits[1].walkthrough;
+  assert.ok(w);
+  assert.deepEqual(w.executionOrder, []);
+  const shown = planForTutor(made);
+  assert.ok(shown.includes("Walkthrough ("));
+  assert.ok(!shown.includes("Run order"));
+  const long = withRaw((raw) => {
+    x2(raw).walkthrough.executionOrder = Array.from(
+      { length: 55 },
+      (_, i) => `L${(i % 7) + 1}`,
+    );
+  });
+  const order = long.plan.exhibits[1].walkthrough.executionOrder;
+  assert.equal(order.length, 40);
+  assert.equal(order[39], "L5");
+  assert.ok(
+    allNotes(long).some((n) =>
+      /executionOrder listed 55 line ids; kept the first 40/.test(n),
+    ),
+  );
+});
