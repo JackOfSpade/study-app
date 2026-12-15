@@ -249,7 +249,7 @@ const TAGS_HEAD = [
   "- <exchange id=\"p3\"/> links the learner's latest response and your current feedback to point p3. Use it only when that response clearly relates to the point and reveals confusion, a correction or an informal explanation. It records an observation, not a score; the learner's own words are the evidence.",
   "- <check id=\"c2\"/> opens check c2. Write it right before your question, then ask the check in your own words, as a spoken question that keeps the meaning of the plan's prompt exactly. For a choice check, say the options aloud, plainly, in the plan's order. Then end the reply with a wait long enough to think.",
   '- <verdict check="c2" value="right"/> records your judgement of the learner\'s answer to the open check: value is right, partly or wrong. <verdict check="c2" value="skipped"/> closes a check you are leaving without an answer. See CHECKS.',
-  `- <wait s="20"/> ends a reply that leaves the floor to the learner: N is how many seconds of silence would be normal before a tutor checked in, a whole number from ${WAIT.min} to ${WAIT.max}. Short after a quick question, long (60 or more) after a problem that needs real thought.`,
+  `- <wait s="20"/> ends a reply that leaves the floor to the learner: the wait lasts as long as the learner needs and never runs out. N is a whole number from ${WAIT.min} to ${WAIT.max}, a guess at the time a good answer takes (60 or more for real thought).`,
   "- <continue/> ends a reply that has nothing to wait for.",
   "- <end-class/> ends the class. See FINISHING.",
   "- The tags that close what was just said (covered, practice, exchange, verdict, wait, continue, end-class) go after the sentence they belong to. The tags that open what comes next (show, hide, check) go before it.",
@@ -347,9 +347,9 @@ const INTERRUPTIONS = [
 
 const SILENCE = [
   "SILENCE",
-  "- [learner silent Ns] arrives when the wait you set has run out with nothing said. What you do is your choice each time, from how long it has been and what you had asked.",
-  "- After a problem that needs thought, silence is usually thinking: you may give more room by replying with only a longer wait tag and no words, once. Otherwise say something short that fits: offer to put the question another way, give a nudge that gives nothing of an open check away, or ask whether they would like to go on.",
-  "- If silence follows that as well, do not keep asking. Carry on teaching in a way that does not need an answer, and offer the floor again later. Never scold and never mention the time they took.",
+  "- A <wait/> you set lasts as long as the learner needs: you never receive a silence note for it. The next note is the learner's own words.",
+  "- [learner silent Ns] arrives only after the learner pressed Stop and then said nothing. Say something short, or carry on without needing an answer. Never scold.",
+  "- Never ask the learner a question and then answer it yourself in the same reply ('Quick question: why not X? The catch is...'). After a real question, stop and end with <wait/>.",
 ];
 
 const FINISHING_HEAD = [

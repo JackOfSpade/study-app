@@ -4,6 +4,7 @@
  * copies that file's path and the learner's own words, never the report body. */
 
 import { download } from "./dom";
+import { mountDragPanel } from "./drag-panel";
 import { isRecord } from "./records";
 
 interface BugReportQuestion {
@@ -501,13 +502,16 @@ export function mountBugReport({ collect, log }: Wiring) {
   find<HTMLButtonElement>("#bug-report-save").onclick = () =>
     void submit("file");
   find<HTMLButtonElement>("#bug-report-close").onclick = () => dialog.close();
+  const drag = mountDragPanel(dialog, find<HTMLElement>("#bug-report-title"));
   // A click on the backdrop closes it, as the other dialogs do with Esc.
   dialog.addEventListener("click", (event) => {
+    if (drag.wasDragged()) return;
     if (event.target === dialog && !busy) dialog.close();
   });
   const open = () => {
     say("");
     if (!dialog.open) dialog.showModal();
+    drag.reclamp();
     text.focus();
   };
   for (const button of document.querySelectorAll<HTMLButtonElement>(

@@ -952,22 +952,65 @@ test("a tag that cannot be acted on is dropped and reported once", async () => {
   assert.doesNotMatch(s.turns[2].note, /problem with your last reply/);
 });
 
-test("three unanswered waits pause the class and stop spending", async () => {
+test("a tutor wait on a question never times out", async () => {
+  const s = await started();
+  const text = "Are you with me?";
+  s.turns[0].say(text, [tag("wait", { s: "5" }, text.length)]);
+  s.turns[0].done();
+  await s.until(() => s.view().phase === "listening", "the wait");
+  // Past the wait, past three times the wait, and far beyond.
+  for (const ms of [5100, 10_000, 105_000, 600_000]) {
+    await s.advance(ms);
+    assert.equal(s.turns.length, 1, "the tutor was not called");
+    assert.equal(s.view().phase, "listening");
+    assert.equal(s.live.describe()?.paused, undefined);
+  }
+  assert.ok(!s.events.some((e) => e.type === "live-silence"));
+  // The learner comes back after all that and the tutor hears them.
+  assert.equal(s.callbacks().onSay("Sorry, I am back"), true);
+  await settle();
+  assert.equal(s.turns.length, 2);
+  assert.match(s.turns[1].note, /Learner \(typed\): 'Sorry, I am back'$/);
+  assert.doesNotMatch(s.turns[1].note, /learner silent/);
+});
+
+test("a long tutor wait ends with Resume, and the class goes on", async () => {
+  const s = await started();
+  await waitAfter(s, 0, "Are you with me?", "5");
+  await s.advance(200_000);
+  assert.equal(s.turns.length, 1);
+  s.callbacks().onPause();
+  await settle();
+  assert.equal(s.view().phase, "paused");
+  s.callbacks().onResume();
+  await settle();
+  assert.equal(s.view().phase, "listening");
+  await s.advance(200_000);
+  assert.equal(s.turns.length, 1);
+  s.callbacks().onSay("now I answer");
+  await settle();
+  assert.equal(s.turns.length, 2);
+  assert.match(s.turns[1].note, /Learner \(typed\): 'now I answer'$/);
+});
+
+test("three unanswered Stop waits pause the class and stop spending", async () => {
   const s = await started();
   for (let i = 0; i < 2; i++) {
     const text = "Are you with me?";
     s.turns[i].say(text, [tag("wait", { s: "5" }, text.length)]);
     s.turns[i].done();
     await s.until(() => s.view().phase === "listening", `wait ${i + 1}`);
-    await s.advance(5100);
+    s.callbacks().onInterrupt?.();
+    await s.advance(45_100);
     assert.equal(s.turns.length, i + 2);
-    assert.match(s.turns[i + 1].note, /\[learner silent 5s\]$/);
+    assert.match(s.turns[i + 1].note, /\[learner silent 45s\]/);
   }
   const text = "Take your time.";
   s.turns[2].say(text, [tag("wait", { s: "5" }, text.length)]);
   s.turns[2].done();
   await s.until(() => s.view().phase === "listening", "wait 3");
-  await s.advance(5100);
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
   assert.equal(s.view().phase, "paused");
   assert.equal(s.view().error, LIVE_PAUSED_SILENT);
   assert.equal(s.live.describe()?.paused, "silence");
@@ -1389,8 +1432,13 @@ test("words still being recognised when a class is left never hold up the next o
   await settle();
   assert.equal(s.turns.length, 2);
   await s.advance(20_100);
-  assert.equal(s.turns.length, 3, "the wait still runs out as it should");
-  assert.match(s.turns[2].note, /\[learner silent 20s\]$/);
+  await s.advance(100_000);
+  assert.equal(s.turns.length, 2, "the wait never runs out into a note");
+  assert.equal(s.view().phase, "listening");
+  s.callbacks().onSay("here now");
+  await settle();
+  assert.equal(s.turns.length, 3);
+  assert.match(s.turns[2].note, /Learner \(typed\): 'here now'$/);
 });
 
 test("a recognition that never comes back does not leave the class hanging", async () => {
@@ -1469,10 +1517,15 @@ test("sounds that keep stopping the tutor do not buy turn after turn", async () 
         (e.data as { after: string }).after === "noise",
     ),
   );
-  // From there the silence rule takes over: a nudge, and in the end a pause.
+  // From there the class waits for the learner for as long as it takes.
   await s.advance(20_100);
+  await s.advance(100_000);
+  assert.equal(s.turns.length, 3);
+  assert.equal(s.view().phase, "listening");
+  s.callbacks().onSay("sorry about the noise");
+  await settle();
   assert.equal(s.turns.length, 4);
-  assert.match(s.turns[3].note, /\[learner silent 20s\]/);
+  assert.match(s.turns[3].note, /Learner \(typed\): 'sorry about the noise'$/);
 });
 
 test("a learner who is typing is not counted as silent", async () => {
@@ -1485,21 +1538,38 @@ test("a learner who is typing is not counted as silent", async () => {
   assert.equal(s.turns.length, 1);
   assert.equal(s.view().phase, "listening");
   assert.ok(!s.events.some((e) => e.type === "live-silence"));
-  // They stop typing and send nothing: the wait runs out five seconds on.
+  // They stop typing and send nothing: the tutor still waits.
   await s.advance(1200);
-  assert.equal(s.turns.length, 2);
-  assert.match(s.turns[1].note, /\[learner silent 5s\]$/);
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 1);
+  assert.equal(s.view().phase, "listening");
 });
 
-test("typing holds a wait only so long", async () => {
+test("typing a long time holds a tutor wait and never ends it", async () => {
   const s = await started();
   await waitAfter(s, 0, "What do you think happens next?", "5");
-  for (let i = 0; i < 100 && s.turns.length === 1; i++) {
+  for (let i = 0; i < 100; i++) {
+    await s.advance(4000);
+    s.callbacks().onTyping?.();
+  }
+  assert.equal(s.turns.length, 1, "no note however long they type");
+  assert.ok(!s.events.some((e) => e.type === "live-silence"));
+  s.callbacks().onSay("my answer");
+  await settle();
+  assert.equal(s.turns.length, 2);
+  assert.match(s.turns[1].note, /Learner \(typed\): 'my answer'$/);
+});
+
+test("typing holds a Stop wait only so long", async () => {
+  const s = await started();
+  await waitAfter(s, 0, "What do you think happens next?", "5");
+  s.callbacks().onInterrupt?.();
+  for (let i = 0; i < 200 && s.turns.length === 1; i++) {
     await s.advance(4000);
     s.callbacks().onTyping?.();
   }
   assert.equal(s.turns.length, 2, "the wait ended while they were typing");
-  assert.match(s.turns[1].note, /\[learner silent 5s\]$/);
+  assert.match(s.turns[1].note, /\[learner silent 45s\]/);
 });
 
 test("a session the relay lost is opened again from what was said", async () => {
@@ -1545,7 +1615,12 @@ test("a spoken answer is kept with its verdict, a check open at the end is skipp
   ]);
   s.turns[2].done();
   await s.until(() => s.view().check?.id === "c2", "the second check");
-  await s.until(() => s.turns.length === 4, "the wait to run out");
+  // The tutor's own wait never runs out; Stop's does.
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 3);
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
+  assert.equal(s.turns.length, 4);
   assert.match(s.turns[3].note, /\[open check: c2\]/);
   assert.match(s.turns[3].note, /\[every check has been asked\]/);
   const bye = "That is all for today.";
@@ -1675,7 +1750,11 @@ function recordWithLaterExhibit() {
 test("a check with no answer gets no verdict, hides later exhibits, and is left for good", async () => {
   const s = await started({ stored: recordWithLaterExhibit() });
   await askCheck(s, 0, "c1", "5");
-  await s.until(() => s.turns.length === 2, "the wait to run out");
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 1, "the check wait does not run out");
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
+  assert.equal(s.turns.length, 2);
   assert.match(s.turns[1].note, /\[open check: c1\]/);
   assert.match(s.turns[1].note, /\[checks not yet asked: c2\]/);
   // The tutor gives the answer away and judges an answer it never got.
@@ -1686,7 +1765,12 @@ test("a check with no answer gets no verdict, hides later exhibits, and is left 
     tag("wait", { s: "5" }, text.length),
   ]);
   s.turns[1].done();
-  await s.until(() => s.turns.length === 3, "the second wait to run out");
+  await s.until(() => s.view().phase === "check", "the second wait");
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 2, "the second wait does not run out");
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
+  assert.equal(s.turns.length, 3);
   assert.deepEqual(s.view().shown, [], "a later point's exhibit stays away");
   assert.equal(s.row()!.checks.c1, undefined, "nothing was judged");
   assert.equal(s.view().check?.id, "c1");
@@ -1736,7 +1820,11 @@ test("a check with no answer gets no verdict, hides later exhibits, and is left 
 test("teaching on past an open check closes it without a verdict", async () => {
   const s = await started();
   await askCheck(s, 0, "c1", "5");
-  await s.until(() => s.turns.length === 2, "the wait to run out");
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 1, "the check wait does not run out");
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
+  assert.equal(s.turns.length, 2);
   const on = "Then let us look at what each step costs.";
   s.turns[1].say(on, [
     tag("covered", { id: "p3" }, on.length),
@@ -3180,6 +3268,9 @@ test("a neutral, early opener sentence is spoken first, logged with its flag, an
   // The next note carries the hand-off once, and no later one does.
   const handOff = `[Before your last reply the learner heard a short acknowledgement in your voice: '${HMM}'.]`;
   await s.advance(20_000);
+  assert.equal(s.turns.length, 2, "the wait does not run out by itself");
+  s.callbacks().onSay("go on");
+  await settle();
   assert.equal(s.turns.length, 3);
   assert.equal(
     s.turns[2].note.split("\n").filter((l) => l === handOff).length,
@@ -3393,7 +3484,12 @@ async function finishedClass(options: Parameters<typeof setup>[0] = {}) {
   ]);
   s.turns[2].done();
   await s.until(() => s.view().check?.id === "c2", "the second check");
-  await s.until(() => s.turns.length === 4, "the wait to run out");
+  // The tutor's own wait never runs out; Stop's does.
+  await s.advance(60_000);
+  assert.equal(s.turns.length, 3);
+  s.callbacks().onInterrupt?.();
+  await s.advance(45_100);
+  assert.equal(s.turns.length, 4);
   const bye = "That is all for today.";
   s.turns[3].say(bye, [
     tag("covered", { id: "p1" }, 0),
@@ -3761,9 +3857,14 @@ test("a short sound while the restart line's clip is loading does not mark the r
   const text = "A queue hands things back in order.";
   s.turns[1].say(text, [tag("wait", { s: "20" }, text.length)]);
   s.turns[1].done();
-  await s.until(() => s.turns.length > 2, "the silence note");
-  assert.match(s.turns[2].note, /learner silent/);
-  assert.doesNotMatch(s.turns[2].note, /interrupted|not spoken/);
+  await s.until(() => s.view().phase === "listening", "the wait");
+  await s.advance(200_000);
+  assert.equal(s.turns.length, 2, "no silence note for a tutor wait");
+  s.callbacks().onSay("it hands back");
+  await settle();
+  assert.equal(s.turns.length, 3);
+  assert.match(s.turns[2].note, /Learner \(typed\): 'it hands back'$/);
+  assert.doesNotMatch(s.turns[2].note, /learner silent|not spoken/);
 });
 
 test("a restarted session says one line meanwhile, which is in no record, and a paused class says nothing and stays paused", async () => {
@@ -4064,7 +4165,7 @@ test("the page going away closes the listener too", async () => {
   assert.ok(s.closed.includes("s1"), "the tutor's session goes as before");
 });
 
-/** Three waits nobody answers: the class pauses itself for silence. */
+/** Three Stop waits nobody answers: the class pauses itself for silence. */
 async function silentClass() {
   const s = await started({ mic: true, streamed: true });
   for (let i = 0; i < 3; i++) {
@@ -4072,7 +4173,8 @@ async function silentClass() {
     s.turns[i].say(text, [tag("wait", { s: "5" }, text.length)]);
     s.turns[i].done();
     await s.until(() => s.view().phase === "listening", `wait ${i + 1}`);
-    await s.advance(5100);
+    s.callbacks().onInterrupt?.();
+    await s.advance(45_100);
   }
   assert.equal(s.view().phase, "paused");
   return s;

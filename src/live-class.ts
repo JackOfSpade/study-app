@@ -1011,10 +1011,16 @@ export function createLiveClass(host: LiveClassHost) {
         /** Waiting for this slide to be made, not for the learner: it is
          * not a silence. */
         slide?: string;
+        /** The "Stop / let me ask" wait: the only learner wait that ends
+         * in a silence note. Every other tutor wait lasts as long as the
+         * learner needs. */
+        stop?: boolean;
       }
     | undefined;
   /** A wait that speech (perhaps only a noise) put aside. */
   let waitAside: number | undefined;
+  /** Whether the put-aside wait was the "Stop / let me ask" one. */
+  let waitAsideStop = false;
   /** The slide that wait was for, if it was for one. */
   let waitAsideSlide: string | undefined;
   let paused: "learner" | "silence" | "relay" | undefined;
@@ -3262,8 +3268,9 @@ export function createLiveClass(host: LiveClassHost) {
     waiting = undefined;
   }
 
-  function startWait(seconds: number, slide?: string) {
+  function startWait(seconds: number, slide?: string, stop = false) {
     stopWaiting();
+    if (!paused) clockRun();
     // The slide it was to wait for is already made (or not): the tutor is
     // told at once instead.
     if (slide !== undefined && !books.making.some((one) => one.id === slide)) {
@@ -3275,11 +3282,12 @@ export function createLiveClass(host: LiveClassHost) {
     const from = now();
     waiting = {
       seconds,
-      timer: setTimer(() => waitOver(seconds, slide), seconds * 1000),
+      timer: setTimer(() => waitOver(seconds, slide, stop), seconds * 1000),
       until: from + seconds * 1000,
       // However long they type, a wait ends: at most WAIT.max more.
       cap: from + (seconds + WAIT.max) * 1000,
       ...(slide !== undefined ? { slide } : {}),
+      ...(stop ? { stop } : {}),
     };
     setPhase(books.openCheck ? "check" : "listening");
   }
@@ -3290,17 +3298,31 @@ export function createLiveClass(host: LiveClassHost) {
     typedAt = now();
     const wait = waiting;
     if (!wait || !live() || paused) return;
+    if (wait.slide === undefined && !wait.stop) {
+      // A tutor's wait never runs out; the clock is only running again.
+      clockRun();
+      return;
+    }
     const until = Math.min(now() + wait.seconds * 1000, wait.cap);
     if (until <= wait.until) return;
     if (wait.timer !== undefined) clearTimer(wait.timer);
     wait.until = until;
     wait.timer = setTimer(
-      () => waitOver(wait.seconds, wait.slide),
+      () => waitOver(wait.seconds, wait.slide, wait.stop === true),
       until - now(),
     );
   }
 
-  function waitOver(seconds: number, slide?: string) {
+  function waitOver(seconds: number, slide?: string, stop = false) {
+    if (slide === undefined && !stop) {
+      // The tutor asked and waits for the answer for as long as it takes:
+      // no note, no silence count. Only the class clock stops, and the
+      // learner's return (speech, typing, an answer) runs it again. The
+      // wait itself, the listener and the mic are left as they are.
+      if (waiting) waiting.timer = undefined;
+      if (live() && !paused) clockHalt();
+      return;
+    }
     waiting = undefined;
     if (!live() || paused) return;
     if (slide !== undefined) {
@@ -3427,6 +3449,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (waiting) {
       waitAside = waiting.seconds;
       waitAsideSlide = waiting.slide;
+      waitAsideStop = waiting.stop === true;
       stopWaiting();
     }
     ending = undefined;
@@ -3477,6 +3500,8 @@ export function createLiveClass(host: LiveClassHost) {
     noEndings = 0;
     noises = 0;
     waitAside = undefined;
+    // Back after a long wait: the class clock runs again.
+    if (!paused) clockRun();
   }
 
   /** The learner said or typed something: an ordinary turn. */
@@ -3761,7 +3786,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (!canTalk() || paused) return;
     takeFloor("stop");
     waitAside = undefined;
-    startWait(STOP_WAIT_S);
+    startWait(STOP_WAIT_S, undefined, true);
   }
 
   /** The sound that stopped the tutor was not words: it may pick up again. */
@@ -3787,7 +3812,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (waitAside !== undefined) {
       const seconds = waitAside;
       waitAside = undefined;
-      startWait(seconds, waitAsideSlide);
+      startWait(seconds, waitAsideSlide, waitAsideStop);
       return;
     }
     setPhase(settledPhase());
@@ -4071,6 +4096,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (waiting) {
       waitAside = waiting.seconds;
       waitAsideSlide = waiting.slide;
+      waitAsideStop = waiting.stop === true;
       stopWaiting();
     }
     player?.pause();
@@ -4109,7 +4135,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (waitAside !== undefined && !gen && player?.state().phase === "idle") {
       const seconds = waitAside;
       waitAside = undefined;
-      startWait(seconds, waitAsideSlide);
+      startWait(seconds, waitAsideSlide, waitAsideStop);
       return;
     }
     setPhase(settledPhase());
@@ -4219,6 +4245,7 @@ export function createLiveClass(host: LiveClassHost) {
     if (waiting) {
       waitAside = waiting.seconds;
       waitAsideSlide = waiting.slide;
+      waitAsideStop = waiting.stop === true;
       stopWaiting();
     }
     player?.pause();

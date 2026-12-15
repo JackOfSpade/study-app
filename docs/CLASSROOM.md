@@ -357,7 +357,7 @@ sounds again, the voice button stays usable, and `live-voice-failed` is logged o
   noise form of the note (`[A noise cut you off after: '…'. Not heard: '…'. The learner said nothing; pick up where
 you stopped.]`) together with `[carry on]`, which costs a turn and counts as a carry-on; muting or hiding the page
   while the learner is mid-word uses the plain interruption form, not the noise form; after 3 such sounds in a row (`LIVE_NOISE_MAX`) the
-  class waits 20 s instead, so the silence rule can pause it. A recognition that has not come back after 65 s is
+  class waits (a tutor wait that lasts until the learner speaks) instead. A recognition that has not come back after 65 s is
   given up as a noise. Mute (the button or M) releases the microphone entirely. The microphone is also
   released while the page is hidden. Speech heard while muted gets no hint: Mute releases the microphone, so nothing hears it.
 - **Stop / let me ask (H).** Stops the tutor at the word and waits 45 s for the learner to say why; if nothing
@@ -367,11 +367,15 @@ you stopped.]`) together with `[carry on]`, which costs a turn and counts as a c
   in the plan (for a choice check, picking the correct option is right) and its `<verdict>` is shown as Right, Partly
   right or Not yet. What the learner says or types in the message box while a check is open is kept as their answer
   with the check's result. A check never answered, or left, is recorded as skipped in the class result.
-- **Silence.** Typing in the message box or the answer box is not silence: the wait starts over (for at most 300 s
-  more in all, `WAIT.max`) and is not counted as unanswered.
-- **Silence.** When a wait runs out the tutor is told `[learner silent Ns]` and decides what to do. After 3 waits in
-  a row with nothing from the learner (`LIVE_SILENCES_MAX`) the class pauses itself ("Paused — say or type anything
-  to continue") and stops spending; speech, a typed message or Resume brings it back.
+- **Waiting for an answer.** A tutor `<wait s=N/>` with no slide (and the forced fallback waits) never runs out:
+  the class stays in listening (or check) for as long as the learner needs, the tutor gets no `[learner silent]`
+  note and the class does not pause itself. After N seconds only the class clock stops; speech, typing, a check
+  answer or Resume sends the learner's words to the tutor and the clock runs again. The tutor's prompt forbids
+  asking a question and answering it in the same reply.
+- **Silence.** Only the "Stop / let me ask" wait (45 s) and a `<wait for=slide>` still run out: typing there starts
+  the wait over (for at most 300 s more in all, `WAIT.max`), and after the Stop wait the tutor is told
+  `[learner silent Ns]`. After 3 such waits in a row (`LIVE_SILENCES_MAX`) the class pauses itself ("Paused — say or
+  type anything to continue") and stops spending; speech, a typed message or Resume brings it back.
 - **No unbounded monologue.** After 12 carry-ons in a row with no word from the learner (`LIVE_CARRY_ON_MAX`), or 3
   replies in a row that end in neither a wait, a continue nor the end (`LIVE_NO_ENDING_MAX`), the class stops and
   waits 20 s instead of asking again.
