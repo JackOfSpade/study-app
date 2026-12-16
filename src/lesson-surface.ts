@@ -206,11 +206,13 @@ export function createLessonSurface(host: LessonSurfaceHost) {
           ),
         ) ??
         visible($("#study-gaps-summary")) ??
-        $("#study-next"))
-      : (visible(opener) ?? visible(button()) ?? $("#study-next"));
+        document.querySelector<HTMLElement>("#study-next"))
+      : (visible(opener) ??
+        visible(button()) ??
+        document.querySelector<HTMLElement>("#study-next"));
     opener = undefined;
     openerGap = undefined;
-    back.focus({ preventScroll: true });
+    back?.focus({ preventScroll: true });
   }
 
   // ---- The status lines ------------------------------------------------------

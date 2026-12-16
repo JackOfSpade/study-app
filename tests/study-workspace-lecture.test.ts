@@ -102,7 +102,7 @@ test("the workspace home shows the class due from the host, and the plain line w
   );
   assert.deepEqual(due, { key, n: 2 });
   view.render();
-  assert.match(home(), /Next: [^<]+ · class 2 · /);
+  assert.match(home(), /Next: [^<]+ · class 2</);
   assert.doesNotMatch(home(), /a quick test first|lecture|series/i);
   // The last class finished: nothing due, the usual line again.
   due = homeLectureDue(key, { done: true, lastFinishedAt: at });

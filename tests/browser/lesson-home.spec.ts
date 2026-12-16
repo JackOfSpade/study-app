@@ -118,12 +118,17 @@ const cards = (page: Page) => page.locator("li.lesson-card");
 async function openHome(page: Page) {
   await page.goto("/");
   await waitForStudyApp(page);
-  await expect(
-    page.getByRole("heading", { name: "Learn something new" }),
-  ).toBeVisible();
+  await expect(page.locator(".lesson-hero")).toBeVisible();
+}
+
+/** Opens the one-off form from the row that ends the lesson list. */
+async function openOneOff(page: Page) {
+  await page.locator("#lesson-oneoff").click();
+  await expect(request(page)).toBeFocused();
 }
 
 async function startOneOff(page: Page) {
+  await openOneOff(page);
   await request(page).fill("How do spring water companies work?");
   await known(page).fill("Only that it comes from springs.");
   await start(page).click();
@@ -145,23 +150,53 @@ async function pauseOneOff(
   await expect(page.locator("#study-classroom-slot")).toBeHidden();
 }
 
-test("the form enables Start lesson only with both fields filled, and Nothing yet fills the second", async ({
+test("with no lessons the hub offers the two ways to start and no textbox until One-off is chosen", async ({
   page,
 }) => {
   await mockHome(page);
   await openHome(page);
-  await expect(start(page)).toBeDisabled();
-  await request(page).fill("How do spring water companies work?");
-  await expect(start(page)).toBeDisabled();
+  await expect(page.locator("#study-next")).toHaveText("Continue curriculum");
+  await expect(page.locator("#lesson-oneoff")).toBeVisible();
+  await expect(page.locator("#study-progress textarea")).toHaveCount(0);
+  await page.locator("#lesson-oneoff").click();
+  await expect(page.locator("#study-next")).toHaveCount(0);
+  await expect(request(page)).toBeFocused();
+});
+
+test("the form reveals its fields step by step, keeping focus and caret while typing", async ({
+  page,
+}) => {
+  await mockHome(page);
+  await openHome(page);
+  await openOneOff(page);
+  await expect(known(page)).toBeHidden();
+  await expect(page.locator("#lesson-nothing")).toBeHidden();
+  await expect(start(page)).toBeHidden();
+  await request(page).pressSequentially("Spring water");
+  await expect(request(page)).toBeFocused();
+  await expect(known(page)).toBeVisible();
+  await expect(page.locator("#lesson-nothing")).toBeVisible();
+  await expect(start(page)).toBeHidden();
+  await request(page).evaluate((e: HTMLTextAreaElement) =>
+    e.setSelectionRange(0, 0),
+  );
+  await page.keyboard.type("Why ");
+  await expect(request(page)).toHaveValue("Why Spring water");
+  await expect(request(page)).toBeFocused();
+  expect(
+    await request(page).evaluate((e: HTMLTextAreaElement) => e.selectionStart),
+  ).toBe(4);
   await known(page).fill("   ");
-  await expect(start(page)).toBeDisabled();
+  await expect(start(page)).toBeHidden();
   await known(page).fill("A bit");
+  await expect(start(page)).toBeVisible();
   await expect(start(page)).toBeEnabled();
+  await expect(page.locator("#lesson-nothing")).toBeHidden();
   await known(page).fill("");
-  await expect(start(page)).toBeDisabled();
+  await expect(start(page)).toBeHidden();
   await page.getByRole("button", { name: "Nothing yet", exact: true }).click();
   await expect(known(page)).toHaveValue("Nothing yet");
-  await expect(start(page)).toBeEnabled();
+  await expect(start(page)).toBeVisible();
 });
 
 test("a one-off lesson is planned with quick and an OO topic, and touches no intake, ledger or route", async ({
@@ -172,6 +207,7 @@ test("a one-off lesson is planned with quick and an OO topic, and touches no int
   const before = await page.evaluate(() =>
     JSON.stringify((window as any).__studyApp.record.study.learner ?? null),
   );
+  await openOneOff(page);
   await request(page).fill("How do spring water companies work?");
   await page.getByRole("button", { name: "Nothing yet", exact: true }).click();
   await start(page).click();
@@ -210,9 +246,7 @@ test("leaving a one-off lesson puts it on the home with Continue, which reopens 
   const live = await mockHome(page);
   await openHome(page);
   await pauseOneOff(page, live);
-  await expect(
-    page.getByRole("heading", { name: "Pick up where you left off" }),
-  ).toBeVisible();
+  await expect(page.locator("#study-progress textarea")).toHaveCount(0);
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page).locator(".lesson-chip")).toHaveText("One-off");
   const open = cards(page).getByRole("button", {
@@ -243,7 +277,9 @@ test("a one-off card discards in two steps; Keep leaves it", async ({
   await card.getByRole("button", { name: "Discard", exact: true }).click();
   await card.getByRole("button", { name: "Yes, discard" }).click();
   await expect(cards(page)).toHaveCount(0);
-  await expect(page.getByText("Pick up where you left off")).toHaveCount(0);
+  // Both ways to start stay on screen.
+  await expect(page.locator("#study-next")).toBeVisible();
+  await expect(page.locator("#lesson-oneoff")).toBeVisible();
 });
 
 test("a paused curriculum class shows a Curriculum chip and no Discard", async ({
@@ -269,6 +305,8 @@ test("a paused curriculum class shows a Curriculum chip and no Discard", async (
     { timeout: 30_000 },
   );
   await page.getByRole("button", { name: "Close class" }).click();
+  // With no learning path there is no current topic for the large card to
+  // carry, so the class keeps its own row.
   await expect(cards(page)).toHaveCount(1);
   await expect(cards(page).locator(".lesson-chip")).toContainText("Curriculum");
   await expect(cards(page).locator(".lesson-chip")).not.toContainText(
@@ -286,6 +324,7 @@ test("a refusal shows its reason in the status line and starts nothing", async (
     const live = await mockHome(page, mode === "offline" ? true : false);
     if (mode === "offline") live.study.setAvailable(false);
     await openHome(page);
+    await openOneOff(page);
     await request(page).fill("How do spring water companies work?");
     await known(page).fill("Nothing yet");
     await start(page).click();
@@ -303,15 +342,59 @@ test("what is typed in the form survives a home re-render", async ({
   const live = await mockHome(page);
   await openHome(page);
   await pauseOneOff(page, live);
+  await openOneOff(page);
   await request(page).click();
   await request(page).pressSequentially("Why is the sea salty");
-  // A re-render without moving focus: the card's Discard is pressed by script.
-  await page.evaluate(() =>
-    (document.querySelector("[data-lesson-discard]") as HTMLElement).click(),
-  );
-  await expect(page.getByText("Discard this lesson?").first()).toBeVisible();
+  // A re-render without moving focus, as a change in the rest of the app
+  // causes: the form is rewritten from the view's own draft.
+  await request(page).evaluate((node) => {
+    (window as any).__typedInto = node;
+    const root = document.querySelector("#study-workspace")!;
+    root.setAttribute("data-lesson", root.getAttribute("data-lesson") ?? "");
+  });
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__typedInto.isConnected))
+    .toBe(false);
   await expect(request(page)).toHaveValue("Why is the sea salty");
   await request(page).click();
   await page.keyboard.type("?");
   await expect(request(page)).toHaveValue("Why is the sea salty?");
+});
+
+const slotOrder = (page: Page) =>
+  page
+    .locator("[data-lesson-slot]")
+    .evaluateAll((nodes) =>
+      nodes.map((n) => (n as HTMLElement).dataset.lessonSlot),
+    );
+
+test("cards are rearranged by dragging or arrow keys, and stay that way", async ({
+  page,
+}) => {
+  const live = await mockHome(page);
+  await openHome(page);
+  await pauseOneOff(page, live);
+  await expect(cards(page)).toHaveCount(1);
+  const [first, second] = await slotOrder(page);
+  expect(first).toBe("curriculum");
+
+  const from = (await cards(page).boundingBox())!;
+  const to = (await page.locator(".lesson-hero").boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + 80, { steps: 8 });
+  await expect(cards(page)).toHaveClass(/is-dragging/);
+  await page.mouse.up();
+  await expect.poll(() => slotOrder(page)).toEqual([second, first]);
+  await expect(page.locator(".is-dragging")).toHaveCount(0);
+
+  await page.reload();
+  await waitForStudyApp(page);
+  await expect(cards(page)).toHaveCount(1);
+  await expect.poll(() => slotOrder(page)).toEqual([second, first]);
+
+  await cards(page).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => slotOrder(page)).toEqual([first, second]);
+  await expect(cards(page)).toBeFocused();
 });

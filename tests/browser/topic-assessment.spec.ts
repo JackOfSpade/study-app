@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { mockClaudeStudy } from "./study-harness";
 
-test("the study home opens with Start next focused and makes no bridge call", async ({
+test("the study home opens with Continue curriculum focused and makes no bridge call", async ({
   page,
 }) => {
   const relay = await mockClaudeStudy(page);

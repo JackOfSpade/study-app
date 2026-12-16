@@ -1,11 +1,12 @@
+import { attachHandDrag, loadOrder, saveOrder } from "./lesson-hand";
 import { setNodeText } from "./dom";
 import { localDate } from "./learner";
 import {
-  START_NEXT_BUTTON,
   learningHomeHtml,
   routeChangeTimeLeft,
   type HomeView,
   type LectureDue,
+  type LessonPanel,
   type PlanStatus,
 } from "./learning-home";
 import type { LessonCard, LessonHome } from "./lesson-cards";
@@ -93,6 +94,15 @@ export function createStudyWorkspaceView(
   let quickBusy = false;
   let quickMessage = "";
   let discarding: string | undefined;
+  let panel: LessonPanel = "closed";
+  let hadNext = false;
+  let order = loadOrder();
+  const hand = attachHandDrag(progress, (next) => {
+    // Cards not on screen just now keep their place at the end.
+    order = [...next, ...order.filter((slot) => !next.includes(slot))];
+    saveOrder(order);
+    render();
+  });
   function loadCards() {
     const lessons = host?.lessons;
     if (!lessons) return;
@@ -119,11 +129,19 @@ export function createStudyWorkspaceView(
       if (changed) render();
     }, done);
   }
-  function syncStart() {
+  /** Shows or hides the form's steps in place, so typing keeps its focus. */
+  function syncQuickForm() {
+    const hasRequest = !!draft.request.trim();
+    const hasKnown = !!draft.known.trim();
+    const set = (selector: string, hidden: boolean) => {
+      const node = progress.querySelector<HTMLElement>(selector);
+      if (node) node.hidden = hidden;
+    };
+    set("#lesson-known-step", !hasRequest);
+    set("#lesson-nothing", !hasRequest || hasKnown);
+    set("#lesson-start", !hasRequest || !hasKnown);
     const button = progress.querySelector<HTMLButtonElement>("#lesson-start");
-    if (button)
-      button.disabled =
-        quickBusy || !draft.request.trim() || !draft.known.trim();
+    if (button) button.disabled = quickBusy;
   }
   async function startLesson() {
     const lessons = host?.lessons;
@@ -144,16 +162,23 @@ export function createStudyWorkspaceView(
       draft.request = "";
       draft.known = "";
       quickMessage = "";
+      panel = "closed";
     } else quickMessage = result.reason;
     render();
   }
+  progress.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || panel === "closed") return;
+    panel = "closed";
+    focusAfter = "#lesson-oneoff";
+    render();
+  });
   progress.addEventListener("input", (event) => {
     const target = event.target;
     if (!(target instanceof HTMLTextAreaElement)) return;
     if (target.id === "lesson-request") draft.request = target.value;
     else if (target.id === "lesson-known") draft.known = target.value;
     else return;
-    syncStart();
+    syncQuickForm();
   });
   /** Where focus goes after the next rewrite, when the clicked button is gone. */
   let focusAfter: string | undefined;
@@ -167,6 +192,14 @@ export function createStudyWorkspaceView(
     render();
   };
 
+  // The choices have done their job once a class or a question takes over, so
+  // the hub comes back with them closed. (Unit tests have no observer.)
+  if (typeof MutationObserver === "function")
+    new MutationObserver(() => {
+      if (root.dataset.lesson === "open") panel = "closed";
+      render();
+    }).observe(root, { attributeFilter: ["data-lesson"] });
+
   /** A selector that finds the focused control again after a rewrite. */
   function focusSelector(node: Element | null): string | undefined {
     if (!(node instanceof HTMLElement) || !progress.contains(node))
@@ -177,6 +210,7 @@ export function createStudyWorkspaceView(
       "cheatSheet",
       "quizTopic",
       "knowTopic",
+      "lessonSlot",
     ] as const) {
       const value = node.dataset[name];
       if (value === undefined) continue;
@@ -225,10 +259,21 @@ export function createStudyWorkspaceView(
         } catch {
           // The list below shows what is really still there.
         }
-        focusAfter = "#lesson-request";
         loadCards();
         render();
       })();
+      return;
+    }
+    if (event.target.closest("[data-lesson-oneoff]")) {
+      panel = "oneoff";
+      focusAfter = "#lesson-request";
+      render();
+      return;
+    }
+    if (event.target.closest("[data-lesson-back]")) {
+      panel = "closed";
+      focusAfter = "#lesson-oneoff";
+      render();
       return;
     }
     if (event.target.closest("[data-lesson-nothing]")) {
@@ -236,7 +281,7 @@ export function createStudyWorkspaceView(
       const field =
         progress.querySelector<HTMLTextAreaElement>("#lesson-known");
       if (field) field.value = draft.known;
-      syncStart();
+      syncQuickForm();
       return;
     }
     if (event.target.closest("[data-lesson-start]")) {
@@ -278,7 +323,7 @@ export function createStudyWorkspaceView(
 
   function renderHome(studyRecord: StudyRecord) {
     const lectureDue = host?.lectureDue?.();
-    let html = learningHomeHtml(studyRecord, roadmap, homeView, localDate(), {
+    const html = learningHomeHtml(studyRecord, roadmap, homeView, localDate(), {
       offerTsTrack: !!host?.onAddTsTrack,
       plan: host?.planStatus?.() ?? "idle",
       ...(lectureDue ? { lectureDue } : {}),
@@ -291,13 +336,16 @@ export function createStudyWorkspaceView(
               message: quickMessage,
             },
             ...(discarding ? { discarding } : {}),
+            ...(workspaceQuestion(studyRecord)
+              ? { question: "Your question" }
+              : {}),
+            panel,
+            order,
           }
         : {}),
     });
-    // Without the TypeScript track there is no path to start, yet the learner
-    // still studies: the start button stays beside the "Add" card.
-    if (!roadmap.tracks.TS)
-      html = `<section class="learning-home">${html}${START_NEXT_BUTTON}</section>`;
+    // A rewrite would drop the card in the air; the drop renders again.
+    if (hand.dragging()) return;
     if (writtenHtml === html) {
       focusAfter = undefined;
       return;
@@ -323,8 +371,17 @@ export function createStudyWorkspaceView(
     ))
       if (opened.includes(node.dataset.stepKey))
         node.querySelector("details")?.setAttribute("open", "");
-    const refocus = focusAfter ?? focused;
+    let refocus = focusAfter ?? focused;
     focusAfter = undefined;
+    const nextNow = !!progress.querySelector("#study-next");
+    if (
+      !refocus &&
+      nextNow &&
+      !hadNext &&
+      (!active || active === document.body)
+    )
+      refocus = "#study-next";
+    hadNext = nextNow;
     if (refocus) {
       const target = progress.querySelector<HTMLElement>(refocus);
       target?.focus({ preventScroll: true });
@@ -367,6 +424,7 @@ export function createStudyWorkspaceView(
       // Both views start at the top: nothing is scrolled to any more.
       window.scrollTo({ top: 0, behavior: "auto" });
     }
+    if (view === "question") panel = "closed";
     mapPeek.hidden = !terminalOpen;
     mapPeek.textContent =
       view === "question"
@@ -395,7 +453,7 @@ export function createStudyWorkspaceView(
             ? "Resume question"
             : current
               ? "Back to your question"
-              : "Start next",
+              : "Continue curriculum",
       );
     }
     reviewRetry.hidden = assessment?.status !== "review-required";

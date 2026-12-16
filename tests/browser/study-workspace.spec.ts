@@ -13,7 +13,7 @@ test("before TypeScript is adopted the home offers the track and still starts qu
   const home = page.locator("#study-progress .learning-home");
   await expect(home).toBeVisible();
   await expect(home.locator(".study-add-track")).toBeVisible();
-  await expect(home.locator("#study-next")).toHaveText("Start next");
+  await expect(home.locator("#study-next")).toHaveText("Continue curriculum");
   await expect(home.locator("[data-home-view]")).toHaveCount(0);
   await expect(page.locator(".study-skill-map")).toHaveCount(0);
   await expect(page.locator("#study-rate-topics")).toHaveCount(0);

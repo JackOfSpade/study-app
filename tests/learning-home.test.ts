@@ -49,7 +49,8 @@ test("without the TS track only the add card shows", async () => {
   const html = learningHomeHtml(record(l), noTs, "home", today, opts);
   assert.match(html, /Add the TypeScript track/);
   assert.match(html, /data-add-track\b/);
-  assert.doesNotMatch(html, /id="study-next"/);
+  // The curriculum choice stays reachable, once, through the same panel.
+  assert.equal((html.match(/id="study-next"/g) ?? []).length, 1);
   assert.doesNotMatch(html, /data-home-view/);
 });
 
@@ -63,15 +64,20 @@ test("gaining or losing the TypeScript track is a track change; any other roadma
   assert.equal(tsTrackChanged(without, { ...without }), false);
 });
 
-test("home shows Start next, the counter and the two other actions", async () => {
+test("home shows Continue curriculum, the counter and the two other actions", async () => {
   const { r, l } = await setup();
   markDone(r, l, "PY:T01");
   const html = learningHomeHtml(record(l), r, "home", today, opts);
-  assert.match(html, /<button[^>]*id="study-next"[^>]*>Start next<\/button>/);
+  assert.match(
+    html,
+    /<button[^>]*id="study-next"[^>]*>Continue curriculum<\/button>/,
+  );
   const total = pathSteps(r, "full").length;
   assert.match(
     html,
-    new RegExp(`Next: [^<]+ · ${total - 1} of ${total} steps left`),
+    new RegExp(
+      `Next: [^<]+<\\/p><p class="lesson-progress">${total - 1} of ${total} steps left`,
+    ),
   );
   assert.match(html, /data-home-view="review"/);
   assert.match(html, /data-home-view="curriculum"/);
@@ -175,7 +181,9 @@ test("the Next line names the class due when a topic's later class is next", asy
   const current = { key: pathOverview(r, l, today).current! };
   assert.match(
     home({ key: current.key, n: 2 }),
-    new RegExp(`Next: [^<]+ · class 2 · ${total - 1} of ${total} steps left`),
+    new RegExp(
+      `Next: [^<]+ · class 2<\\/p><p class="lesson-progress">${total - 1} of ${total} steps left`,
+    ),
   );
   // Class 1, another topic's class, or nothing due: the usual line.
   for (const due of [
@@ -186,7 +194,9 @@ test("the Next line names the class due when a topic's later class is next", asy
     assert.doesNotMatch(home(due), /· class \d/);
     assert.match(
       home(due),
-      new RegExp(`Next: [^<·]+ · ${total - 1} of ${total} steps left`),
+      new RegExp(
+        `Next: [^<·]+<\\/p><p class="lesson-progress">${total - 1} of ${total} steps left`,
+      ),
     );
   }
   // The steps-left counter stays topic-based, and no jargon reaches the page.
@@ -201,7 +211,7 @@ test("the Next line names the class due when a topic's later class is next", asy
   };
   assert.match(home(), /a quick test first/);
   const due = home({ key: current.key, n: 2 });
-  assert.match(due, /· class 2 ·/);
+  assert.match(due, /· class 2</);
   assert.doesNotMatch(due, /a quick test first/);
 });
 

@@ -3,6 +3,7 @@
  * and the read-only numbered curriculum. Pure; every model or learner string
  * is escaped.
  */
+import { orderBy } from "./lesson-hand";
 import { focusOf } from "./career-profile";
 import { escapeHtml as esc } from "./html";
 import type { LearnerLedger } from "./learning-model";
@@ -50,7 +51,7 @@ const STATUS_NAMES = {
 /** The card offered while the roadmap has no TypeScript part. */
 const ADD_TS_TRACK_CARD = `<section class="study-add-track" aria-labelledby="study-add-track-title"><h2 id="study-add-track-title">Add the TypeScript track</h2><p>Learn TypeScript and React from scratch, one topic at a time, with a class before each check. Your Python and product-engineering progress stays exactly as it is.</p><button type="button" id="study-add-track-button" data-add-track>Add the TypeScript track</button><p id="study-add-track-status" class="muted" role="status"></p></section>`;
 
-export const START_NEXT_BUTTON = `<button type="button" id="study-next" class="study-primary learning-start">Start next</button>`;
+export const START_NEXT_BUTTON = `<button type="button" id="study-next" class="study-primary learning-start">Continue curriculum</button>`;
 const backButton = `<button type="button" class="learning-back" data-home-view="home">← Back to home</button>`;
 
 const topicName = (r: Roadmap, step: { track?: string; topic?: string }) =>
@@ -125,8 +126,8 @@ export interface QuickFormState {
   message: string;
 }
 
-/** How many lessons to continue show before "Show all". */
-export const LESSON_CARD_CAP = 6;
+/** Whether the hub shows its list or the one-off form. */
+export type LessonPanel = "closed" | "oneoff";
 
 const byNewest = (a: LessonCard, b: LessonCard) =>
   a.at < b.at ? 1 : a.at > b.at ? -1 : 0;
@@ -139,8 +140,23 @@ function discardHtml(c: LessonCard, discarding?: string) {
   const key = esc(c.key);
   if (discarding === c.key)
     return `<span class="lesson-confirm" role="group" aria-label="Discard this lesson?"><span class="lesson-confirm-text">Discard this lesson?</span><button type="button" class="lesson-danger" data-lesson-discard-confirm="${key}">Yes, discard</button><button type="button" class="lesson-quiet" data-lesson-discard-cancel="${key}">Keep</button></span>`;
-  return `<button type="button" class="lesson-quiet" data-lesson-discard="${key}">Discard</button>`;
+  return `<button type="button" class="lesson-x" aria-label="Discard" title="Discard" data-lesson-discard="${key}">×</button>`;
 }
+
+const svg = (path: string) =>
+  `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${path}"/></svg>`;
+const BOOK = svg(
+  "M12 6c-2-1.6-5-2-9-1.4v14c4-.6 7-.2 9 1.4 2-1.6 5-2 9-1.4v-14c-4-.6-7-.2-9 1.4zM12 6v14",
+);
+const SPARK = svg("M12 3q1.5 7.5 9 9-7.5 1.5-9 9-1.5-7.5-9-9 7.5-1.5 9-9z");
+
+/** The card's corner marks; the top one is also the grip a finger drags by. */
+const corners = (mark: string) =>
+  `<span class="lesson-grip" aria-hidden="true">${mark}</span><span class="lesson-pip" aria-hidden="true">${mark}</span>`;
+
+/** A card the learner can move: by dragging it, or with the arrow keys. */
+const slotAttrs = (slot: string) =>
+  `data-lesson-slot="${slot}" tabindex="0" aria-keyshortcuts="ArrowLeft ArrowRight" title="Drag to rearrange, or use the arrow keys"`;
 
 function cardHtml(c: LessonCard, discarding?: string) {
   const key = esc(c.key);
@@ -164,43 +180,42 @@ function cardHtml(c: LessonCard, discarding?: string) {
       : "";
   const primary =
     c.status === "preparing"
-      ? `<button type="button" class="lesson-open" disabled>Please wait</button>`
+      ? ""
       : `<button type="button" class="lesson-open" data-lesson-open="${key}">${c.status === "paused" ? "Continue" : c.status === "ready" ? "Start" : "Replay"}</button>`;
-  return `<li class="lesson-card" data-lesson-card="${key}" data-status="${c.status}"><div class="lesson-meta">${kindChip(c)}${lecture}</div><h3 class="lesson-title">${esc(c.title)}</h3>${progress}${bar}<div class="lesson-actions">${primary}${discardHtml(c, discarding)}</div></li>`;
+  return `<li class="lesson-card" data-lesson-card="${key}" data-status="${c.status}" data-kind="${c.kind}" ${slotAttrs(key)}>${corners(c.kind === "quick" ? SPARK : BOOK)}<div class="lesson-meta">${kindChip(c)}${lecture}</div><h3 class="lesson-title">${esc(c.title)}</h3>${c.kind === "quick" ? `<span class="lesson-emblem" aria-hidden="true">${SPARK}</span>` : ""}${progress}${bar}${primary ? `<div class="lesson-actions">${primary}</div>` : ""}${discardHtml(c, discarding)}</li>`;
 }
 
-/** The lessons to pick up (paused, preparing, ready), newest first: six, then
- * the rest behind "Show all". "" when there are none. */
-export function lessonCardsHtml(cards: LessonCard[], discarding?: string) {
-  const active = cards.filter((c) => c.status !== "finished").sort(byNewest);
-  if (!active.length) return "";
-  const list = (items: LessonCard[]) =>
-    `<ul class="lesson-grid">${items.map((c) => cardHtml(c, discarding)).join("")}</ul>`;
-  const more =
-    active.length > LESSON_CARD_CAP
-      ? `<div data-step-key="lessons-more"><details class="lesson-more"><summary>Show all ${active.length}</summary>${list(active.slice(LESSON_CARD_CAP))}</details></div>`
-      : "";
-  return `<section class="lesson-section" aria-labelledby="lesson-pick-title"><h2 id="lesson-pick-title">Pick up where you left off</h2>${list(active.slice(0, LESSON_CARD_CAP))}${more}</section>`;
+/** The hand of cards: `first` (the curriculum's) and the unfinished lessons,
+ * newest first, both in the learner's own `order` where they have set one,
+ * then `last`. Finished lessons are not shown. "" when there is nothing. */
+export function lessonCardsHtml(
+  cards: LessonCard[],
+  discarding?: string,
+  { first = "", last = "", order = [] as string[] } = {},
+) {
+  const items = [
+    ...(first ? [{ slot: "curriculum", html: first }] : []),
+    ...cards
+      .filter((c) => c.status !== "finished")
+      .sort(byNewest)
+      .map((c) => ({ slot: c.key, html: cardHtml(c, discarding) })),
+  ];
+  const html =
+    orderBy(items, (i) => i.slot, order)
+      .map((i) => i.html)
+      .join("") + last;
+  return html ? `<ul class="lesson-hand">${html}</ul>` : "";
 }
 
-/** Finished lessons in a closed list; "" when there are none. */
-export function finishedLessonsHtml(cards: LessonCard[], discarding?: string) {
-  const done = cards.filter((c) => c.status === "finished").sort(byNewest);
-  if (!done.length) return "";
-  const rows = done
-    .map((c) => {
-      const key = esc(c.key);
-      return `<li class="lesson-done" data-lesson-card="${key}" data-status="finished">${kindChip(c)}<span class="lesson-done-title">${esc(c.title)}</span><span class="lesson-actions"><button type="button" class="lesson-open" data-lesson-open="${key}">Replay</button>${discardHtml(c, discarding)}</span></li>`;
-    })
-    .join("");
-  return `<div class="lesson-section" data-step-key="lessons-finished"><details class="lesson-finished"><summary>Finished lessons</summary><ul class="lesson-done-list">${rows}</ul></details></div>`;
-}
+const hid = (hidden: boolean) => (hidden ? " hidden" : "");
 
-/** The "Learn something new" form. */
+/** The one-off form, revealed step by step. The view toggles the `hidden`
+ * attributes in place while the learner types (see `syncQuickForm`). */
 export function quickFormHtml(state: QuickFormState) {
   const { draft, busy, message } = state;
-  const blank = !draft.request.trim() || !draft.known.trim();
-  return `<section class="lesson-section lesson-form" aria-labelledby="lesson-form-title"><h2 id="lesson-form-title">Learn something new</h2><p class="lesson-help">Ask about anything. This lesson is just for you and isn't part of your curriculum.</p><label class="lesson-label" for="lesson-request">What do you want to learn?</label><textarea id="lesson-request" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.request}" placeholder="For example: how spring water companies work">${esc(draft.request)}</textarea><label class="lesson-label" for="lesson-known">What do you already know about it?</label><textarea id="lesson-known" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.known}">${esc(draft.known)}</textarea><div class="lesson-form-actions"><button type="button" id="lesson-nothing" class="lesson-quiet" data-lesson-nothing>Nothing yet</button><button type="button" id="lesson-start" class="lesson-open" data-lesson-start${busy || blank ? " disabled" : ""}>${busy ? "Starting…" : "Start lesson"}</button></div><p id="quick-lesson-status" class="quick-lesson-status" role="status">${esc(message)}</p></section>`;
+  const hasRequest = !!draft.request.trim();
+  const hasKnown = !!draft.known.trim();
+  return `<section class="lesson-form" aria-labelledby="lesson-form-title"><h2 id="lesson-form-title">One-off lesson</h2><p class="lesson-help">Ask about anything. This lesson is just for you and isn't part of your curriculum.</p><label class="lesson-label" for="lesson-request">What do you want to learn?</label><textarea id="lesson-request" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.request}" placeholder="For example: how spring water companies work">${esc(draft.request)}</textarea><div id="lesson-known-step" class="lesson-step"${hid(!hasRequest)}><label class="lesson-label" for="lesson-known">What do you already know about it?</label><textarea id="lesson-known" class="lesson-field" rows="2" maxlength="${QUICK_LIMITS.known}">${esc(draft.known)}</textarea></div><div class="lesson-form-actions"><button type="button" class="lesson-quiet" data-lesson-back>Back</button><button type="button" id="lesson-nothing" class="lesson-quiet" data-lesson-nothing${hid(!hasRequest || hasKnown)}>Nothing yet</button><button type="button" id="lesson-start" class="lesson-open" data-lesson-start${hid(!hasRequest || !hasKnown)}${busy ? " disabled" : ""}>${busy ? "Starting…" : "Start lesson"}</button></div><p id="quick-lesson-status" class="quick-lesson-status" role="status"${hid(!message)}>${esc(message)}</p></section>`;
 }
 
 interface LessonOptions {
@@ -208,12 +223,89 @@ interface LessonOptions {
   quick?: QuickFormState;
   /** The key of the lesson whose Discard awaits confirmation. */
   discarding?: string;
+  /** Title of the open curriculum question's card, when one is open. */
+  question?: string;
+  panel?: LessonPanel;
+  /** The learner's own order of the cards (see `lesson-hand`). */
+  order?: string[];
 }
 
-const lessonsTop = (o: LessonOptions) =>
-  o.lessons ? lessonCardsHtml(o.lessons, o.discarding) : "";
-const lessonsBottom = (o: LessonOptions) =>
-  `${o.quick ? quickFormHtml(o.quick) : ""}${o.lessons ? finishedLessonsHtml(o.lessons, o.discarding) : ""}`;
+/** The last, fixed card: the way into a one-off lesson. */
+const NEW_ROW = `<li class="lesson-new-row"><button type="button" id="lesson-oneoff" data-lesson-oneoff><span aria-hidden="true">+</span>One-off lesson</button></li>`;
+
+/** The curriculum's own class of the current topic, if one is unfinished: the
+ * large card carries it, so it is not listed twice. */
+function currentClass(cards: LessonCard[], topicKey?: string) {
+  const rank = { paused: 0, preparing: 1, ready: 2, finished: 3 };
+  return cards
+    .filter(
+      (c) =>
+        c.kind === "curriculum" &&
+        c.topicKey === topicKey &&
+        c.status !== "finished",
+    )
+    .sort((a, b) => rank[a.status] - rank[b.status] || byNewest(a, b))[0];
+}
+
+interface Curriculum {
+  /** "Next: …", or "" without a path. */
+  line?: string;
+  /** "Update what you know about this topic", when it applies. */
+  know?: string;
+  steps?: { remaining: number; total: number };
+  topicKey?: string;
+}
+
+/** The curriculum's card: the open question, else its next step. */
+function heroHtml(c: Curriculum, question?: string, held?: LessonCard) {
+  const { line = "", know = "", steps } = c;
+  const asked = question !== undefined;
+  const title = asked
+    ? `<p class="lesson-hero-title">${esc(question)}</p>`
+    : line
+      ? `<p class="learning-next">${esc(line)}</p>`
+      : `<p class="lesson-hero-title">Your curriculum</p>`;
+  const meta = [
+    held && !asked && held.points
+      ? `${held.covered} of ${held.points} parts of this class done`
+      : "",
+    !asked && steps && line.startsWith("Next: ")
+      ? `${steps.remaining} of ${steps.total} steps left`
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const status = asked ? "question" : (held?.status ?? "next");
+  const bar = steps
+    ? `<progress class="lesson-bar" max="${steps.total}" value="${steps.total - steps.remaining}" aria-label="Curriculum progress"></progress>`
+    : "";
+  return `<li class="lesson-hero learning-primary" data-status="${status}" ${slotAttrs("curriculum")}>${corners(BOOK)}<p class="lesson-eyebrow">${asked ? "Curriculum · question waiting" : "Curriculum"}</p>${title}${meta ? `<p class="lesson-progress">${meta}</p>` : ""}${know}<div class="lesson-hero-action">${START_NEXT_BUTTON}</div>${bar}</li>`;
+}
+
+/** The hub: route message, the hand of cards and the quiet links; or the
+ * one-off form on its own. */
+function hubHtml(
+  o: LessonOptions,
+  curriculum: Curriculum,
+  change: string,
+  secondary: string,
+  extra = "",
+) {
+  if (o.panel === "oneoff" && o.quick)
+    return `<section class="learning-home lesson-hub">${quickFormHtml(o.quick)}</section>`;
+  const cards = o.lessons ?? [];
+  const held = currentClass(cards, curriculum.topicKey);
+  const hand = lessonCardsHtml(
+    cards.filter((c) => c !== held),
+    o.discarding,
+    {
+      first: heroHtml(curriculum, o.question, held),
+      last: o.lessons ? NEW_ROW : "",
+      ...(o.order ? { order: o.order } : {}),
+    },
+  );
+  return `<section class="learning-home lesson-hub">${change}${hand}${extra}${secondary}</section>`;
+}
 
 function homeHtml(
   r: Roadmap,
@@ -223,10 +315,7 @@ function homeHtml(
   lectureDue?: LectureDue,
   lo: LessonOptions = {},
 ) {
-  const top = lessonsTop(lo);
-  const bottom = lessonsBottom(lo);
-  if (!l)
-    return `<section class="learning-home">${top}${START_NEXT_BUTTON}${bottom}</section>`;
+  if (!l) return hubHtml(lo, {}, "", "");
   const overview = pathOverview(r, l, today);
   const current = overview.steps.find((s) => s.key === overview.current);
   const route = l.learningPath?.route;
@@ -241,7 +330,7 @@ function homeHtml(
       ? lectureDue.n
       : undefined;
   const line = current
-    ? `Next: ${stepName(r, current)}${classDue ? ` · class ${classDue}` : testFirst ? " · a quick test first, since you may already know it" : ""} · ${overview.remaining} of ${overview.total} steps left`
+    ? `Next: ${stepName(r, current)}${classDue ? ` · class ${classDue}` : testFirst ? " · a quick test first, since you may already know it" : ""}`
     : "Path complete · keep practising";
   const change =
     plan === "planning"
@@ -256,10 +345,14 @@ function homeHtml(
   const attention = overview.steps.filter(
     (s) => s.kind === "topic" && s.status === "done" && (s.gap || s.reviewDue),
   ).length;
-  const lead = top
-    ? `<h2 class="learning-lead">Up next in your curriculum</h2>`
-    : "";
-  return `<section class="learning-home">${top}<div class="learning-primary">${lead}${START_NEXT_BUTTON}<p class="learning-next">${esc(line)}</p>${know}${change}</div>${bottom}<div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div></section>`;
+  const curriculum = {
+    line,
+    know,
+    steps: overview,
+    ...(current?.kind === "topic" ? { topicKey: current.key } : {}),
+  };
+  const secondary = `<div class="learning-secondary"><button type="button" class="learning-action" data-home-view="review">Review previous topics${attention ? ` <span class="learning-badge" aria-label="${attention} needing attention">${attention}</span>` : ""}</button><button type="button" class="learning-action" data-home-view="curriculum">See the full curriculum</button></div>`;
+  return hubHtml(lo, curriculum, change, secondary);
 }
 
 /** Whether two roadmaps differ in having the TypeScript track. The home, the
@@ -364,20 +457,29 @@ export function learningHomeHtml(
     lectureDue?: LectureDue;
     /** The lessons to show; present only when the host keeps lessons. */
     lessons?: LessonCard[];
-    /** The "Learn something new" form's state; same condition. */
+    /** The one-off form's state; same condition. */
     quick?: QuickFormState;
     /** The lesson whose Discard is awaiting its confirmation. */
     discarding?: string;
+    /** The title of the open curriculum question; shows it as a card. */
+    question?: string;
+    /** The new-lesson panel's state; closed when absent. */
+    panel?: LessonPanel;
+    /** The learner's own order of the cards. */
+    order?: string[];
   },
 ) {
   const lo: LessonOptions = {
     ...(options.lessons ? { lessons: options.lessons } : {}),
     ...(options.quick ? { quick: options.quick } : {}),
     ...(options.discarding ? { discarding: options.discarding } : {}),
+    ...(options.question !== undefined ? { question: options.question } : {}),
+    ...(options.panel ? { panel: options.panel } : {}),
+    ...(options.order ? { order: options.order } : {}),
   };
   if (!r.tracks.TS) {
     const add = options.offerTsTrack ? ADD_TS_TRACK_CARD : "";
-    return `${lessonsTop(lo)}${add}${lessonsBottom(lo)}`;
+    return hubHtml(lo, {}, "", "", add);
   }
   const l = g.study.learner;
   if (!l) return homeHtml(r, undefined, today, "idle", undefined, lo);

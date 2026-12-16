@@ -1295,7 +1295,7 @@ const takeClassQuestion = (topic: ClassroomTopic) => {
   // class: with a later class known to be due (read as Start next reads it,
   // the slide class included), Start next takes the learner there instead.
   if (laterClassDue(topicClasses.get(topicKey(topic))))
-    return "Your next class on this topic comes first. Press Start next to take it.";
+    return "Your next class on this topic comes first. Press Continue curriculum to take it.";
   classroom.close();
   return studySession.startQuestion();
 };
