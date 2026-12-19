@@ -762,9 +762,6 @@ html.study-only body {
   line-height: 1.55;
   resize: vertical;
 }
-.know-text::placeholder {
-  color: var(--muted);
-}
 .know-text:focus-visible {
   border-color: var(--accent);
   outline: 2px solid var(--terminal);

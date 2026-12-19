@@ -628,7 +628,6 @@ export function mountClassroomView(opts: ClassroomViewOptions): ClassroomView {
   composerText.id = "classroom-question";
   composerText.maxLength = CLASSROOM_LIMITS.learnerText;
   composerText.setAttribute("aria-label", "Ask a question");
-  composerText.placeholder = "Type or say a question";
   const counter = make("span", "classroom-counter");
   counter.hidden = true;
   counter.setAttribute("aria-hidden", "true");

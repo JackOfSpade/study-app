@@ -770,7 +770,6 @@ export function mountLiveView(
   composerText.id = "live-message";
   composerText.maxLength = CLASSROOM_LIMITS.learnerText;
   composerText.setAttribute("aria-label", "Message to your tutor");
-  composerText.placeholder = "Type a question or a comment";
   const composerNote = make("p", "classroom-error");
   composerNote.setAttribute("role", "alert");
   const counter = make("span", "classroom-counter");
