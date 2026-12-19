@@ -10,7 +10,7 @@ built in [CLASSROOM.md](CLASSROOM.md) ("The live class"). Stage 3 (drawing on th
 CLASSROOM.md ("Drawing on the slides"). Stage 4 (streaming recognition and the opener) was built on 2026-12-09 too, so
 stages 1-4 are built. A real class has been run once with the voice off, and recognition and the opener have had real
 checks (see "First real runs"). Not yet done: no class with a real microphone and voice has run; the hand is untuned;
-and the first tests of `class-plan`, `live-tutor` and `live-opener` are owed. The sections below are the plan as agreed; where the built thing differs, "What differs from the plan" says how.
+and the first tests of `class-plan` (2026-12-09), `live-tutor` and `live-opener` (2026-12-18) have run (`AI_MODEL_SELECTION.md`; `live-tutor`'s found a fault that is still open). The sections below are the plan as agreed; where the built thing differs, "What differs from the plan" says how.
 
 ## What was decided
 
@@ -108,8 +108,8 @@ class that finishes the topic, while a topic that truly needs more may still be 
   other tags ride on the sentence after them. A reply that ends in tags with no sentence delivers them alone.
 - Usage rows are written per READY handshake and per turn (`live-tutor`, `live-opener`; `mode` is open, restart or
   turn; an interrupted turn is `accepted` with `aborted: true`, a real cost and null token counts) with first-sentence time; text is never logged.
-- Model settings are placeholders by analogy until first-tested (`AI_MODEL_SELECTION.md` policy): main `opus` /
-  `medium` (nearest measured call is `classroom-turn`), opener `sonnet` / `low`. Both are one constant each.
+- Model settings, measured 2026-12-19 (`AI_MODEL_SELECTION.md`): main `opus` / `low`, opener `sonnet` / `low`.
+  Both are one constant each.
 
 ### What the tutor writes
 
@@ -288,7 +288,7 @@ record`), and the same close-out after stages 3 and 4.
     36 s (the service commits on its own after about 36 s of audio), are unverified.
   - The end-of-speech rule (700 ms only when the partial text has been unchanged 400 ms and ends in sentence punctuation, else 1200 ms) and the 4 s wait
     for a final are guesses, not tuned.
-  - First tests of `class-plan`, `live-tutor` and `live-opener` are owed (`AI_MODEL_SELECTION.md`).
+  - First tests of `class-plan`, `live-tutor` and `live-opener` have run (`AI_MODEL_SELECTION.md`, which lists what they left open).
   - Not built, on purpose: a hint for speech heard while muted (Mute releases the microphone), and telling the tutor
     or the opener its voice's gender. The class passes no voice to the tutor's brief, so the tutor is told nothing
     about it, and the opener's brief can use a gender only, which the class does not have.
@@ -391,8 +391,6 @@ These are observations from single runs, not tests.
 
 - **A live run with a real microphone and voice.** Unit tests use stand-ins; the real runs above had no voice and
   no learner microphone. Echo, noise, utterances over about 36 s and the 700/1200 ms and 4 s rules need it.
-- **First tests** of `class-plan`, `live-tutor` and `live-opener` at their placeholder settings (small validity and
-  serious-fault reads, per the model-selection policy).
 - **The by-eye tuning pass** for the hand.
 
 ## Risks

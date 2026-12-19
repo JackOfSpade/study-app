@@ -150,8 +150,8 @@ const TASK_PROFILES = Object.freeze({
     stableKeys: ["curriculum", "classroomPolicy"],
   },
   // The lesson plan a live class is taught from (docs/LIVE_TUTOR_PLAN.md).
-  // PLACEHOLDER, not measured: Opus high by analogy with `classroom`, whose
-  // teaching content it writes without the narration. Its first test is owed
+  // PLACEHOLDER, never laddered: Opus high by analogy with `classroom`, whose
+  // teaching content it writes without the narration. First test 2026-12-09
   // (docs/AI_MODEL_SELECTION.md).
   "class-plan": {
     ...authoring("high"),
@@ -168,11 +168,11 @@ const TASK_PROFILES = Object.freeze({
     review: { model: "opus", effort: "medium", timeoutMs: 8 * 60_000 },
   },
   // One slide made during a live class, on the tutor's request, while the
-  // learner waits (src/live-exhibit.ts). PLACEHOLDER, not measured: Opus
+  // learner waits (src/live-exhibit.ts). PLACEHOLDER, never laddered: Opus
   // high by analogy with `classroom` (the nearest measured call that writes
   // the same blocks and worked values); `classroom-turn` showed Opus low
   // making worked-example slips, and a wrong trace on a slide made to clear
-  // up confusion is the fault to avoid. Its first test is owed
+  // up confusion is the fault to avoid. First test 2026-12-09
   // (docs/AI_MODEL_SELECTION.md). A slide has no fixed time limit. This
   // call's stall guard is idleMs below, which counts every event of the
   // process (thinking and the exhibit JSON included), and is retried once.
@@ -253,11 +253,12 @@ const TASK_PROFILES = Object.freeze({
   // general job background) and missed a clash a record held; no Haiku setting
   // came close (best 8.28). After the first plan it runs in the background
   // (2026-12-08 optimisation pass, docs/AI_MODEL_SELECTION.md).
-  // The separate verdict step (docs/AI_TASKS.md). PROVISIONAL, untested:
-  // Sonnet low, copied from `assess` (the nearest small structured judging
-  // call, docs/AI_MODEL_SELECTION.md ladder). Its first test is owed.
+  // The separate verdict step (docs/AI_TASKS.md). Live: the learner waits on
+  // it. Opus low (2026-12-19, docs/AI_MODEL_SELECTION.md): the only tested
+  // setting that graded every correct answer to a long key as right, 20 of 20,
+  // with p95 7 s.
   "check-verdict": {
-    ...live(60_000, "sonnet", "low"),
+    ...live(60_000, "opus", "low"),
     stableKeys: [],
   },
   "plan-path": {
@@ -273,8 +274,11 @@ const TASK_PROFILES = Object.freeze({
     ...live(120_000, "sonnet", "medium"),
     stableKeys: ["curriculum", "cheatSheetPolicy"],
   },
+  // Live: the learner watches the reply stream. Sonnet medium (2026-12-19,
+  // docs/AI_MODEL_SELECTION.md): first word about 1.2 s at p95 against 17 s on
+  // Haiku high, quality within the run-to-run noise.
   "lesson-chat": {
-    ...live(120_000, "haiku", "high"),
+    ...live(120_000, "sonnet", "medium"),
     stableKeys: [
       "instruction",
       "responseFormat",

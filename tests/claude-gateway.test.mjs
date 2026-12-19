@@ -357,7 +357,7 @@ test("each task runs its chosen model and effort, latest aliases only", () => {
       "review-environment": "sonnet/low",
       "reconcile-roadmap": "opus/high",
       lesson: "opus/high",
-      "lesson-chat": "haiku/high",
+      "lesson-chat": "sonnet/medium",
       classroom: "opus/high",
       "classroom-turn": "opus/medium",
       "classroom-figure": "sonnet/medium",
@@ -2692,9 +2692,9 @@ test("a slide's relay resends its text unchanged while the process writes on wit
   assert.deepEqual(seen, ["A"]);
 });
 
-test("check-verdict has a provisional Sonnet low profile and a prompt carrying the payload", () => {
+test("check-verdict runs on Opus low and its prompt carries the payload", () => {
   const profile = taskProfile("check-verdict");
-  assert.equal(`${profile.model}/${profile.effort}`, "sonnet/low");
+  assert.equal(`${profile.model}/${profile.effort}`, "opus/low");
   const { system, user } = buildPrompt("check-verdict", {
     check: { id: "c1" },
     answer: "ANSWER-TEXT",

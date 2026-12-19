@@ -120,7 +120,7 @@ export function buildVerdictRequest(
       requiredElements,
       answerTokens: tokens.slice(0, 8),
       rubric: {
-        right: `Every required element is met: ${clip(planCheck.answer, 400)}`,
+        right: `Everything the prompt asks is answered correctly. Teaching key, which may explain more than was asked: ${clip(planCheck.answer, 400)}`,
         partly: "Some but not every required element is met.",
         wrong: "No required element is met, or the answer contradicts the key.",
       },

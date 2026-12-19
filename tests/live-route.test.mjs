@@ -355,7 +355,7 @@ test("a turn streams sentences and tags in order, then its measurements", async 
     // A first try, as the usage report and the bug report read the column.
     attempt: 0,
     alias: "opus",
-    effort: "medium",
+    effort: "low",
     model: "claude-opus-5-5",
     costUsd: 0.03,
     inputTokens: 11,
