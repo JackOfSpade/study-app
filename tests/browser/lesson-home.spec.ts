@@ -378,11 +378,20 @@ test("cards are rearranged by dragging or arrow keys, and stay that way", async 
   const [first, second] = await slotOrder(page);
   expect(first).toBe("curriculum");
 
-  const from = (await cards(page).boundingBox())!;
-  const to = (await page.locator(".lesson-hero").boundingBox())!;
-  await page.mouse.move(from.x + from.width / 2, from.y + 80);
+  // The home can redraw its cards at any moment (a pause is still being saved),
+  // and a replaced node has no box: measure until both boxes come back.
+  let from = null as Awaited<
+    ReturnType<ReturnType<Page["locator"]>["boundingBox"]>
+  >;
+  let to = from;
+  await expect(async () => {
+    from = await cards(page).boundingBox();
+    to = await page.locator(".lesson-hero").boundingBox();
+    expect(from && to).toBeTruthy();
+  }).toPass();
+  await page.mouse.move(from!.x + from!.width / 2, from!.y + 80);
   await page.mouse.down();
-  await page.mouse.move(to.x + to.width / 2, to.y + 80, { steps: 8 });
+  await page.mouse.move(to!.x + to!.width / 2, to!.y + 80, { steps: 8 });
   await expect(cards(page)).toHaveClass(/is-dragging/);
   await page.mouse.up();
   await expect.poll(() => slotOrder(page)).toEqual([second, first]);

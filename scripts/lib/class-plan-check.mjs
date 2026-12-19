@@ -21,8 +21,9 @@ Do not read for plausibility: a plan like this is nearly all right, and what is 
 4. Code, traces and figures. Execute the code by hand and check every value, state, count and line number against it. A described behaviour must be what the code does.
 5. Language and library claims: true of the current stable release, not only of an old one.
 6. Agreement: an exhibit, a fact, an example and a key about the same thing say the same thing.
+7. Recall. For each check, look for the fact, example or exhibit before it that works the same case: the same situation with only the object, names or numbers changed, or the same reason already stated for it. A learner could answer such a check from memory, so it tests nothing and counts as a fault to correct. Replace the check with one on the same point that needs one step of reasoning the teaching did not show, keeping its id, kind and option ids; its new prompt and key must pass test 1.
 
-Correct a statement that is false, and a claim so overstated that a learner who knows better would be right to object. Leave everything else exactly as it is: style, emphasis, coverage, difficulty, wording you would merely improve, and a simplification that is true as far as it goes. Change nothing on a hunch: first be able to show the counterexample.
+Correct a check that only tests recall (test 7), a statement that is false, and a claim so overstated that a learner who knows better would be right to object. Leave everything else exactly as it is: style, emphasis, coverage, difficulty, wording you would merely improve, and a simplification that is true as far as it goes. Change nothing on a hunch: first be able to show the counterexample.
 
 A correction replaces one whole point, exhibit or check, copied exactly from the plan except for what was false, with the same id, keys, kind, option ids and references. Keep strings within about their present length, keep a code block's line count unless the fix is impossible without changing it, never reveal in an exhibit the answer to a check, and never have a check's key require more than its prompt asks. When one false claim is repeated in several places, correct every place.
 

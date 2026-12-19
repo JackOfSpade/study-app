@@ -871,8 +871,8 @@ Unit tests drive the controller, the player, the view, preparing, the route and 
 through a resize, and are drawn again, stroke for stroke, in the recording). One class has been run
 against the real Claude CLI with the voice off, and the listen routes against the real ElevenLabs service (numbers in
 [LIVE_TUTOR_PLAN.md](LIVE_TUTOR_PLAN.md), "First real runs"); none with a real microphone and voice, so the echo
-guard and noise behaviour are unmeasured, and `class-plan` and `live-tutor` run at placeholder settings
-whose first tests are owed ([AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md)).
+guard and noise behaviour are unmeasured, and `class-plan` runs at a setting that was first-tested but
+never laddered ([AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md)).
 
 ## Figures drawn and photos found for a class
 
@@ -1146,8 +1146,8 @@ message } }` instead. Limits: instructions 700,000 bytes, a note 16,000, `spoken
 | `classroom-figure`  | Sonnet medium    | Measured knee, 2026-12-08. See [AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md) for the evidence.                                                                                                                                                                                                                                                                                                                                      |
 | `classroom-turn`    | Opus medium      | Measured knee, 2026-12-08: pooled 8.69 of 10 against 8.45 for Sonnet; Sonnet graded a fully wrong trace as partly right in 5 of 16 replies and no Opus setting did.                                                                                                                                                                                                                                                                  |
 | `classroom-picture` | Haiku xhigh      | Measured knee, 2026-12-08: 9.87 of 10 over 30 answers; it never followed a misleading title or picked a watermarked image. Refusals of shop shots and identifiable people tested 2026-12-09: 44 picks, none chose either.                                                                                                                                                                                                            |
-| `class-plan`        | Opus high        | Placeholder, not measured: by analogy with `classroom`, whose teaching content it writes without the narration. First test owed ([AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md)).                                                                                                                                                                                                                                                    |
-| `live-tutor`        | Opus medium      | Placeholder, not measured: the warm session that speaks the class and judges check answers; the nearest measured call is `classroom-turn`. It runs outside the gateway (`LIVE_TUTOR_PROFILE` in `scripts/live-route.mjs`). First test owed.                                                                                                                                                                                          |
+| `class-plan`        | Opus high        | Placeholder, never laddered; first-tested 2026-12-09. See [AI_MODEL_SELECTION.md](AI_MODEL_SELECTION.md).                                                                                                                                                                                                                                                                                                                            |
+| `live-tutor`        | Opus low         | Measured 2026-12-19: the fastest to its first sentence among the settings that keep quality. The warm session that speaks the class and judges check answers; it runs outside the gateway (`LIVE_TUTOR_PROFILE` in `scripts/live-route.mjs`).                                                                                                                                                                                        |
 
 ## What it never does
 

@@ -8,13 +8,12 @@ import { privateDirectory } from "./lib/private-fs.mjs";
 import { createReplyStream } from "./lib/reply-stream.mjs";
 import { createWarmSession } from "./lib/warm-session.mjs";
 
-/** The live class's two sessions and their settings. Both are placeholders by
- * analogy until first-tested (docs/LIVE_TUTOR_PLAN.md, "The live session"):
- * the tutor borrows the nearest measured call (`classroom-turn`), the opener
- * only has to start a sentence quickly. */
+/** The live class's two sessions and their settings, each compared with its
+ * neighbours on 2026-12-19 (docs/AI_MODEL_SELECTION.md): both are live, so
+ * each is the fastest to its first words among those that keep its rules. */
 export const LIVE_TUTOR_PROFILE = Object.freeze({
   model: "opus",
-  effort: "medium",
+  effort: "low",
 });
 export const LIVE_OPENER_PROFILE = Object.freeze({
   model: "sonnet",

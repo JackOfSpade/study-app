@@ -120,8 +120,10 @@ const PLAN_BASELINE: [number, string] = [
   // 32789 -> 32828 (2026-12-15): the walkthrough and the check fields are now
   // required for code and table exhibits (a real run skipped most when optional).
   // 32828 -> 32885: the policy now says executionOrder is only for code.
-  32885,
-  "5c043e119718a8309571bf61b1d66d3363449cffbdf34131aefc6bae0163178b",
+  // 32885 -> 33564 (2026-12-19): a check asks about a case no earlier fact or
+  // example used.
+  33564,
+  "53a6fa91e63ba7e87de6dfe32c2792b38f31d42bd96201e321e335f62f755227",
 ];
 
 test("the lesson plan prompt matches its recorded digest", () => {
